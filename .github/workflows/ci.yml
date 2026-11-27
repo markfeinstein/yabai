@@ -7,12 +7,13 @@ on:
 permissions:
   contents: read
 
-# Hosted macOS 26 arm64 capacity can be exhausted, in which case GitHub
-# cancels the job without starting it. The macOS 27 job then runs the same
-# steps. A job that started and failed on macOS 26 is never retried on 27.
+# Hosted macOS 26 arm64 jobs can remain queued until GitHub cancels them,
+# which marks the whole workflow failed even when a fallback passes. Run on
+# the available macOS 27 arm64 image while continuing to verify that produced
+# binaries target macOS 26.
 jobs:
   macos-offline:
-    runs-on: macos-26
+    runs-on: xcode-27
     continue-on-error: true
     outputs:
       started: ${{ steps.runner.outputs.started }}
@@ -135,9 +136,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$PRIMARY_STARTED" = true ]; then
-            test "$PRIMARY_PASSED" = true || { echo "macOS 26 run failed" >&2; exit 1; }
-            echo "Passed on the macOS 26 runner." >> "$GITHUB_STEP_SUMMARY"
+            test "$PRIMARY_PASSED" = true || { echo "primary macOS 27 run failed" >&2; exit 1; }
+            echo "Passed on the primary macOS 27 runner." >> "$GITHUB_STEP_SUMMARY"
           else
-            test "$FALLBACK_PASSED" = true || { echo "macOS 26 was unavailable and the macOS 27 run did not pass" >&2; exit 1; }
-            echo "macOS 26 was unavailable; passed on the macOS 27 runner." >> "$GITHUB_STEP_SUMMARY"
+            test "$FALLBACK_PASSED" = true || { echo "the primary macOS 27 runner was unavailable and the retry did not pass" >&2; exit 1; }
+            echo "The primary macOS 27 runner was unavailable; passed on the retry." >> "$GITHUB_STEP_SUMMARY"
           fi

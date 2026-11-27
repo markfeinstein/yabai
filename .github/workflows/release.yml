@@ -53,15 +53,15 @@ jobs:
             exit 1
           fi
 
-  # Hosted macOS 26 arm64 capacity can be exhausted, in which case GitHub
-  # cancels the job without starting it. build-macos-27 then runs the same
-  # steps; the 26.0 deployment target keeps the binary compatible with
-  # macOS 26. A build that started and failed on macOS 26 is never retried.
+  # Hosted macOS 26 arm64 jobs can remain queued until GitHub cancels them,
+  # which marks the whole workflow failed even when a fallback passes. Build
+  # on the available macOS 27 arm64 image; the 26.0 deployment target keeps
+  # the binary compatible with macOS 26.
   build-macos-26:
-    name: Build unsigned application (macOS 26)
+    name: Build unsigned application (macOS 27 primary)
     needs: check-release
     if: ${{ needs.check-release.outputs.already_published != 'true' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     continue-on-error: true
     timeout-minutes: 30
     permissions:
@@ -209,7 +209,7 @@ jobs:
         run: echo "passed=true" >> "$GITHUB_OUTPUT"
 
   build-macos-27:
-    name: Build unsigned application (macOS 27)
+    name: Build unsigned application (macOS 27 retry)
     needs:
       - check-release
       - build-macos-26
@@ -249,10 +249,10 @@ jobs:
           set -euo pipefail
           if [ "$(jq -r '.started // ""' <<<"$PRIMARY")" = true ]; then
             selected=$PRIMARY
-            label="macOS 26"
+            label="macOS 27 primary"
           else
             selected=$FALLBACK
-            label="macOS 27 (macOS 26 runner unavailable)"
+            label="macOS 27 retry (primary runner unavailable)"
           fi
           if [ "$(jq -r '.passed // ""' <<<"$selected")" != true ]; then
             echo "The $label build did not pass." >&2
@@ -268,7 +268,7 @@ jobs:
   sign:
     name: Sign, notarize, and publish application
     needs: build
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 70
     environment:
       name: ${{ needs.build.outputs.channel == 'nightly' && 'nightly-signing' || 'release-signing' }}
