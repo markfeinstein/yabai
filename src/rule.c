@@ -45,6 +45,37 @@ static const struct rule_fold_context *rule_installed_fold_context(struct rule *
     return provided;
 }
 
+/* The event loop may not have processed a display/Space callback yet.
+ * Check the resolved SID before allowing a UUID rule to move or follow. */
+static bool rule_space_uuid_is_live(uint64_t sid, const char *uuid)
+{
+    if (!space_is_user(sid)) return false;
+    CFStringRef name = SLSSpaceCopyName(g_connection, sid);
+    if (!name) return false;
+    char observed[DECLARATIVE_SPACE_IDENTITY_STRING_CAPACITY];
+    bool matches = CFStringGetCString(name, observed, sizeof(observed), kCFStringEncodingUTF8) &&
+                   strcmp(uuid, observed) == 0;
+    CFRelease(name);
+    return matches;
+}
+
+#ifdef TESTS
+static bool (*rule_validate_live_space_uuid)(uint64_t, const char *) = rule_space_uuid_is_live;
+#else
+#define rule_validate_live_space_uuid rule_space_uuid_is_live
+#endif
+
+static int rule_resolve_space_uuid(const struct rule *rule, const struct rule_fold_context *context,
+                                   uint64_t *sid)
+{
+    int index = rule_fold_context_user_space_for_uuid(context, rule->space_uuid, sid);
+    if (index && !rule_validate_live_space_uuid(*sid, rule->space_uuid)) {
+        *sid = 0;
+        return 0;
+    }
+    return index;
+}
+
 static void rule_free(void *value)
 {
 #ifdef TESTS
@@ -66,6 +97,9 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
     char *scratchpad = rule->effects.scratchpad;
     uint32_t did = rule->target_unavailable ? 0 : rule->effects.did;
     uint64_t sid = rule->target_unavailable ? 0 : rule->effects.sid;
+    int space_index = rule->space_by_uuid
+                    ? rule_resolve_space_uuid(rule, rule_installed_fold_context(rule, NULL), &sid)
+                    : (sid ? space_manager_mission_control_index(sid) : 0);
 
     char *escaped_label      = label      ? ts_string_escape(label)      : NULL;
     char *escaped_app        = app        ? ts_string_escape(app)        : NULL;
@@ -106,7 +140,7 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_SUBROLE].query_name, escaped_srole ? escaped_srole : srole ? srole : "",
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_IDENTIFIER].query_name, escaped_identifier ? escaped_identifier : identifier ? identifier : "",
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_DISPLAY].query_name, did ? display_manager_display_id_arrangement(did) : 0,
-            declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_SPACE].query_name, sid ? space_manager_mission_control_index(sid) : 0,
+            declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_SPACE].query_name, space_index,
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_FOLLOW].query_name, json_bool(rule_effects_check_flag(&rule->effects, RULE_FOLLOW_SPACE)),
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_OPACITY].query_name, rule->effects.opacity,
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_MANAGE].query_name, json_optional_bool(rule->effects.manage),
@@ -191,9 +225,12 @@ enum rule_fold_result rule_combine_rule_effects(struct rule *rule, struct rule_e
         return rule_combine_effects(&rule->effects, result) ? RULE_FOLD_OK : RULE_FOLD_RESOURCE;
     }
 
-    bool has_target = rule->target_unavailable || rule->effects.sid || rule->effects.did;
+    struct rule_effects contribution = rule->effects;
+    bool has_target = rule->space_by_uuid || rule->target_unavailable || rule->effects.sid || rule->effects.did;
     bool valid = !has_target;
-    if (rule->target_unavailable) {
+    if (rule->space_by_uuid) {
+        valid = rule_resolve_space_uuid(rule, context, &contribution.sid) != 0;
+    } else if (rule->target_unavailable) {
         valid = false;
     } else if (has_target) {
         if (rule->effects.sid) {
@@ -206,7 +243,6 @@ enum rule_fold_result rule_combine_rule_effects(struct rule *rule, struct rule_e
         }
     }
 
-    struct rule_effects contribution = rule->effects;
     if (!valid) {
         contribution.did = 0;
         contribution.sid = 0;

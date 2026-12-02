@@ -444,6 +444,15 @@ static struct declarative_startup_completion_ops declarative_startup_production_
 }
 
 #ifndef TESTS
+static bool declarative_startup_reconcile_uuid_rules(void *context)
+{
+    (void) context;
+    if (declarative_config_has_uuid_space_rules(declarative_installed_model())) {
+        declarative_configuration_request_reconcile();
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
@@ -564,6 +573,9 @@ int main(int argc, char **argv)
     case DECLARATIVE_STARTUP_COMPLETION_INVALID:
         error("yabai: invalid startup completion contract! abort..\n");
     }
+
+    /* Catch topology changes between startup capture and observer registration. */
+    (void) event_loop_perform_sync(&g_event_loop, declarative_startup_reconcile_uuid_rules, NULL);
 
     [NSApp run];
     hotkey_manager_end();

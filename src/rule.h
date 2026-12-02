@@ -68,6 +68,9 @@ bool rule_fold_context_target_is_valid(const struct rule_fold_context *context,
                                        enum rule_target_kind target, uint64_t id,
                                        const char *uuid, int kind,
                                        const struct declarative_space_identity *identity);
+/* Returns the one-based Mission Control index (zero if unresolved). */
+int rule_fold_context_user_space_for_uuid(const struct rule_fold_context *context, const char *uuid,
+                                          uint64_t *sid);
 
 struct rule_warning_state
 {
@@ -116,6 +119,7 @@ struct rule
     uint32_t source_rule_index;
     uint64_t generation;
     bool target_unavailable;
+    bool space_by_uuid;
     char *display_uuid;
     char *space_uuid;
     int expected_space_kind;

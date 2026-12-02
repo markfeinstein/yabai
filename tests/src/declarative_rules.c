@@ -396,6 +396,41 @@ TEST_FUNC(declarative_rule_preparation_cleans_every_allocator_failure,
     declarative_rules_test_reset_allocator();
 });
 
+TEST_FUNC(declarative_rule_uuid_validation_only_context_does_not_enable_new_targets,
+{
+    struct declarative_rule_space_entry spaces[3];
+    memcpy(spaces, declarative_rule_test_spaces, sizeof(spaces));
+    spaces[0].mission_control_ordinal = 2;
+    spaces[1].kind = 0;
+    spaces[2].mission_control_ordinal = 0;
+    spaces[2].sid = 113;
+    struct declarative_rule_topology_snapshot changed = declarative_rule_test_topology;
+    changed.spaces = spaces;
+
+    struct rule_fold_context *installed = declarative_rule_fold_context_create(&declarative_rule_test_topology);
+    struct rule_fold_context *validation = declarative_rule_fold_context_create(&changed);
+    struct rule_fold_context *committed = declarative_rule_fold_context_create(&changed);
+    TEST_CHECK(installed && validation && committed, true);
+    if (installed && validation && committed) {
+        uint64_t sid;
+        declarative_rule_fold_context_restrict_uuid_targets(validation, installed);
+        TEST_CHECK(rule_fold_context_user_space_for_uuid(validation, "space-a", &sid), 3);
+        TEST_CHECK(sid, 101ULL); /* Reordering the same Desktop is safe. */
+        TEST_CHECK(rule_fold_context_user_space_for_uuid(validation, "space-b", &sid), 0);
+        TEST_CHECK(sid, 0ULL);  /* Previously not an ordinary Desktop. */
+        TEST_CHECK(rule_fold_context_user_space_for_uuid(validation, "space-c", &sid), 0);
+        TEST_CHECK(sid, 0ULL);  /* Same UUID at a new SID needs a policy commit. */
+        TEST_CHECK(rule_fold_context_user_space_for_uuid(committed, "space-c", &sid), 1);
+        TEST_CHECK(sid, 113ULL);
+        TEST_CHECK(rule_fold_context_user_space_for_uuid(committed, "SPACE-C", &sid), 0);
+        TEST_CHECK(sid, 0ULL);
+    }
+    declarative_rule_fold_context_destroy(installed);
+    declarative_rule_fold_context_destroy(validation);
+    declarative_rule_fold_context_destroy(committed);
+    TEST_CHECK(declarative_rules_test_outstanding_allocations(), 0U);
+});
+
 TEST_FUNC(declarative_rule_fold_context_creation_cleans_every_allocator_failure,
 {
     for (size_t ordinal = 1; ordinal <= 14; ++ordinal) {

@@ -257,6 +257,55 @@ static size_t declarative_alloc_call, declarative_alloc_fail, declarative_alloc_
 static void *declarative_test_calloc(size_t n,size_t s){++declarative_alloc_call;if(declarative_alloc_fail==declarative_alloc_call)return NULL;void*p=calloc(n,s);if(p)++declarative_alloc_live;return p;}
 static void declarative_test_free(void*p){if(p){--declarative_alloc_live;free(p);}}
 
+TEST_FUNC(declarative_rule_space_uuid_selector_is_exact,
+{
+    static const char first_json[] =
+        "{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"^App$\"}},"
+        "\"effects\":{\"space\":{\"uuid\":\"planning\"},\"follow\":true}}]}";
+    static const char second_json[] =
+        "{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"^App$\"}},"
+        "\"effects\":{\"space\":{\"uuid\":\"other\"},\"follow\":true}}]}";
+    struct declarative_config_model *first = NULL, *second = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) first_json, strlen(first_json),
+                                              "uuid.jsonc", &first, &error), true);
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) second_json, strlen(second_json),
+                                              "uuid.jsonc", &second, &error), true);
+    if (first && second) {
+        TEST_CHECK(first->rules[0].space_present, true);
+        TEST_CHECK(first->rules[0].space_index, 0);
+        TEST_CHECK_STRING(first->rules[0].space_uuid, "planning");
+        TEST_CHECK(declarative_config_has_uuid_space_rules(first), true);
+        struct declarative_reload_summary summary;
+        declarative_reload_summary_build(&summary, first, second);
+        TEST_CHECK(summary.change_count, 1U);
+        TEST_CHECK_STRING(summary.text, "Configuration reloaded. Changed: rules.");
+    }
+    declarative_config_destroy(first);
+    declarative_config_destroy(second);
+
+    static const char *invalid[] = {
+        "\"space\":{}",
+        "\"space\":{\"uuid\":\"\"}",
+        "\"space\":{\"uuid\":3}",
+        "\"space\":{\"uuid\":null}",
+        "\"space\":{\"uuid\":\"planning\",\"index\":9}",
+        "\"space\":{\"uuid\":\"planning\",\"label\":\"unexpected\"}",
+        "\"display\":{\"uuid\":\"planning\"}"
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        char json[256];
+        snprintf(json, sizeof(json), "{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"^App$\"}},"
+                                      "\"effects\":{%s}}]}", invalid[i]);
+        struct declarative_config_model *model = NULL;
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json),
+                                                  "uuid.jsonc", &model, &error), false);
+        TEST_CHECK(model == NULL, true);
+        TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+        declarative_config_destroy(model);
+    }
+})
+
 TEST_FUNC(declarative_model_allocator_is_transactional,
     const char json[]="{\"version\":1,\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"layout\":\"bsp\"},\"scaffold\":[{\"pattern\":\"m\"},{\"pattern\":\"c\"},{\"pattern\":\"s\"}]}],\"rules\":[{\"label\":\"l\",\"match\":{\"app\":{\"pattern\":\"a\"},\"title\":{\"pattern\":\"t\"},\"role\":{\"pattern\":\"r\"},\"subrole\":{\"pattern\":\"s\"},\"identifier\":{\"pattern\":\"i\"}},\"effects\":{\"scratchpad\":\"p\"}}]}";
     struct declarative_allocator_ops ops={declarative_test_calloc,declarative_test_free};declarative_config_set_allocator_ops(&ops);

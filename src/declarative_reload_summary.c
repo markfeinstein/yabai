@@ -88,6 +88,7 @@ static bool declarative_reload_rule_equal(const struct declarative_rule_model *a
         a->one_shot != b->one_shot ||
         a->display_present != b->display_present || a->display_index != b->display_index ||
         a->space_present != b->space_present || a->space_index != b->space_index ||
+        !declarative_reload_string_equal(a->space_uuid, b->space_uuid) ||
         a->follow_present != b->follow_present || a->follow != b->follow ||
         a->grid_present != b->grid_present ||
         a->opacity_present != b->opacity_present || a->opacity != b->opacity ||

@@ -191,9 +191,18 @@ bool declarative_startup_prepare_runtime(struct declarative_startup_state *state
 
     struct declarative_topology topology = {0};
     struct declarative_detached_view_table views = {0};
-    bool captured = ops ? declarative_topology_capture(ops, &topology)
-                        : declarative_topology_capture_system(&bounds_config, &topology);
-    if (!captured || !declarative_detached_view_table_prepare(&topology, defaults, &views)) {
+    bool wait_for_topology = declarative_config_has_uuid_space_rules(state->model);
+    enum declarative_topology_result capture;
+    for (unsigned attempt = 0; ; ++attempt) {
+        capture = ops ? declarative_topology_capture_result(ops, &topology)
+                      : declarative_topology_capture_system_result(&bounds_config, &topology);
+        if (capture != DECLARATIVE_TOPOLOGY_SETTLING || !wait_for_topology || attempt == 3) break;
+        /* Bootstrap has not opened the daemon socket or registered observers.
+         * Retry inconsistent consecutive observations, not invalid topology. */
+        struct timespec delay = { .tv_nsec = 50000000L << attempt };
+        nanosleep(&delay, NULL);
+    }
+    if (capture != DECLARATIVE_TOPOLOGY_OK || !declarative_detached_view_table_prepare(&topology, defaults, &views)) {
         declarative_detached_view_table_destroy(&views);
         declarative_topology_destroy(&topology);
         return false;

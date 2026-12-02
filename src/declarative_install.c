@@ -1101,6 +1101,7 @@ static void *declarative_reconcile_retry_test_context;
 enum declarative_reconcile_result
 {
     DECLARATIVE_RECONCILE_SUCCESS,
+    DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR,
     DECLARATIVE_RECONCILE_TRANSIENT_FAILURE,
     DECLARATIVE_RECONCILE_TERMINAL_FAILURE
 };
@@ -1211,6 +1212,7 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     };
     size_t count = 0, verification_count = 0;
     bool result = false;
+    bool live_uuid_targets = declarative_config_has_uuid_space_rules(declarative_installed.model);
     enum declarative_reconcile_result outcome = DECLARATIVE_RECONCILE_TRANSIENT_FAILURE;
     if (!declarative_modes_compose_selection(declarative_installed.model,
                                              declarative_installed.selected_mode, false,
@@ -1242,6 +1244,11 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     declarative_topology_rule_snapshot_destroy(owned_displays, owned_spaces);
     owned_displays = NULL;
     owned_spaces = NULL;
+    if (live_uuid_targets && (size_t) g_space_manager.view.count != count) {
+        outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
+        declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "installed Space inventory needs topology repair");
+        goto out;
+    }
     targets = declarative_install_calloc(count, sizeof(*targets));
     if (!targets && count) {
         declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "Space target allocation failed");
@@ -1250,8 +1257,14 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     for (size_t i = 0; i < count; ++i) {
         struct view *view = table_find(&g_space_manager.view, &entries[i].sid);
         if (!view) {
+            if (live_uuid_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
             declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
                                              "topology settling: captured Space has no installed view");
+            goto out;
+        }
+        if (live_uuid_targets && !declarative_space_uuid_matches(view, entries[i].uuid)) {
+            outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
+            declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "installed Space identity needs topology repair");
             goto out;
         }
         targets[i] = (struct declarative_space_target) {
@@ -1293,9 +1306,11 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
         goto out;
     }
     if (declarative_reconcile_has_uuidless_identity_drift(targets, entries, count)) {
-        /* The current topology is safe to publish for native-rule validation,
-         * but the old Space forest cannot be transferred across fallback identities. */
+        /* Publish identity invalidations, but do not route to a new UUID
+         * destination until its Space policy can commit alongside it. */
+        declarative_rule_fold_context_restrict_uuid_targets(fold_context, declarative_installed.fold_context);
         declarative_reconcile_publish(&publication);
+        if (live_uuid_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
         declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
                                          "UUID-less Space identity changed; stale rule targets suppressed");
         goto out;
@@ -1480,6 +1495,11 @@ bool declarative_configuration_reconcile_event(uint64_t reservation_token)
         declarative_reconcile_report_with_cause("reconciliation retry/backoff exhausted", cause);
         declarative_configuration_reconcile_cancel(reservation_token);
         return false;
+    }
+    if (outcome == DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR) {
+        /* Use the same bounded reservation for repair and policy retry. A
+         * recovered topology requests reconciliation, which coalesces here. */
+        event_loop_recover_topology_once();
     }
     uint64_t delay_ms = UINT64_C(50) << (attempt - 1);
     if (!declarative_reconcile_schedule_retry(reservation_token, delay_ms)) {

@@ -133,7 +133,7 @@ struct declarative_value { bool present; union { bool boolean; int integer; uint
 struct declarative_matcher { char *pattern; bool exclude; };
 struct declarative_space_policy { bool by_index; int index; char *uuid; struct declarative_value settings[DECLARATIVE_CONFIG_COUNT]; struct declarative_matcher scaffold[DECLARATIVE_CONFIG_MAX_SCAFFOLD_SLOTS]; size_t scaffold_count; bool scaffold_present; };
 struct declarative_mode_model { char *name; struct declarative_space_policy *spaces; size_t space_count; };
-struct declarative_rule_model { char *label; bool one_shot; bool matcher_present[5]; struct declarative_matcher matchers[5]; bool display_present, space_present, follow_present, follow; int display_index, space_index; bool grid_present; unsigned grid[6]; bool opacity_present; float opacity; bool manage_present, manage, sticky_present, sticky, mff_present, mff, layer_present; int layer; bool fullscreen_present, fullscreen; char *scratchpad; };
+struct declarative_rule_model { char *label; bool one_shot; bool matcher_present[5]; struct declarative_matcher matchers[5]; bool display_present, space_present, follow_present, follow; int display_index, space_index; char *space_uuid; bool grid_present; unsigned grid[6]; bool opacity_present; float opacity; bool manage_present, manage, sticky_present, sticky, mff_present, mff, layer_present; int layer; bool fullscreen_present, fullscreen; char *scratchpad; };
 struct declarative_config_model { int version; struct declarative_value config[DECLARATIVE_CONFIG_COUNT]; struct declarative_space_policy *spaces; size_t space_count; struct declarative_mode_model *modes; size_t mode_count; char *active_mode; struct declarative_rule_model *rules; size_t rule_count; struct hotkey_config_model keyboard; size_t allocated_bytes; void (*allocator_free)(void *); };
 
 enum declarative_file_result { DECLARATIVE_FILE_OK, DECLARATIVE_FILE_ABSENT, DECLARATIVE_FILE_ERROR };
@@ -142,6 +142,7 @@ enum declarative_file_result declarative_config_parse_optional_file(const char *
 bool declarative_config_parse_file(const char *path, struct declarative_config_model **model, struct declarative_error *error);
 bool declarative_config_parse_bytes(const uint8_t *bytes, size_t length, const char *public_path, struct declarative_config_model **model, struct declarative_error *error);
 void declarative_config_destroy(struct declarative_config_model *model);
+bool declarative_config_has_uuid_space_rules(const struct declarative_config_model *model);
 
 struct declarative_file_ops { int (*open_fn)(const char *, int); ssize_t (*read_fn)(int, void *, size_t); int (*fstat_fn)(int, struct stat *); int (*close_fn)(int); };
 struct declarative_allocator_ops { void *(*calloc_fn)(size_t, size_t); void (*free_fn)(void *); };

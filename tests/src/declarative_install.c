@@ -235,7 +235,9 @@ static struct declarative_config_model *declarative_install_test_unavailable_mod
         "{\"label\":\"future-a\",\"match\":{\"app\":{\"pattern\":\"^FutureA$\"}},"
         "\"effects\":{\"space\":{\"index\":9},\"follow\":true,\"manage\":true}},"
         "{\"label\":\"future-b\",\"match\":{\"app\":{\"pattern\":\"^FutureB$\"}},"
-        "\"effects\":{\"space\":{\"index\":10},\"sticky\":true}}]}";
+        "\"effects\":{\"space\":{\"index\":10},\"sticky\":true}},"
+        "{\"label\":\"future-uuid\",\"match\":{\"app\":{\"pattern\":\"^FutureUuid$\"}},"
+        "\"effects\":{\"space\":{\"uuid\":\"missing-space\"},\"follow\":true}}]}";
     struct declarative_config_model *model = NULL;
     struct declarative_error error = {0};
     if (!declarative_config_parse_bytes((const uint8_t *) json, strlen(json),
@@ -280,7 +282,8 @@ TEST_FUNC(declarative_startup_install_retains_unavailable_rules_and_dormant_poli
     declarative_install_test_reset();
 
     struct declarative_topology_fixture fixture;
-    declarative_topology_test_fixture_init(&fixture, false);
+    /* The two initial observations disagree; subsequent observations settle. */
+    declarative_topology_test_fixture_init(&fixture, true);
     struct declarative_topology_capture_ops ops = declarative_topology_test_ops(&fixture);
     struct declarative_startup_state startup = {
         .model = declarative_install_test_unavailable_model(), .present = true
@@ -292,11 +295,12 @@ TEST_FUNC(declarative_startup_install_retains_unavailable_rules_and_dormant_poli
 
     TEST_CHECK(declarative_installed_generation(), 1ULL);
     TEST_CHECK(declarative_installed_model() != NULL, true);
-    TEST_CHECK(declarative_installed_model()->rule_count, 2ULL);
+    TEST_CHECK(declarative_installed_model()->rule_count, 3ULL);
     TEST_CHECK(declarative_installed_model()->rules[0].space_index, 9);
     TEST_CHECK(declarative_installed_model()->rules[1].space_index, 10);
-    TEST_CHECK(rule_native_prefix_length(), 2U);
-    TEST_CHECK(buf_len(g_window_manager.rules), 2);
+    TEST_CHECK_STRING(declarative_installed_model()->rules[2].space_uuid, "missing-space");
+    TEST_CHECK(rule_native_prefix_length(), 3U);
+    TEST_CHECK(buf_len(g_window_manager.rules), 3);
     TEST_CHECK(g_window_manager.rules[0].source_rule_index, 0U);
     TEST_CHECK(g_window_manager.rules[1].source_rule_index, 1U);
     TEST_CHECK(strcmp(g_window_manager.rules[0].label, "future-a"), 0);
@@ -305,7 +309,15 @@ TEST_FUNC(declarative_startup_install_retains_unavailable_rules_and_dormant_poli
     TEST_CHECK(g_window_manager.rules[1].target_unavailable, true);
     TEST_CHECK(rule_native_label_is_protected("future-a"), true);
     TEST_CHECK(rule_native_label_is_protected("future-b"), true);
-    uint64_t current_sids[] = { 11, 12, 21 };
+    TEST_CHECK(rule_native_label_is_protected("future-uuid"), true);
+    TEST_CHECK(g_window_manager.rules[2].space_by_uuid, true);
+    struct rule_effects effects = {0};
+    TEST_CHECK(rule_combine_rule_effects(&g_window_manager.rules[2], &effects, NULL),
+               RULE_FOLD_WARNING_NEWLY_REQUIRED);
+    TEST_CHECK(effects.sid, 0ULL);
+    TEST_CHECK(rule_effects_check_flag(&effects, RULE_FOLLOW_SPACE), false);
+    TEST_CHECK(fixture.observation, 4);
+    uint64_t current_sids[] = { 11, 12, 22 };
     for (size_t i = 0; i < array_count(current_sids); ++i) {
         struct view *view = table_find(&g_space_manager.view, &current_sids[i]);
         TEST_CHECK(view != NULL, true);

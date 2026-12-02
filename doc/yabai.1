@@ -904,7 +904,7 @@ Each \f(CRrules\fP entry accepts exactly \f(CRlabel\fP, \f(CRone_shot\fP, \f(CRm
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRspace\fP: exact object \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP;
+\f(CRspace\fP: exactly one of \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP, or \f(CR{ "uuid": "..." }\fP, a nonempty exact Space UUID (same selector as a Space policy);
 .RE
 .sp
 .RS 4
@@ -979,7 +979,7 @@ During daemon startup, target moves still apply while each pre\-existing applica
 .sp
 The native \f(CRsticky\fP, \f(CRsub_layer\fP and \f(CRopacity\fP effects call the scripting addition and require partial SIP disablement. Assigning a \f(CRscratchpad\fP label is retained by yabai, but normal scratchpad ordering, hiding, recovery and presentation use scripting\-addition operations and therefore need the same setup. The other native rule effects do not require the scripting addition solely because they appear in JSONC.
 .sp
-Native display and Space targets use one\-based indices only. Display indices resolve using the candidate \f(CRdisplay_arrangement_order\fP; equal coordinates use the captured managed\-display ordinal as the final tie\-break. Space indices use the captured global Mission Control order. A positive authored index absent from the current valid topology is accepted, and the native rule remains installed with its source order and label. Runtime preparation still strictly rejects malformed, incomplete, duplicate, zero\-ID or ambiguous display/Space topology instead of filtering it.
+Display indices resolve using the candidate \f(CRdisplay_arrangement_order\fP; equal coordinates use the captured managed\-display ordinal as the final tie\-break. Space indices use the captured global Mission Control order, not a per\-display ordinal. An absent target in an otherwise valid topology is accepted, and the native rule remains installed with its source order and label. Runtime preparation still strictly rejects malformed, incomplete, duplicate, zero\-ID or ambiguous display/Space topology instead of filtering it.
 .sp
 When both display and Space are authored, Space is the selected target. An unavailable Space never falls back to display, and an unavailable lower\-priority display does not invalidate a valid Space. Until the selected target is bound, matching suppresses only move and follow; grid, opacity, management, sticky, mouse\-follows\-focus, layer, fullscreen and scratchpad effects remain independent. The unavailable\-or\-stale warning is emitted at most once per rule and generation, and only after a root window first matches the rule; a rule with no matching root window emits no warning.
 .sp
@@ -987,7 +987,25 @@ Some macOS topologies expose a user Space whose public UUID is the empty string.
 .sp
 Topology reconciliation publishes a fully prepared current\-topology rule context even when fallback\-identity drift prevents safe Space\-policy or forest publication. Native rule targets therefore become stale immediately, while the existing Space roots, managed\-window table and runtime ownership remain unchanged. Yabai does not guess or transfer that state. A coherent Space lifecycle event, configuration reload or daemon restart may be required to construct fresh UUID\-less view state.
 .sp
-Targets bind once per successful explicit configuration load to an internal ID and an identity fingerprint. An unavailable native rule requires a successful explicit reload after its target appears before it can bind. Topology reconciliation alone does not bind or retarget it, and a rule already bound in that generation remains fixed and may become stale rather than following an index to a new identity. When the ID disappears, changes kind, maps to another UUID, or changes a UUID\-less fallback tuple, that rule contributes no move or follow effect, still contributes its independent effects, and emits at most one warning for that rule and generation after a match. A stale Space target does not fall back to a display target in the same rule. A later valid runtime target may still win during rule folding.
+Index targets bind once per successful explicit configuration load to an internal ID and an identity fingerprint. An unavailable index requires a successful explicit reload after its target appears before it can bind. Topology reconciliation does not bind or retarget index rules. When the ID disappears, changes kind, maps to another UUID, or changes a UUID\-less fallback tuple, the index rule skips move and follow. A stale Space target does not fall back to a display target in the same rule. A later valid runtime target may still win during rule folding.
+.sp
+For a rule that should follow the same Desktop across display reordering or reconnection, copy a nonempty \f(CRuuid\fP from \f(CRyabai \-m query \-\-spaces\fP and use it in both \f(CReffects.space\fP and the layout\(cqs \f(CRspaces[].match\fP. For example, replace \f(CRexample\-space\-uuid\fP below with the Desktop\(cqs UUID:
+.sp
+.if n .RS 4
+.nf
+.fam C
+{
+  "version": 1,
+  "spaces": [{"match": {"uuid": "example\-space\-uuid"},
+              "settings": {"layout": "accordion_horizontal"}}],
+  "rules": [{"label": "obsidian", "match": {"app": {"pattern": "^Obsidian$"}},
+             "effects": {"space": {"uuid": "example\-space\-uuid"}, "follow": true}}]
+}
+.fam
+.fi
+.if n .RE
+.sp
+UUID targets resolve only to an ordinary Desktop with that exact UUID. They wait if it is absent, including at startup, and bind or rebind when a successful topology reconciliation commits its Space policies. Startup retries a settling topology at most three times; it still rejects invalid topology. This works even when the same UUID comes back with a different internal ID. Yabai does not infer that a new UUID or a UUID\-less Desktop is the same workspace, fall back to an index or display, replay rules on existing windows, or rearm consumed one\-shots on reconnect. For UUID rules, \f(CRrule \-\-list\fP reports the resolved Mission Control index or zero if unavailable; \f(CRfollow_space\fP still reports the configured flag.
 .sp
 Native rules remain before runtime rules. Runtime \f(CRrule \-\-add\fP cannot claim a native label, even after a native one\-shot has been consumed, and \f(CRrule \-\-remove\fP cannot remove a native rule. A successful reload recreates native one\-shots and retains runtime rules in their existing order. Direct reapply and delayed window\-created retries fold against the currently installed generation context. Reload changes registrations for future windows; it does not undo or reapply effects on existing windows. Use \f(CRrule \-\-apply\fP for an explicit reapplication where supported.
 .SS "Reload, topology and atomicity"
@@ -1004,7 +1022,7 @@ yabai \-m config reload
 .sp
 A scoped form, trailing token or mixed lifecycle/setting message is rejected before mutation. Reload uses the installed absolute lexical path. When generation is 0 because startup found no native file, it repeats default discovery. A successful first installation uses generation 1; each later successful reload increments once, including a byte\-identical reload. Reload at \f(CRUINT64_MAX\fP is rejected.
 .sp
-Reload parses and prepares the entire candidate before changing installed state. Preparation includes regular expressions, strict topology, target fingerprints, runtime\-label collision checks, permission preflight, detached Space trees, and a complete managed\-window table. Strict topology validation and target availability are distinct: malformed or internally inconsistent topology remains fatal, while a positive native rule or Space\-policy index absent from a valid current topology is accepted. Native rules bind unavailable targets only at a later successful explicit reload; reconciliation does not retarget them. Space policies instead continue to follow their current index or identity and automatically apply when reconciliation finds the target. Any preparation failure preserves the installed model, path, generation, settings, runtime ownership, native rules, views, forest and managed\-window table.
+Reload parses and prepares the entire candidate before changing installed state. Preparation includes regular expressions, strict topology, target fingerprints, runtime\-label collision checks, permission preflight, detached Space trees, and a complete managed\-window table. Strict topology validation and target availability are distinct: malformed or internally inconsistent topology remains fatal, while a positive native rule or Space\-policy index absent from a valid current topology is accepted. Index\-based native rules bind unavailable targets only at a later successful explicit reload. UUID\-based native rules and Space policies automatically resolve their targets when reconciliation commits. Topology repair for UUID rules uses the same bounded retry reservation, and can reconstruct stale views without carrying state across a changed UUID\-less identity. Any preparation failure preserves the installed model, path, generation, settings, runtime ownership, native rules, views, forest and managed\-window table.
 .sp
 The event\-loop worker publishes prepared settings, views, forest, managed\-window table, native rule prefix, native label index, model, path, fold context and generation through a no\-allocation, no\-post boundary. Allocation\-capable refreshes, tree flushes, animations, notifications and logging run afterward as best\-effort reconciliation. A failure after publication does not roll back the committed generation.
 .sp

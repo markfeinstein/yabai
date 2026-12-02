@@ -1938,6 +1938,144 @@ static bool declarative_reconcile_retry_capture_hook(uint64_t delay_ms, void *co
     return capture->accept;
 }
 
+static struct declarative_topology_capture_ops *declarative_uuid_repair_fixture;
+static uint64_t declarative_uuid_repair_live_sid;
+
+static enum declarative_topology_result declarative_uuid_repair_capture(
+    const struct declarative_topology_bounds_config *bounds, struct declarative_topology *topology)
+{
+    (void) bounds;
+    return declarative_topology_capture_result(declarative_uuid_repair_fixture, topology);
+}
+
+static void declarative_uuid_repair_skip_postcommit(void) {}
+
+static bool declarative_uuid_repair_live_target(uint64_t sid, const char *uuid)
+{
+    return sid == declarative_uuid_repair_live_sid && strcmp(uuid, "planning") == 0;
+}
+
+static void declarative_uuid_repair_change_displays(struct declarative_topology_fixture *fixture,
+                                                    uint64_t planning_sid, int kind)
+{
+    uint64_t laptop[] = { 11, 12 };
+    for (int i = 0; i < 2; ++i) {
+        CFRelease(fixture->displays[i]);
+        CFRelease(fixture->topology[i]);
+        const void *builtin[] = { CFSTR("display-a") };
+        fixture->displays[i] = planning_sid
+            ? declarative_topology_test_displays(CFSTR("display-b"), CFSTR("display-a"))
+            : CFArrayCreate(NULL, builtin, 1, &kCFTypeArrayCallBacks);
+        fixture->topology[i] = planning_sid
+            ? declarative_topology_test_topology(CFSTR("display-b"), &planning_sid, 1,
+                                                CFSTR("display-a"), laptop, 2)
+            : declarative_topology_test_single_topology(CFSTR("display-a"), laptop, 2);
+        fixture->active_display_count[i] = planning_sid ? 2 : 1;
+    }
+    fixture->replacement_uuid_sid = planning_sid;
+    fixture->replacement_uuid = "planning";
+    fixture->replacement_kind_sid = planning_sid;
+    fixture->replacement_kind = kind;
+    fixture->observation = 0;
+    fixture->query_count = 0;
+}
+
+TEST_FUNC(declarative_reconcile_space_uuid_rules_follow_reattached_desktop,
+{
+    static const char json[] =
+        "{\"version\":1,\"spaces\":[{\"match\":{\"uuid\":\"planning\"},"
+        "\"settings\":{\"layout\":\"accordion_horizontal\"}}],"
+        "\"rules\":[{\"label\":\"planning-rule\",\"match\":{\"app\":{\"pattern\":\"^App$\"}},"
+        "\"effects\":{\"display\":{\"index\":1},\"space\":{\"uuid\":\"planning\"},"
+        "\"follow\":true,\"manage\":true}}]}";
+    struct declarative_reload_fixture fixture = { .json = json, .path = "/tmp/uuid-rule.jsonc" };
+    fixture.topology.empty_uuid_sid = 12;
+    struct declarative_reload_saved_state saved;
+    TEST_CHECK(declarative_reload_test_setup(&fixture, &saved), true);
+    if (!g_event_loop.semaphore) return result;
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    declarative_reload_test_set_message_ops(&ops);
+    struct declarative_reconcile_retry_capture retry = { .accept = true };
+    declarative_reload_test_set_reconcile_retry_hook(declarative_reconcile_retry_capture_hook, &retry);
+    declarative_uuid_repair_fixture = &fixture.topology_ops;
+    event_loop_topology_capture_test = declarative_uuid_repair_capture;
+    event_loop_topology_postcommit_hook = declarative_uuid_repair_skip_postcommit;
+    rule_validate_live_space_uuid = declarative_uuid_repair_live_target;
+
+    uint64_t generation = declarative_installed.generation;
+    struct rule *rule = &g_window_manager.rules[0];
+    struct rule_effects missing = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &missing, NULL), RULE_FOLD_WARNING_NEWLY_REQUIRED);
+    TEST_CHECK(rule_acknowledge_stale_warning(rule), true);
+    TEST_CHECK(missing.sid, 0ULL);
+    TEST_CHECK(missing.did, 0U);
+    TEST_CHECK(missing.manage, RULE_PROP_ON);
+    TEST_CHECK(rule_effects_check_flag(&missing, RULE_FOLLOW_SPACE), false);
+
+    const struct { uint64_t sid; int kind; uint64_t expected; } changes[] = {
+        { 31, 0, 31 }, /* Target arrives on newly ordered display. */
+        {  0, 0,  0 }, /* Unplug leaves no destination. */
+        { 31, 4,  0 }, /* Fullscreen at old SID isn't a Desktop. */
+        { 41, 0, 41 }, /* Same UUID returns with a different SID. */
+    };
+    for (size_t i = 0; i < array_count(changes); ++i) {
+        uint64_t sid = changes[i].sid;
+        declarative_uuid_repair_change_displays(&fixture.topology, sid, changes[i].kind);
+        declarative_uuid_repair_live_sid = sid;
+        struct rule_effects before = {0};
+        TEST_CHECK(rule_combine_rule_effects(rule, &before, NULL), RULE_FOLD_OK);
+        TEST_CHECK(before.sid, 0ULL); /* No moves to a pre-commit or stale destination. */
+
+        declarative_configuration_request_reconcile();
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_retry_waiting(), true);
+        TEST_CHECK(retry.count, i + 1);
+        TEST_CHECK(retry.delays[i], 50ULL);
+        struct rule_effects repairing = {0};
+        TEST_CHECK(rule_combine_rule_effects(rule, &repairing, NULL), RULE_FOLD_OK);
+        TEST_CHECK(repairing.sid, 0ULL); /* Topology repair precedes policy commit. */
+
+        TEST_CHECK(declarative_reload_test_fire_reconcile_retry(), true);
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_reservation(), 0U);
+        TEST_CHECK(declarative_installed.generation, generation);
+        TEST_CHECK(&g_window_manager.rules[0], rule);
+        TEST_CHECK(g_space_manager.current_space_id, 11ULL);
+
+        struct rule_effects after = {0};
+        bool bound = changes[i].expected != 0;
+        TEST_CHECK(rule_combine_rule_effects(rule, &after, NULL), RULE_FOLD_OK);
+        TEST_CHECK(after.sid, changes[i].expected);
+        TEST_CHECK(after.did, 0U);
+        TEST_CHECK(after.manage, RULE_PROP_ON);
+        TEST_CHECK(rule_effects_check_flag(&after, RULE_FOLLOW_SPACE), bound);
+        if (bound) {
+            struct view *view = table_find(&g_space_manager.view, &sid);
+            TEST_CHECK(view && view->layout == VIEW_ACCORDION_HORIZONTAL, true);
+        }
+        char *json_output = NULL;
+        size_t length = 0;
+        FILE *stream = open_memstream(&json_output, &length);
+        TEST_CHECK(stream != NULL, true);
+        if (stream) {
+            rule_serialize(stream, rule, 0);
+            fclose(stream);
+            TEST_CHECK(strstr(json_output, bound ? "\"space\":1," : "\"space\":0,") != NULL, true);
+        }
+        free(json_output);
+    }
+
+    rule_validate_live_space_uuid = rule_space_uuid_is_live;
+    declarative_uuid_repair_live_sid = 0;
+    event_loop_topology_postcommit_hook = NULL;
+    event_loop_topology_capture_test = NULL;
+    declarative_uuid_repair_fixture = NULL;
+    declarative_reload_test_set_reconcile_retry_hook(NULL, NULL);
+    declarative_reload_test_teardown(&fixture, &saved);
+    TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
+})
+
 static bool declarative_reconcile_retry_report(const char *format, const char *payload, void *context)
 {
     (void) format;

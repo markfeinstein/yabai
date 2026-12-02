@@ -2178,12 +2178,25 @@ static bool convert_rules(struct model_builder *b, id object) {
                 if (![o isKindOfClass:[NSDictionary class]])
                     return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "target must be an object");
                 for (NSString *tk in o)
-                    if (![tk isEqualToString:@"index"]) {
+                    if (!([tk isEqualToString:@"index"] ||
+                          (fid == DECLARATIVE_RULE_FIELD_SPACE && [tk isEqualToString:@"uuid"]))) {
                         char p[192];
                         json_path_format(p, sizeof(p), "%s.<unknown>", path);
                         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, p, "unknown target field");
                     }
                 char p[192];
+                if (fid == DECLARATIVE_RULE_FIELD_SPACE && o[@"uuid"]) {
+                    if ([o count] != 1)
+                        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "Space target requires exactly one selector");
+                    json_path_format(p, sizeof(p), "%s.uuid", path);
+                    r->space_uuid = model_string(b, o[@"uuid"], DECLARATIVE_CONFIG_MAX_STRING_BYTES, true);
+                    if (!r->space_uuid)
+                        return b->error && b->error->stage == DECLARATIVE_ERROR_ALLOCATION
+                                   ? false
+                                   : builder_error(b, DECLARATIVE_ERROR_SCHEMA, p, "invalid Space uuid");
+                    r->space_present = true;
+                    continue;
+                }
                 json_path_format(p, sizeof(p), "%s.index", path);
                 if (!o[@"index"])
                     return builder_error(b, DECLARATIVE_ERROR_SCHEMA, p, "missing required target index");
@@ -2483,6 +2496,14 @@ static void destroy_hotkey_bindings(struct hotkey_binding *bindings, size_t coun
     }
     release(bindings);
 }
+bool declarative_config_has_uuid_space_rules(const struct declarative_config_model *model)
+{
+    for (size_t i = 0; model && i < model->rule_count; ++i) {
+        if (model->rules[i].space_uuid) return true;
+    }
+    return false;
+}
+
 void declarative_config_destroy(struct declarative_config_model *m) {
     if (!m)
         return;
@@ -2501,6 +2522,7 @@ void declarative_config_destroy(struct declarative_config_model *m) {
             release(r->label);
             for (int j = 0; j < 5; ++j)
                 release(r->matchers[j].pattern);
+            release(r->space_uuid);
             release(r->scratchpad);
         }
     release(m->rules);

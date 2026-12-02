@@ -195,6 +195,7 @@ struct rule_fold_context
     size_t display_count;
     struct declarative_rule_space_entry *spaces;
     size_t space_count;
+    bool uuid_target_blocked[];
 };
 
 void declarative_rule_fold_context_destroy(struct rule_fold_context *context)
@@ -220,7 +221,8 @@ struct rule_fold_context *declarative_rule_fold_context_create(const struct decl
 {
     if (!declarative_rule_topology_validate(snapshot)) return NULL;
 
-    struct rule_fold_context *context = declarative_rules_calloc(1, sizeof(*context));
+    struct rule_fold_context *context =
+        declarative_rules_calloc(1, sizeof(*context) + snapshot->space_count * sizeof(bool));
     if (!context) return NULL;
     context->display_count = snapshot->display_count;
     context->space_count = snapshot->space_count;
@@ -274,6 +276,33 @@ bool rule_fold_context_target_is_valid(const struct rule_fold_context *context, 
         }
     }
     return false;
+}
+
+int rule_fold_context_user_space_for_uuid(const struct rule_fold_context *context, const char *uuid, uint64_t *sid)
+{
+    *sid = 0;
+    if (!context || !uuid || !uuid[0]) return 0;
+    for (size_t i = 0; i < context->space_count; ++i) {
+        const struct declarative_rule_space_entry *space = &context->spaces[i];
+        /* The validated snapshot guarantees unique nonempty UUIDs. Only
+         * ordinary Desktops are eligible for declarative Space policies. */
+        if (!context->uuid_target_blocked[i] && space->kind == 0 && strcmp(space->uuid, uuid) == 0) {
+            *sid = space->sid;
+            return space->mission_control_ordinal + 1;
+        }
+    }
+    return 0;
+}
+
+void declarative_rule_fold_context_restrict_uuid_targets(struct rule_fold_context *candidate,
+                                                          const struct rule_fold_context *installed)
+{
+    for (size_t i = 0; i < candidate->space_count; ++i) {
+        const struct declarative_rule_space_entry *space = &candidate->spaces[i];
+        uint64_t sid;
+        candidate->uuid_target_blocked[i] =
+            !rule_fold_context_user_space_for_uuid(installed, space->uuid, &sid) || sid != space->sid;
+    }
 }
 
 static int declarative_rule_display_compare(const struct declarative_rule_display_entry *a,
@@ -330,6 +359,7 @@ static bool declarative_rule_clone(const struct rule *source, struct rule *desti
     destination->source_rule_index = source->source_rule_index;
     destination->generation = source->generation;
     destination->target_unavailable = source->target_unavailable;
+    destination->space_by_uuid = source->space_by_uuid;
     destination->expected_space_kind = source->expected_space_kind;
     destination->space_identity = source->space_identity;
     destination->warning_state = source->warning_state;
@@ -388,7 +418,10 @@ static enum declarative_rule_prepare_result declarative_rule_from_model(const st
         rule->effects.did = display->did;
         if (!(rule->display_uuid = declarative_rule_strdup(display->uuid))) goto allocation_failure;
     }
-    if (space) {
+    if (model->space_uuid) {
+        rule->space_by_uuid = true;
+        if (!(rule->space_uuid = declarative_rule_strdup(model->space_uuid))) goto allocation_failure;
+    } else if (space) {
         rule->effects.sid = space->sid;
         rule->expected_space_kind = space->kind;
         if (!declarative_rule_space_identity(space, &rule->space_identity)) goto allocation_failure;
@@ -493,14 +526,16 @@ enum declarative_rule_prepare_result declarative_prepare_rules(const struct decl
             result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY;
             break;
         }
-        if (models[i].space_present && models[i].space_index <= 0) {
+        if (models[i].space_uuid
+                ? (!models[i].space_present || !models[i].space_uuid[0] || models[i].space_index != 0)
+                : (models[i].space_present && models[i].space_index <= 0)) {
             result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY;
             break;
         }
 
-        /* Space is the effective target when both are authored. An absent
-         * lower-priority display must not invalidate or suppress a valid Space. */
-        if (models[i].space_present) {
+        /* Space wins over display. UUID targets resolve against the published
+         * context, so only index targets need a numeric binding here. */
+        if (models[i].space_present && !models[i].space_uuid) {
             if ((size_t) models[i].space_index > snapshot->space_count) {
                 target_unavailable = true;
             } else {
@@ -516,7 +551,7 @@ enum declarative_rule_prepare_result declarative_prepare_rules(const struct decl
                 display = ordered[models[i].display_index - 1];
                 if (!display) { result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY; break; }
             }
-        } else if (models[i].display_present) {
+        } else if (!models[i].space_present && models[i].display_present) {
             if ((size_t) models[i].display_index > snapshot->display_count) {
                 target_unavailable = true;
             } else {

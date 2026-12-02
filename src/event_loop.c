@@ -4138,6 +4138,11 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
     return true;
 }
 
+void event_loop_recover_topology_once(void)
+{
+    if (event_loop_is_worker_thread(&g_event_loop)) (void) event_loop_recover_topology(&g_event_loop);
+}
+
 static void event_loop_cancel_topology_retry(struct event_loop *event_loop)
 {
     if (event_loop) __atomic_store_n(&event_loop->topology_resync_retry_scheduled, 0, __ATOMIC_RELEASE);
