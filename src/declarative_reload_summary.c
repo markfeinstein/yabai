@@ -40,7 +40,7 @@ static bool declarative_reload_matcher_equal(const struct declarative_matcher *a
 static bool declarative_reload_space_equal(const struct declarative_space_policy *a,
                                            const struct declarative_space_policy *b)
 {
-    if (a->by_index != b->by_index || a->index != b->index ||
+    if (a->by_index != b->by_index || a->by_last != b->by_last || a->index != b->index ||
         !declarative_reload_string_equal(a->uuid, b->uuid) ||
         a->scaffold_present != b->scaffold_present ||
         a->scaffold_count != b->scaffold_count) return false;
@@ -88,6 +88,7 @@ static bool declarative_reload_rule_equal(const struct declarative_rule_model *a
         a->one_shot != b->one_shot ||
         a->display_present != b->display_present || a->display_index != b->display_index ||
         a->space_present != b->space_present || a->space_index != b->space_index ||
+        a->space_by_last != b->space_by_last ||
         !declarative_reload_string_equal(a->space_uuid, b->space_uuid) ||
         a->follow_present != b->follow_present || a->follow != b->follow ||
         a->grid_present != b->grid_present ||

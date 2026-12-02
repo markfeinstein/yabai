@@ -262,10 +262,13 @@ static void window_manager_apply_rule_effects_to_window_with_context(struct spac
         if (!window_manager_rule_window_is_fullscreen(window) &&
             !window_manager_rule_space_is_fullscreen(window_manager_rule_window_space(window->id))) {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
-            window_manager_rule_send_window_to_space(sm, wm, window, sid, true);
-            if ((!suppress_rule_follow && rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) ||
-                effects->fullscreen == RULE_PROP_ON) {
-                window_manager_rule_focus_space(sid);
+            if (!effects->space_by_last || rule_last_desktop_target_is_live(sid)) {
+                bool moved = window_manager_rule_send_window_to_space(sm, wm, window, sid, true);
+                bool follow = (!suppress_rule_follow && rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) ||
+                              effects->fullscreen == RULE_PROP_ON;
+                if (follow && (!effects->space_by_last || (moved && rule_last_desktop_target_is_live(sid)))) {
+                    window_manager_rule_focus_space(sid);
+                }
             }
         }
     }

@@ -346,6 +346,15 @@ static bool declarative_topology_validate_owned(const struct declarative_topolog
     return active_space_matches && topology->fingerprint == declarative_topology_fingerprint(topology);
 }
 
+/* Captured topology is in global Mission Control order, not geometry order. */
+const struct declarative_space_identity *declarative_topology_last_desktop(const struct declarative_topology *topology)
+{
+    for (size_t i = topology->space_count; i > 0; --i) {
+        if (topology->spaces[i - 1].kind == 0) return &topology->spaces[i - 1].identity;
+    }
+    return NULL;
+}
+
 bool declarative_topology_equal(const struct declarative_topology *a,
                                 const struct declarative_topology *b)
 {

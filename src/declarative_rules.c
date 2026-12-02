@@ -195,6 +195,7 @@ struct rule_fold_context
     size_t display_count;
     struct declarative_rule_space_entry *spaces;
     size_t space_count;
+    const struct declarative_space_identity *last_desktop;
     bool uuid_target_blocked[];
 };
 
@@ -238,6 +239,11 @@ struct rule_fold_context *declarative_rule_fold_context_create(const struct decl
     for (size_t i = 0; i < context->space_count; ++i) {
         context->spaces[i] = snapshot->spaces[i];
         if (!declarative_rule_space_identity(&snapshot->spaces[i], &context->spaces[i].identity)) goto fail;
+        const struct declarative_space_identity *identity = &context->spaces[i].identity;
+        if (identity->kind == 0 && (!context->last_desktop ||
+            identity->mission_control_ordinal > context->last_desktop->mission_control_ordinal)) {
+            context->last_desktop = identity;
+        }
         context->spaces[i].uuid = declarative_rules_strdup(snapshot->spaces[i].uuid);
         context->spaces[i].parent_display_uuid = declarative_rules_strdup(snapshot->spaces[i].parent_display_uuid);
         if (!context->spaces[i].uuid || !context->spaces[i].parent_display_uuid) goto fail;
@@ -294,9 +300,20 @@ int rule_fold_context_user_space_for_uuid(const struct rule_fold_context *contex
     return 0;
 }
 
-void declarative_rule_fold_context_restrict_uuid_targets(struct rule_fold_context *candidate,
+const struct declarative_space_identity *rule_fold_context_last_desktop(const struct rule_fold_context *context)
+{
+    return context ? context->last_desktop : NULL;
+}
+
+void declarative_rule_fold_context_restrict_live_targets(struct rule_fold_context *candidate,
                                                           const struct rule_fold_context *installed)
 {
+    /* A validation-only publication can invalidate the old slot but cannot
+     * newly bind a Desktop without also committing the Space policy. */
+    if (!declarative_space_identity_same_position(candidate->last_desktop,
+                                                  rule_fold_context_last_desktop(installed))) {
+        candidate->last_desktop = NULL;
+    }
     for (size_t i = 0; i < candidate->space_count; ++i) {
         const struct declarative_rule_space_entry *space = &candidate->spaces[i];
         uint64_t sid;
@@ -418,6 +435,7 @@ static enum declarative_rule_prepare_result declarative_rule_from_model(const st
         rule->effects.did = display->did;
         if (!(rule->display_uuid = declarative_rule_strdup(display->uuid))) goto allocation_failure;
     }
+    rule->effects.space_by_last = model->space_by_last;
     if (model->space_uuid) {
         rule->space_by_uuid = true;
         if (!(rule->space_uuid = declarative_rule_strdup(model->space_uuid))) goto allocation_failure;
@@ -526,16 +544,18 @@ enum declarative_rule_prepare_result declarative_prepare_rules(const struct decl
             result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY;
             break;
         }
-        if (models[i].space_uuid
+        if (models[i].space_by_last
+                ? (!models[i].space_present || models[i].space_uuid || models[i].space_index != 0)
+                : models[i].space_uuid
                 ? (!models[i].space_present || !models[i].space_uuid[0] || models[i].space_index != 0)
                 : (models[i].space_present && models[i].space_index <= 0)) {
             result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY;
             break;
         }
 
-        /* Space wins over display. UUID targets resolve against the published
+        /* Space wins over display. Live targets resolve against the published
          * context, so only index targets need a numeric binding here. */
-        if (models[i].space_present && !models[i].space_uuid) {
+        if (models[i].space_present && !models[i].space_uuid && !models[i].space_by_last) {
             if ((size_t) models[i].space_index > snapshot->space_count) {
                 target_unavailable = true;
             } else {

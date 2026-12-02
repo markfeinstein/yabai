@@ -2064,6 +2064,13 @@ static bool convert_scaffold_matcher(struct model_builder *b, id object, struct 
     }
     return validate_matcher_pattern(b, out->pattern, pattern_path);
 }
+static bool builder_space_slot_is_last(struct model_builder *b, id value, const char *selector_path) {
+    if ([value isKindOfClass:[NSString class]] && [value isEqualToString:@"last"]) return true;
+    char path[192];
+    json_path_format(path, sizeof(path), "%s.slot", selector_path);
+    return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "Space slot must be 'last'");
+}
+
 static bool convert_rules(struct model_builder *b, id object) {
     if (![object isKindOfClass:[NSArray class]])
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.rules", "expected rules array");
@@ -2179,15 +2186,21 @@ static bool convert_rules(struct model_builder *b, id object) {
                     return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "target must be an object");
                 for (NSString *tk in o)
                     if (!([tk isEqualToString:@"index"] ||
-                          (fid == DECLARATIVE_RULE_FIELD_SPACE && [tk isEqualToString:@"uuid"]))) {
+                          (fid == DECLARATIVE_RULE_FIELD_SPACE &&
+                           ([tk isEqualToString:@"uuid"] || [tk isEqualToString:@"slot"])))) {
                         char p[192];
                         json_path_format(p, sizeof(p), "%s.<unknown>", path);
                         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, p, "unknown target field");
                     }
                 char p[192];
+                if (fid == DECLARATIVE_RULE_FIELD_SPACE && (o[@"uuid"] || o[@"slot"]) && [o count] != 1)
+                    return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "Space target requires exactly one selector");
+                if (fid == DECLARATIVE_RULE_FIELD_SPACE && o[@"slot"]) {
+                    if (!builder_space_slot_is_last(b, o[@"slot"], path)) return false;
+                    r->space_present = r->space_by_last = true;
+                    continue;
+                }
                 if (fid == DECLARATIVE_RULE_FIELD_SPACE && o[@"uuid"]) {
-                    if ([o count] != 1)
-                        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "Space target requires exactly one selector");
                     json_path_format(p, sizeof(p), "%s.uuid", path);
                     r->space_uuid = model_string(b, o[@"uuid"], DECLARATIVE_CONFIG_MAX_STRING_BYTES, true);
                     if (!r->space_uuid)
@@ -2319,7 +2332,7 @@ static bool convert_spaces(struct model_builder *b, id object, struct declarativ
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, match_path, "Space match must be an object");
         NSDictionary *m = match;
         for (NSString *key in m)
-            if (!([key isEqualToString:@"index"] || [key isEqualToString:@"uuid"])) {
+            if (!([key isEqualToString:@"index"] || [key isEqualToString:@"uuid"] || [key isEqualToString:@"slot"])) {
                 char path[176];
                 json_path_format(path, sizeof(path), "%s.<unknown>", match_path);
                 return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "unknown Space matcher field");
@@ -2341,6 +2354,9 @@ static bool convert_spaces(struct model_builder *b, id object, struct declarativ
                 return b->error && b->error->stage == DECLARATIVE_ERROR_ALLOCATION
                            ? false
                            : builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid Space uuid");
+        } else if (m[@"slot"]) {
+            if (!builder_space_slot_is_last(b, m[@"slot"], match_path)) return false;
+            policy->by_last = true;
         } else
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, match_path, "Space match requires a selector");
         if (has_scaffold) {
@@ -2496,8 +2512,26 @@ static void destroy_hotkey_bindings(struct hotkey_binding *bindings, size_t coun
     }
     release(bindings);
 }
-bool declarative_config_has_uuid_space_rules(const struct declarative_config_model *model)
+static bool declarative_policies_use_last_space(const struct declarative_space_policy *policies, size_t count)
 {
+    for (size_t i = 0; i < count; ++i) if (policies[i].by_last) return true;
+    return false;
+}
+
+bool declarative_config_has_last_space_selector(const struct declarative_config_model *model)
+{
+    if (!model) return false;
+    for (size_t i = 0; i < model->rule_count; ++i) if (model->rules[i].space_by_last) return true;
+    if (declarative_policies_use_last_space(model->spaces, model->space_count)) return true;
+    for (size_t i = 0; i < model->mode_count; ++i) {
+        if (declarative_policies_use_last_space(model->modes[i].spaces, model->modes[i].space_count)) return true;
+    }
+    return false;
+}
+
+bool declarative_config_needs_live_space_topology(const struct declarative_config_model *model)
+{
+    if (declarative_config_has_last_space_selector(model)) return true;
     for (size_t i = 0; model && i < model->rule_count; ++i) {
         if (model->rules[i].space_uuid) return true;
     }

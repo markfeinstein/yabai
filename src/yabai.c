@@ -447,7 +447,7 @@ static struct declarative_startup_completion_ops declarative_startup_production_
 static bool declarative_startup_reconcile_uuid_rules(void *context)
 {
     (void) context;
-    if (declarative_config_has_uuid_space_rules(declarative_installed_model())) {
+    if (declarative_config_needs_live_space_topology(declarative_installed_model())) {
         declarative_configuration_request_reconcile();
     }
     return true;

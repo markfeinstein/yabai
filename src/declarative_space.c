@@ -152,6 +152,14 @@ static void declarative_space_set_current_non_user(const struct view *view,
 #undef SET_CURRENT
 }
 
+static bool declarative_space_policy_matches(const struct declarative_space_policy *policy,
+                                             const struct declarative_space_target *target)
+{
+    if (policy->by_last) return target->is_last_desktop;
+    if (policy->by_index) return policy->index == target->index;
+    return policy->uuid && strcmp(policy->uuid, target->uuid) == 0;
+}
+
 bool declarative_space_resolve_effective_policy(const struct declarative_config_model *native,
                                                 const struct declarative_space_policy *policies,
                                                 size_t policy_count,
@@ -194,9 +202,9 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
         declarative_space_set_native(out, native->config, DECLARATIVE_SETTING_NATIVE_GLOBAL);
         for (size_t i = 0; i < policy_count; ++i) {
             const struct declarative_space_policy *policy = &policies[i];
-            bool matches = policy->by_index ? policy->index == target->index
-                                            : policy->uuid && strcmp(policy->uuid, target->uuid) == 0;
-            if (matches) declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_SPACE);
+            if (declarative_space_policy_matches(policy, target)) {
+                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_SPACE);
+            }
         }
     }
 
@@ -1602,9 +1610,8 @@ static const struct declarative_space_policy *declarative_space_scaffold_policy(
     const struct declarative_space_policy *result = NULL;
     for (size_t i = 0; i < policy_count; ++i) {
         const struct declarative_space_policy *policy = &policies[i];
-        bool matches = policy->by_index ? policy->index == target->index
-                                        : policy->uuid && strcmp(policy->uuid, target->uuid) == 0;
-        if (matches && (policy->scaffold_present || policy->scaffold_count)) result = policy;
+        if (declarative_space_policy_matches(policy, target) &&
+            (policy->scaffold_present || policy->scaffold_count)) result = policy;
     }
     return result;
 }
@@ -2176,12 +2183,19 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
         out->target_index = declarative_space_allocate(target_count, sizeof(*out->target_index));
         if (!out->target_index) goto fail;
     }
+    int last_desktop_index = 0;
+    for (size_t i = 0; i < topology_count; ++i) {
+        if (topology[i].is_user_space && topology[i].index > last_desktop_index) {
+            last_desktop_index = topology[i].index;
+        }
+    }
     for (size_t i = 0; i < target_count; ++i) {
         size_t uuid_length = strlen(targets[i].uuid);
         out->targets[i].owned_uuid = declarative_space_allocate(uuid_length + 1, 1);
         if (!out->targets[i].owned_uuid) goto fail;
         memcpy(out->targets[i].owned_uuid, targets[i].uuid, uuid_length + 1);
         out->targets[i].target = targets[i];
+        out->targets[i].target.is_last_desktop = targets[i].is_user_space && targets[i].index == last_desktop_index;
         out->targets[i].target.uuid = out->targets[i].owned_uuid;
         if (!declarative_space_identity_valid(&out->targets[i].target.identity)) {
             (void) declarative_space_public_identity(out->targets[i].target.uuid, out->targets[i].target.sid,
@@ -2190,7 +2204,7 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
                                                      &out->targets[i].target.identity);
         }
         if (!declarative_space_resolve_effective_policy(native, policies, policy_count, runtime, defaults,
-                                                        &targets[i], mode, &out->targets[i].effective)) goto fail;
+                                                        &out->targets[i].target, mode, &out->targets[i].effective)) goto fail;
         if (imperative_layout) {
             struct declarative_space_effective *effective = &out->targets[i].effective;
             union declarative_runtime_scalar scalar = { 0 };
@@ -2867,6 +2881,10 @@ enum declarative_space_apply_result declarative_space_apply_with_effective_publi
     if (!declarative_space_transition_begin(&transition, &preparation)) {
         declarative_space_preparation_destroy(&preparation);
         return DECLARATIVE_SPACE_APPLY_TERMINAL;
+    }
+    if (capture_ops->topology_still_current && !capture_ops->topology_still_current(capture_ops->topology_context)) {
+        declarative_space_transition_destroy(&transition);
+        return DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY;
     }
     if (!declarative_space_transition_commit_impl(&transition)) {
         declarative_space_transition_destroy(&transition);

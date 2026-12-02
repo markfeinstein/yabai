@@ -71,6 +71,7 @@ bool rule_fold_context_target_is_valid(const struct rule_fold_context *context,
 /* Returns the one-based Mission Control index (zero if unresolved). */
 int rule_fold_context_user_space_for_uuid(const struct rule_fold_context *context, const char *uuid,
                                           uint64_t *sid);
+const struct declarative_space_identity *rule_fold_context_last_desktop(const struct rule_fold_context *context);
 
 struct rule_warning_state
 {
@@ -89,6 +90,7 @@ struct rule_effects
 {
     uint32_t did;
     uint64_t sid;
+    bool space_by_last;
     float opacity;
     int manage;
     int sticky;
@@ -138,6 +140,7 @@ static inline bool rule_effects_check_flag(struct rule_effects *e, enum rule_eff
 static inline void rule_effects_clear_flag(struct rule_effects *e, enum rule_effects_flag x) { e->flags &= ~x; }
 static inline void rule_effects_set_flag(struct rule_effects *e, enum rule_effects_flag x) { e->flags |= x; }
 
+bool rule_last_desktop_target_is_live(uint64_t sid);
 void rule_serialize(FILE *rsp, struct rule *rule, int index);
 bool rule_combine_effects(struct rule_effects *rule_effects, struct rule_effects *result);
 enum rule_fold_result rule_combine_rule_effects(struct rule *rule, struct rule_effects *result, const struct rule_fold_context *context);

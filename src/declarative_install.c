@@ -17,6 +17,7 @@ struct declarative_installed_state
     size_t label_count;
     char *selected_mode;
     bool has_scaffold;
+    bool topology_validation_only;
 };
 
 static struct declarative_installed_state declarative_installed;
@@ -343,12 +344,14 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
     }
     struct declarative_runtime_state empty_runtime = {0};
     struct declarative_space_defaults defaults = declarative_startup_view_defaults(startup->model);
+    const struct declarative_space_identity *last = declarative_topology_last_desktop(&startup->topology);
     for (size_t i = 0; i < count; ++i) {
         struct view *view = startup->detached_views.views[i];
         struct declarative_space_target target = {
             .view = view, .sid = entries[i].sid, .index = entries[i].index,
             .uuid = entries[i].uuid, .is_user_space = entries[i].is_user_space,
-            .identity = entries[i].identity
+            .identity = entries[i].identity,
+            .is_last_desktop = last && entries[i].index == last->mission_control_ordinal + 1
         };
         struct declarative_space_effective effective = {0};
         if (!declarative_space_resolve_effective_policy(startup->model, composition->spaces,
@@ -627,6 +630,24 @@ static bool declarative_reload_capture_topology_system(const struct declarative_
 {
     (void) context;
     return declarative_topology_capture_system(bounds, topology);
+}
+
+struct declarative_slot_topology_guard
+{
+    bool (*capture)(const struct declarative_topology_bounds_config *, struct declarative_topology *, void *);
+    void *context;
+    struct declarative_topology_bounds_config bounds;
+    const struct declarative_topology *expected;
+};
+
+static bool declarative_slot_topology_still_current(void *context)
+{
+    struct declarative_slot_topology_guard *guard = context;
+    struct declarative_topology current = {0};
+    bool matches = guard->capture(&guard->bounds, &current, guard->context) &&
+                   declarative_topology_equal(guard->expected, &current);
+    declarative_topology_destroy(&current);
+    return matches;
 }
 
 #ifdef TESTS
@@ -988,13 +1009,7 @@ static bool declarative_reload_prepare(struct declarative_reload_transaction *tr
         if (value->present && !declarative_prepare_setting(&settings, i, value, NULL)) return declarative_reload_fail(transaction, "setting preparation failed");
     }
 
-    struct declarative_topology_bounds_config bounds = { .external_bar_mode = EXTERNAL_BAR_OFF };
-    if (transaction->candidate.model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].present) {
-        struct declarative_external_bar *bar = &transaction->candidate.model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].external_bar;
-        bounds.external_bar_mode = bar->mode;
-        bounds.external_bar_top_padding = bar->top_padding;
-        bounds.external_bar_bottom_padding = bar->bottom_padding;
-    }
+    struct declarative_topology_bounds_config bounds = declarative_startup_topology_bounds_config(transaction->candidate.model);
     if (declarative_reload_stage_failed(DECLARATIVE_RELOAD_TEST_STAGE_TOPOLOGY) ||
         !ops->capture_topology(&bounds, &transaction->candidate.topology, ops->context)) return declarative_reload_fail(transaction, "strict topology capture failed");
 
@@ -1136,6 +1151,7 @@ struct declarative_reconcile_publication
     struct rule_fold_context **fold_context;
     struct declarative_topology retired_topology;
     struct rule_fold_context *retired_fold_context;
+    bool validation_only;
     bool published;
 };
 
@@ -1149,6 +1165,7 @@ static void declarative_reconcile_publish(void *context)
     memset(publication->topology, 0, sizeof(*publication->topology));
     declarative_installed.fold_context = *publication->fold_context;
     *publication->fold_context = NULL;
+    declarative_installed.topology_validation_only = publication->validation_only;
     rule_native_generation_install(declarative_installed.generation, rule_native_prefix_length(),
                                    (const char *const *) declarative_installed.labels,
                                    declarative_installed.label_count,
@@ -1212,7 +1229,8 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     };
     size_t count = 0, verification_count = 0;
     bool result = false;
-    bool live_uuid_targets = declarative_config_has_uuid_space_rules(declarative_installed.model);
+    bool has_slot = declarative_config_has_last_space_selector(declarative_installed.model);
+    bool live_targets = declarative_config_needs_live_space_topology(declarative_installed.model);
     enum declarative_reconcile_result outcome = DECLARATIVE_RECONCILE_TRANSIENT_FAILURE;
     if (!declarative_modes_compose_selection(declarative_installed.model,
                                              declarative_installed.selected_mode, false,
@@ -1244,7 +1262,7 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     declarative_topology_rule_snapshot_destroy(owned_displays, owned_spaces);
     owned_displays = NULL;
     owned_spaces = NULL;
-    if (live_uuid_targets && (size_t) g_space_manager.view.count != count) {
+    if (live_targets && (size_t) g_space_manager.view.count != count) {
         outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
         declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "installed Space inventory needs topology repair");
         goto out;
@@ -1257,12 +1275,12 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     for (size_t i = 0; i < count; ++i) {
         struct view *view = table_find(&g_space_manager.view, &entries[i].sid);
         if (!view) {
-            if (live_uuid_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
+            if (live_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
             declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
                                              "topology settling: captured Space has no installed view");
             goto out;
         }
-        if (live_uuid_targets && !declarative_space_uuid_matches(view, entries[i].uuid)) {
+        if (live_targets && !declarative_space_uuid_matches(view, entries[i].uuid)) {
             outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
             declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "installed Space identity needs topology repair");
             goto out;
@@ -1286,7 +1304,12 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
         .find_window = ops->find_window,
         .is_eligible = ops->is_eligible,
         .context = ops->context,
-        .allow_unresolved_windows = true
+        .allow_unresolved_windows = true,
+        .topology_still_current = has_slot ? declarative_slot_topology_still_current : NULL,
+        .topology_context = &(struct declarative_slot_topology_guard) {
+            .capture = ops->capture_topology, .context = ops->context,
+            .bounds = bounds, .expected = &topology
+        }
     };
     /* Defaults, targets, contracts, and capture inputs are now fixed. Re-observe
      * immediately before inventory so index policies can never cross a settling turn. */
@@ -1306,11 +1329,12 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
         goto out;
     }
     if (declarative_reconcile_has_uuidless_identity_drift(targets, entries, count)) {
-        /* Publish identity invalidations, but do not route to a new UUID
-         * destination until its Space policy can commit alongside it. */
-        declarative_rule_fold_context_restrict_uuid_targets(fold_context, declarative_installed.fold_context);
+        /* Invalidate stale targets without enabling a new live destination
+         * before its Space policy can commit alongside it. */
+        declarative_rule_fold_context_restrict_live_targets(fold_context, declarative_installed.fold_context);
+        publication.validation_only = true;
         declarative_reconcile_publish(&publication);
-        if (live_uuid_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
+        if (live_targets) outcome = DECLARATIVE_RECONCILE_TOPOLOGY_REPAIR;
         declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
                                          "UUID-less Space identity changed; stale rule targets suppressed");
         goto out;
@@ -1324,7 +1348,10 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
             DECLARATIVE_SPACE_PRESERVE_RUNTIME, &capture,
             ops->postcommit_ops, NULL, declarative_reconcile_publish, &publication);
     result = space_result == DECLARATIVE_SPACE_APPLY_OK;
-    if (space_result == DECLARATIVE_SPACE_APPLY_TRANSIENT) {
+    if (space_result == DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY) {
+        declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
+                                         "topology changed after Space preparation");
+    } else if (space_result == DECLARATIVE_SPACE_APPLY_TRANSIENT) {
         declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity,
                                          "window inventory is still settling");
     } else if (space_result == DECLARATIVE_SPACE_APPLY_RESOURCE) {
@@ -1563,9 +1590,16 @@ static bool declarative_config_reload_with_ops(FILE *response,
         .find_window = ops->find_window,
         .is_eligible = ops->is_eligible,
         .context = ops->context,
-        .allow_unresolved_windows = true
+        .allow_unresolved_windows = true,
+        .topology_still_current = declarative_config_has_last_space_selector(transaction.candidate.model)
+                                ? declarative_slot_topology_still_current : NULL,
+        .topology_context = &(struct declarative_slot_topology_guard) {
+            .capture = ops->capture_topology, .context = ops->context,
+            .bounds = declarative_startup_topology_bounds_config(transaction.candidate.model),
+            .expected = &transaction.candidate.topology
+        }
     };
-    bool result = false;
+    enum declarative_space_apply_result space_result = DECLARATIVE_SPACE_APPLY_TERMINAL;
 #ifdef TESTS
     if (declarative_reload_prepublication_test_hook) declarative_reload_prepublication_test_hook();
 #endif
@@ -1574,21 +1608,18 @@ static bool declarative_config_reload_with_ops(FILE *response,
         declarative_report_runtime_client(response, "runtime", transaction.candidate.path, "$", 0, 0,
                                           "refresh queue changed during reload preparation");
     } else if (!declarative_reload_stage_failed(DECLARATIVE_RELOAD_TEST_STAGE_FOREST)) {
-        result = declarative_space_apply_with_effective_publication(transaction.targets, transaction.target_count,
-                                                           transaction.space_topology, transaction.target_count,
-                                                           &g_space_manager.view, &view_contract, &managed_contract,
-                                                           transaction.candidate.model,
-                                                           transaction.bundle.composition.spaces,
-                                                           transaction.bundle.composition.space_count,
-                                                           transaction.generation,
-                                                           &g_declarative_runtime_state,
-                                                           &defaults, DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD,
-                                                           &capture, ops->postcommit_ops, NULL,
-                                                           declarative_reload_publish, &transaction);
+        space_result = declarative_space_apply_with_effective_publication_result(
+            transaction.targets, transaction.target_count, transaction.space_topology, transaction.target_count,
+            &g_space_manager.view, &view_contract, &managed_contract, transaction.candidate.model,
+            transaction.bundle.composition.spaces, transaction.bundle.composition.space_count,
+            transaction.generation, &g_declarative_runtime_state, &defaults, DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD,
+            &capture, ops->postcommit_ops, NULL, declarative_reload_publish, &transaction);
     }
+    bool result = space_result == DECLARATIVE_SPACE_APPLY_OK;
     if (!result && refresh_plan_valid) {
         declarative_report_runtime_client(response, "runtime", transaction.candidate.path, "$", 0, 0,
-                                          "forest and managed-window preparation failed");
+            space_result == DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY
+                ? "topology changed after Space preparation" : "forest and managed-window preparation failed");
     } else if (result) {
         declarative_reload_summary_build(summary, transaction.retired.model,
                                          declarative_installed.model);
@@ -1720,6 +1751,13 @@ static enum declarative_topology_result declarative_mode_capture_topology(
     return declarative_topology_capture_system_result(bounds, topology);
 }
 
+static bool declarative_mode_capture_topology_for_guard(const struct declarative_topology_bounds_config *bounds,
+                                                         struct declarative_topology *topology, void *context)
+{
+    (void) context;
+    return declarative_mode_capture_topology(bounds, topology) == DECLARATIVE_TOPOLOGY_OK;
+}
+
 static bool declarative_mode_select(const char *name, bool active,
                                     struct declarative_modes_error *error)
 {
@@ -1736,6 +1774,7 @@ static bool declarative_mode_select(const char *name, bool active,
         return false;
     }
 
+    bool has_slot = declarative_config_has_last_space_selector(declarative_installed.model);
     struct declarative_space_composition composition = {0};
     struct declarative_topology current_topology = {0};
     struct declarative_topology verification_topology = {0};
@@ -1748,6 +1787,12 @@ static bool declarative_mode_select(const char *name, bool active,
     bool result = false;
     if (!declarative_modes_compose_selection(declarative_installed.model, active ? name : NULL,
                                              false, &composition, error)) goto out;
+    if (has_slot && declarative_installed.topology_validation_only) {
+        declarative_configuration_request_reconcile();
+        declarative_mode_runtime_error(error, DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED,
+                                       "Space topology has not committed its policy; reconciliation is required before retry");
+        goto out;
+    }
     if (active && !(publication.selected_mode = declarative_install_strdup(name))) {
         declarative_mode_runtime_error(error, DECLARATIVE_MODES_ERROR_RESOURCE,
                                        "mode selection allocation failed");
@@ -1780,7 +1825,11 @@ static bool declarative_mode_select(const char *name, bool active,
         declarative_mode_runtime_error(error, code, "strict current topology capture failed");
         goto out;
     }
-    if (!declarative_mode_topology_matches(installed_entries, installed_count, entries, count)) {
+    const struct declarative_space_identity *installed_slot = rule_fold_context_last_desktop(declarative_installed.fold_context);
+    const struct declarative_space_identity *current_slot = declarative_topology_last_desktop(&current_topology);
+    bool slot_changed = has_slot && (installed_slot || current_slot) &&
+                        !declarative_space_identity_same_position(installed_slot, current_slot);
+    if (slot_changed || !declarative_mode_topology_matches(installed_entries, installed_count, entries, count)) {
         declarative_configuration_request_reconcile();
         declarative_mode_runtime_error(error, DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED,
                                        "Space topology changed; reconciliation is required before retry");
@@ -1819,7 +1868,12 @@ static bool declarative_mode_select(const char *name, bool active,
         .query_sid_result = declarative_reload_query_sid_result,
         .find_window = declarative_reload_find_window,
         .is_eligible = declarative_reload_window_is_eligible,
-        .allow_unresolved_windows = true
+        .allow_unresolved_windows = true,
+        .topology_still_current = has_slot ? declarative_slot_topology_still_current : NULL,
+        .topology_context = &(struct declarative_slot_topology_guard) {
+            .capture = declarative_mode_capture_topology_for_guard,
+            .bounds = bounds, .expected = &current_topology
+        }
     };
     const struct declarative_space_postcommit_ops *postcommit_ops = NULL;
 #ifdef TESTS
@@ -1869,7 +1923,7 @@ static bool declarative_mode_select(const char *name, bool active,
     result = space_result == DECLARATIVE_SPACE_APPLY_OK;
     if (!result) {
         enum declarative_modes_error_code code =
-            space_result == DECLARATIVE_SPACE_APPLY_TRANSIENT
+            space_result == DECLARATIVE_SPACE_APPLY_TRANSIENT || space_result == DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY
                 ? DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED
                 : space_result == DECLARATIVE_SPACE_APPLY_RESOURCE
                 ? DECLARATIVE_MODES_ERROR_RESOURCE : DECLARATIVE_MODES_ERROR_TERMINAL;
@@ -1877,7 +1931,9 @@ static bool declarative_mode_select(const char *name, bool active,
             declarative_configuration_request_reconcile();
         }
         declarative_mode_runtime_error(error, code,
-            code == DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED
+            space_result == DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY
+                ? "topology changed after Space preparation; reconciliation is required before retry"
+                : code == DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED
                 ? "window inventory is still settling; reconciliation is required before retry"
                 : "mode Space transaction failed");
     } else {

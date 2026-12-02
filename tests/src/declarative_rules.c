@@ -413,7 +413,7 @@ TEST_FUNC(declarative_rule_uuid_validation_only_context_does_not_enable_new_targ
     TEST_CHECK(installed && validation && committed, true);
     if (installed && validation && committed) {
         uint64_t sid;
-        declarative_rule_fold_context_restrict_uuid_targets(validation, installed);
+        declarative_rule_fold_context_restrict_live_targets(validation, installed);
         TEST_CHECK(rule_fold_context_user_space_for_uuid(validation, "space-a", &sid), 3);
         TEST_CHECK(sid, 101ULL); /* Reordering the same Desktop is safe. */
         TEST_CHECK(rule_fold_context_user_space_for_uuid(validation, "space-b", &sid), 0);

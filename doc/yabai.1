@@ -766,9 +766,11 @@ Numeric fields are:
 The native \f(CRwindow_shadow\fP, \f(CRwindow_opacity\fP, \f(CRwindow_opacity_duration\fP, \f(CRactive_window_opacity\fP and \f(CRnormal_window_opacity\fP settings use the scripting addition when yabai applies them to windows. The scripting addition requires partial SIP disablement. Other native settings do not gain that requirement merely by being stored in JSONC; \f(CRwindow_animation_duration\fP has the separate Screen Recording and SIP preflight described above.
 .SS "Space policy"
 .sp
-Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, or a nonempty exact \f(CRuuid\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
+Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
 .sp
 Yabai evaluates Space entries in file order and resolves each setting separately. Later matching entries win within the native Space layer. A positive index that is not present in the current valid topology is accepted and its policy remains dormant. An index follows its Mission Control slot, so reconciliation automatically applies that policy if the slot later appears; a UUID follows the captured identity when macOS remaps its runtime Space ID. System and native\-fullscreen Spaces remain floating.
+.sp
+\f(CR{ "slot": "last" }\fP selects the ordinary user Desktop with the highest global Mission Control index across connected displays. It skips native fullscreen and system Spaces, uses neither the focused display nor physical display arrangement, and needs no UUID or setup. Base and mode policies use the same selector. When the last Desktop changes, the old Desktop loses this policy and falls back to its other matching settings; runtime ownership still takes precedence. If there is no ordinary Desktop, the selector has no match.
 .sp
 Effective precedence is:
 .sp
@@ -904,7 +906,7 @@ Each \f(CRrules\fP entry accepts exactly \f(CRlabel\fP, \f(CRone_shot\fP, \f(CRm
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRspace\fP: exactly one of \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP, or \f(CR{ "uuid": "..." }\fP, a nonempty exact Space UUID (same selector as a Space policy);
+\f(CRspace\fP: exactly one of \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP, \f(CR{ "uuid": "..." }\fP, a nonempty exact Space UUID, or \f(CR{ "slot": "last" }\fP (same selectors as a Space policy);
 .RE
 .sp
 .RS 4
@@ -1006,6 +1008,24 @@ For a rule that should follow the same Desktop across display reordering or reco
 .if n .RE
 .sp
 UUID targets resolve only to an ordinary Desktop with that exact UUID. They wait if it is absent, including at startup, and bind or rebind when a successful topology reconciliation commits its Space policies. Startup retries a settling topology at most three times; it still rejects invalid topology. This works even when the same UUID comes back with a different internal ID. Yabai does not infer that a new UUID or a UUID\-less Desktop is the same workspace, fall back to an index or display, replay rules on existing windows, or rearm consumed one\-shots on reconnect. For UUID rules, \f(CRrule \-\-list\fP reports the resolved Mission Control index or zero if unavailable; \f(CRfollow_space\fP still reports the configured flag.
+.sp
+Use \f(CRslot\fP instead of \f(CRuuid\fP when you want the position to follow a different Desktop as Mission Control order changes:
+.sp
+.if n .RS 4
+.nf
+.fam C
+{
+  "version": 1,
+  "spaces": [{"match": {"slot": "last"},
+              "settings": {"layout": "accordion_horizontal"}}],
+  "rules": [{"label": "obsidian", "match": {"app": {"pattern": "^Obsidian$"}},
+             "effects": {"space": {"slot": "last"}, "follow": true}}]
+}
+.fam
+.fi
+.if n .RE
+.sp
+Slot policies and rule targets update together when topology reconciliation commits. Before moving or following, a slot rule checks that the committed Desktop is still last in a fresh, consistent topology observation; it does not use an old numeric ID or a display fallback. UUID\-less Desktops use the private identity tuple described above, with the same limitation if macOS reuses the entire tuple. The private move and focus APIs take a numeric ID, so the check is not atomic with the operating system action. Rebinding does not replay rules, move existing windows between Spaces, or change focus. A later matching window still honors \f(CRfollow\fP. As with UUID targets, \f(CRrule \-\-list\fP reports the current resolved index or zero if unavailable.
 .sp
 Native rules remain before runtime rules. Runtime \f(CRrule \-\-add\fP cannot claim a native label, even after a native one\-shot has been consumed, and \f(CRrule \-\-remove\fP cannot remove a native rule. A successful reload recreates native one\-shots and retains runtime rules in their existing order. Direct reapply and delayed window\-created retries fold against the currently installed generation context. Reload changes registrations for future windows; it does not undo or reapply effects on existing windows. Use \f(CRrule \-\-apply\fP for an explicit reapplication where supported.
 .SS "Reload, topology and atomicity"

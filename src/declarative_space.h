@@ -23,6 +23,7 @@ enum declarative_space_apply_result
 {
     DECLARATIVE_SPACE_APPLY_OK,
     DECLARATIVE_SPACE_APPLY_TRANSIENT,
+    DECLARATIVE_SPACE_APPLY_STALE_TOPOLOGY,
     DECLARATIVE_SPACE_APPLY_RESOURCE,
     DECLARATIVE_SPACE_APPLY_TERMINAL
 };
@@ -71,6 +72,7 @@ struct declarative_space_target
     bool is_user_space;
     struct declarative_space_identity identity;
     bool imperative_layout_target;
+    bool is_last_desktop;
 };
 
 /* Immutable Mission Control topology captured for the same event turn. */
@@ -130,6 +132,9 @@ struct declarative_space_capture_ops
                                                             size_t *count, void *context);
     /* Reconciliation may observe SkyLight windows before AX discovery owns them. */
     bool allow_unresolved_windows;
+    /* Optional final topology guard, after inventory and detached layout preparation. */
+    bool (*topology_still_current)(void *context);
+    void *topology_context;
 };
 
 struct declarative_space_root_before_image

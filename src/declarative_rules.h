@@ -63,7 +63,7 @@ bool declarative_rule_topology_validate(const struct declarative_rule_topology_s
  */
 struct rule_fold_context *declarative_rule_fold_context_create(const struct declarative_rule_topology_snapshot *snapshot);
 /* Before validation-only publication, disallow newly bound UUID targets whose Space policy did not commit. */
-void declarative_rule_fold_context_restrict_uuid_targets(struct rule_fold_context *candidate,
+void declarative_rule_fold_context_restrict_live_targets(struct rule_fold_context *candidate,
                                                           const struct rule_fold_context *installed);
 void declarative_rule_fold_context_destroy(struct rule_fold_context *context);
 enum declarative_rule_prepare_result declarative_prepare_rules(const struct declarative_rule_model *models, size_t count,

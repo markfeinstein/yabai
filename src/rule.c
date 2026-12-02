@@ -1,3 +1,4 @@
+extern struct event_loop g_event_loop;
 extern struct space_manager g_space_manager;
 extern struct window_manager g_window_manager;
 
@@ -76,6 +77,47 @@ static int rule_resolve_space_uuid(const struct rule *rule, const struct rule_fo
     return index;
 }
 
+#ifdef TESTS
+static bool (*rule_capture_live_slot_topology)(const struct declarative_topology_bounds_config *,
+                                               struct declarative_topology *) = declarative_topology_capture_system;
+#else
+#define rule_capture_live_slot_topology declarative_topology_capture_system
+#endif
+
+static int rule_resolve_last_desktop(const struct rule_fold_context *context, uint64_t *sid,
+                                     bool request_reconcile)
+{
+    *sid = 0;
+    const struct declarative_space_identity *installed = rule_fold_context_last_desktop(context);
+    if (!installed) return 0;
+
+    /* Reobserve the whole slot, not just the old SID: a still-live Desktop can
+     * stop being last. UUID-less Desktops use the fresh parent/order/kind/SID
+     * tuple from two agreeing observations; the numeric ID alone is not identity. */
+    struct declarative_topology topology = {0};
+    const struct declarative_topology_bounds_config bounds = { .external_bar_mode = EXTERNAL_BAR_OFF };
+    uint64_t installed_sid = installed->sid;
+    struct view *view = table_find(&g_space_manager.view, &installed_sid);
+    bool matches = view && declarative_space_identity_same_position(installed, &view->declarative_identity) &&
+                   rule_capture_live_slot_topology(&bounds, &topology) &&
+                   declarative_space_identity_same_position(installed, declarative_topology_last_desktop(&topology));
+    declarative_topology_destroy(&topology);
+    if (!matches) {
+        if (request_reconcile && event_loop_is_worker_thread(&g_event_loop)) {
+            declarative_configuration_request_reconcile();
+        }
+        return 0;
+    }
+    *sid = installed->sid;
+    return installed->mission_control_ordinal + 1;
+}
+
+bool rule_last_desktop_target_is_live(uint64_t sid)
+{
+    uint64_t resolved;
+    return rule_resolve_last_desktop(rule_native_state.context, &resolved, true) && resolved == sid;
+}
+
 static void rule_free(void *value)
 {
 #ifdef TESTS
@@ -97,7 +139,9 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
     char *scratchpad = rule->effects.scratchpad;
     uint32_t did = rule->target_unavailable ? 0 : rule->effects.did;
     uint64_t sid = rule->target_unavailable ? 0 : rule->effects.sid;
-    int space_index = rule->space_by_uuid
+    int space_index = rule->effects.space_by_last
+                    ? rule_resolve_last_desktop(rule_installed_fold_context(rule, NULL), &sid, false)
+                    : rule->space_by_uuid
                     ? rule_resolve_space_uuid(rule, rule_installed_fold_context(rule, NULL), &sid)
                     : (sid ? space_manager_mission_control_index(sid) : 0);
 
@@ -170,6 +214,7 @@ bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *res
     if (effects->did) {
         result->did = effects->did;
         result->sid = 0;
+        result->space_by_last = false;
         if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) {
             rule_effects_set_flag(result, RULE_FOLLOW_SPACE);
         } else {
@@ -180,6 +225,7 @@ bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *res
     if (effects->sid) {
         result->sid = effects->sid;
         result->did = 0;
+        result->space_by_last = effects->space_by_last;
         if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) {
             rule_effects_set_flag(result, RULE_FOLLOW_SPACE);
         } else {
@@ -226,9 +272,12 @@ enum rule_fold_result rule_combine_rule_effects(struct rule *rule, struct rule_e
     }
 
     struct rule_effects contribution = rule->effects;
-    bool has_target = rule->space_by_uuid || rule->target_unavailable || rule->effects.sid || rule->effects.did;
+    bool has_target = rule->effects.space_by_last || rule->space_by_uuid || rule->target_unavailable ||
+                      rule->effects.sid || rule->effects.did;
     bool valid = !has_target;
-    if (rule->space_by_uuid) {
+    if (rule->effects.space_by_last) {
+        valid = rule_resolve_last_desktop(context, &contribution.sid, true) != 0;
+    } else if (rule->space_by_uuid) {
         valid = rule_resolve_space_uuid(rule, context, &contribution.sid) != 0;
     } else if (rule->target_unavailable) {
         valid = false;

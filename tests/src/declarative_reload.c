@@ -4,6 +4,8 @@ struct declarative_reload_fixture
     struct declarative_topology_capture_ops topology_ops;
     const char *json;
     const char *path;
+    const char *initial_json;
+    bool settle_startup_topology;
     char observed_installed_path[PATH_MAX];
     bool observed_installed_path_present;
     char observed_xdg[PATH_MAX];
@@ -262,12 +264,17 @@ static bool declarative_reload_test_setup(struct declarative_reload_fixture *fix
     declarative_install_test_reset();
 
     uint64_t empty_uuid_sid = fixture->topology.empty_uuid_sid;
-    declarative_topology_test_fixture_init(&fixture->topology, false);
+    declarative_topology_test_fixture_init(&fixture->topology, fixture->settle_startup_topology);
     fixture->topology.empty_uuid_sid = empty_uuid_sid;
     fixture->topology_ops = declarative_topology_test_ops(&fixture->topology);
-    struct declarative_startup_state startup = {
-        .model = declarative_install_test_model(), .present = true
-    };
+    struct declarative_startup_state startup = { .present = true };
+    if (fixture->initial_json) {
+        (void) declarative_config_parse_bytes((const uint8_t *) fixture->initial_json,
+                                              strlen(fixture->initial_json), fixture->path,
+                                              &startup.model, NULL);
+    } else {
+        startup.model = declarative_install_test_model();
+    }
     snprintf(startup.path, sizeof(startup.path), "%s", "/tmp/reload-initial.jsonc");
     struct declarative_install_test_context install = { .startup = &startup, .ops = &fixture->topology_ops };
     bool result = startup.model && event_loop_begin_bootstrap(&g_event_loop, declarative_install_test_bootstrap, &install);
@@ -2074,6 +2081,265 @@ TEST_FUNC(declarative_reconcile_space_uuid_rules_follow_reattached_desktop,
     declarative_reload_test_set_reconcile_retry_hook(NULL, NULL);
     declarative_reload_test_teardown(&fixture, &saved);
     TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
+})
+
+static unsigned declarative_last_desktop_test_fail_live_at;
+
+static bool declarative_last_desktop_test_live_capture(const struct declarative_topology_bounds_config *bounds,
+                                                       struct declarative_topology *topology)
+{
+    if (declarative_last_desktop_test_fail_live_at && --declarative_last_desktop_test_fail_live_at == 0) return false;
+    return declarative_uuid_repair_capture(bounds, topology) == DECLARATIVE_TOPOLOGY_OK;
+}
+
+static void declarative_last_desktop_test_set_topology(struct declarative_topology_fixture *fixture,
+                                                       const uint64_t *a, size_t a_count, bool b_first,
+                                                       const uint64_t *b, size_t b_count)
+{
+    CFStringRef display_a = CFSTR("display-a"), display_b = CFSTR("display-b");
+    for (int i = 0; i < 2; ++i) {
+        CFRelease(fixture->displays[i]);
+        CFRelease(fixture->topology[i]);
+        const void *builtin[] = { display_a };
+        fixture->displays[i] = b_count
+            ? declarative_topology_test_displays(b_first ? display_b : display_a, b_first ? display_a : display_b)
+            : CFArrayCreate(NULL, builtin, 1, &kCFTypeArrayCallBacks);
+        /* Dictionary order deliberately stays fixed while managed order changes. */
+        fixture->topology[i] = b_count
+            ? declarative_topology_test_topology(display_a, a, a_count, display_b, b, b_count)
+            : declarative_topology_test_single_topology(display_a, a, a_count);
+        fixture->active_display_count[i] = b_count ? 2 : 1;
+        fixture->active_sid[i] = a[0];
+    }
+    fixture->observation = 0;
+    fixture->query_count = 0;
+}
+
+static enum view_type declarative_last_desktop_test_layout(uint64_t sid)
+{
+    struct view *view = table_find(&g_space_manager.view, &sid);
+    return view ? view->layout : VIEW_DEFAULT;
+}
+
+TEST_FUNC(declarative_last_desktop_rebinds_policy_and_rules_without_replay,
+{
+    static const char json[] =
+        "{\"version\":2,\"config\":{\"layout\":\"bsp\",\"display_arrangement_order\":\"horizontal\"},"
+        "\"spaces\":[{\"match\":{\"slot\":\"last\"},\"settings\":{\"layout\":\"accordion_horizontal\"}}],"
+        "\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":{\"slot\":\"last\"},"
+        "\"settings\":{\"layout\":\"accordion_vertical\"}}]}],"
+        "\"rules\":[{\"label\":\"slot\",\"match\":{\"app\":{\"pattern\":\"^App$\"}},"
+        "\"effects\":{\"display\":{\"index\":1},\"space\":{\"slot\":\"last\"},\"follow\":true,\"manage\":true}}]}";
+    struct declarative_reload_fixture fixture = {
+        .json = json, .initial_json = json, .path = "/tmp/last-desktop.jsonc", .settle_startup_topology = true
+    };
+    fixture.topology.empty_uuid_sid = 12;
+    struct declarative_reload_saved_state saved;
+    TEST_CHECK(declarative_reload_test_setup(&fixture, &saved), true);
+    if (!g_event_loop.semaphore || !declarative_installed.generation) {
+        declarative_reload_test_teardown(&fixture, &saved);
+        return false;
+    }
+    TEST_OVERRIDE(rule_capture_live_slot_topology, declarative_last_desktop_test_live_capture);
+    TEST_OVERRIDE(declarative_last_desktop_test_fail_live_at, 0);
+    TEST_OVERRIDE(declarative_uuid_repair_fixture, &fixture.topology_ops);
+    TEST_OVERRIDE(event_loop_topology_capture_test, declarative_uuid_repair_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, declarative_uuid_repair_skip_postcommit);
+    TEST_OVERRIDE(window_manager_rule_window_is_fullscreen, startup_rule_not_fullscreen);
+    TEST_OVERRIDE(window_manager_rule_window_space, startup_rule_window_space);
+    TEST_OVERRIDE(window_manager_rule_space_is_fullscreen, startup_rule_space_not_fullscreen);
+    TEST_OVERRIDE(window_manager_rule_send_window_to_space, startup_rule_move);
+    TEST_OVERRIDE(window_manager_rule_focus_space, startup_rule_focus);
+    startup_rule_move_count = startup_rule_focus_count = 0;
+
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    declarative_reload_test_set_message_ops(&ops);
+    struct declarative_reconcile_retry_capture retry = { .accept = true };
+    declarative_reload_test_set_reconcile_retry_hook(declarative_reconcile_retry_capture_hook, &retry);
+    struct rule *rule = &g_window_manager.rules[0];
+    uint64_t generation = rule_native_generation();
+    struct rule_effects initial = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &initial, NULL), RULE_FOLD_OK);
+    TEST_CHECK(initial.sid, 12ULL);
+    TEST_CHECK(declarative_last_desktop_test_layout(12), VIEW_ACCORDION_HORIZONTAL);
+    TEST_CHECK(declarative_last_desktop_test_layout(21), VIEW_DEFAULT);
+    TEST_CHECK(declarative_last_desktop_test_layout(22), VIEW_FLOAT);
+    /* The old UUID-less SID is still last, but now names a different identity. */
+    fixture.topology.empty_uuid_sid = 0;
+    window_manager_apply_rule_effects_to_window(&g_space_manager, &g_window_manager, &fixture.windows[0], &initial);
+    TEST_CHECK(startup_rule_move_count, 0);
+    TEST_CHECK(startup_rule_focus_count, 0);
+    fixture.topology.empty_uuid_sid = 12;
+    declarative_reload_set_inventory(&fixture, 1);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    g_window_manager.focused_window_id = fixture.wids[0];
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_WINDOW_GAP,
+                                                 &(struct declarative_value) { .present = true, .integer = 27 }, 11),
+               DECLARATIVE_APPLY_OK);
+
+    const uint64_t reordered_a[] = { 12, 11 };
+    const uint64_t fullscreen_b[] = { 22 };
+    declarative_last_desktop_test_set_topology(&fixture.topology, reordered_a, 2, false, fullscreen_b, 1);
+    /* The old UUID-less SID still exists, but is no longer last. Even effects
+     * folded before the order changed cannot send or focus it. */
+    window_manager_apply_rule_effects_to_window(&g_space_manager, &g_window_manager, &fixture.windows[0], &initial);
+    TEST_CHECK(startup_rule_move_count, 0);
+    TEST_CHECK(startup_rule_focus_count, 0);
+    struct rule_effects stale = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &stale, NULL), RULE_FOLD_WARNING_NEWLY_REQUIRED);
+    TEST_CHECK(rule_acknowledge_stale_warning(rule), true);
+    TEST_CHECK(stale.sid, 0ULL);
+    TEST_CHECK(stale.did, 0U);
+    TEST_CHECK(stale.manage, RULE_PROP_ON);
+    TEST_CHECK(rule_effects_check_flag(&stale, RULE_FOLLOW_SPACE), false);
+
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(declarative_installed.topology_validation_only, true);
+    struct rule_effects repairing = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &repairing, NULL), RULE_FOLD_OK);
+    TEST_CHECK(repairing.sid, 0ULL);
+    TEST_CHECK(declarative_last_desktop_test_layout(12), VIEW_ACCORDION_HORIZONTAL);
+    TEST_CHECK(declarative_last_desktop_test_layout(11), VIEW_BSP);
+
+    /* Recovery and policy reconciliation share the existing bounded retry. */
+    declarative_configuration_request_reconcile();
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(declarative_reload_test_reconcile_retry_waiting(), true);
+    TEST_CHECK(retry.delays[0], 50ULL);
+    TEST_CHECK(declarative_reload_test_fire_reconcile_retry(), true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(declarative_reload_test_reconcile_reservation(), 0U);
+    TEST_CHECK(declarative_installed.topology_validation_only, false);
+    TEST_CHECK(declarative_last_desktop_test_layout(12), VIEW_BSP);
+    TEST_CHECK(declarative_last_desktop_test_layout(11), VIEW_ACCORDION_HORIZONTAL);
+    struct rule_effects reordered = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &reordered, NULL), RULE_FOLD_OK);
+    TEST_CHECK(reordered.sid, 11ULL);
+    struct declarative_mode_worker_context activate = { .name = "work", .activate = true };
+    TEST_CHECK(declarative_mode_run(&activate), true);
+    TEST_CHECK(activate.result, true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(declarative_last_desktop_test_layout(11), VIEW_ACCORDION_VERTICAL);
+
+    const uint64_t attached_b[] = { 31, 21, 23 };
+    fixture.topology.replacement_kind_sid = 23;
+    fixture.topology.replacement_kind = 2;
+    const struct { bool b_first; size_t b_count; uint64_t expected; } changes[] = {
+        { false, 3, 31 }, /* Last ordinary Desktop is on the nonfocused display. */
+        { true,  3, 11 }, /* Same physical geometry; only managed display order changed. */
+        { false, 3, 31 },
+        { false, 0, 11 }
+    };
+    for (size_t i = 0; i < array_count(changes); ++i) {
+        declarative_last_desktop_test_set_topology(&fixture.topology, reordered_a, 2,
+                                                  changes[i].b_first, attached_b, changes[i].b_count);
+        struct rule_effects premature = {0};
+        TEST_CHECK(rule_combine_rule_effects(rule, &premature, NULL), RULE_FOLD_OK);
+        TEST_CHECK(premature.sid, 0ULL);
+        declarative_configuration_request_reconcile();
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_retry_waiting(), true);
+        TEST_CHECK(declarative_reload_test_fire_reconcile_retry(), true);
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_reservation(), 0U);
+        struct rule_effects bound = {0};
+        TEST_CHECK(rule_combine_rule_effects(rule, &bound, NULL), RULE_FOLD_OK);
+        TEST_CHECK(bound.sid, changes[i].expected);
+        TEST_CHECK(rule_effects_check_flag(&bound, RULE_FOLLOW_SPACE), true);
+        TEST_CHECK(declarative_last_desktop_test_layout(changes[i].expected), VIEW_ACCORDION_VERTICAL);
+        TEST_CHECK(declarative_last_desktop_test_layout(11), changes[i].expected == 11 ? VIEW_ACCORDION_VERTICAL : VIEW_BSP);
+        uint64_t sid = 11;
+        struct view *view = table_find(&g_space_manager.view, &sid);
+        TEST_CHECK(view && view->window_gap == 27 && view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].present, true);
+        TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &fixture.windows[0]), view);
+        TEST_CHECK(g_window_manager.focused_window_id, fixture.wids[0]);
+        TEST_CHECK(rule_native_generation(), generation);
+        TEST_CHECK(&g_window_manager.rules[0], rule);
+    }
+    TEST_CHECK(startup_rule_move_count, 0);
+    TEST_CHECK(startup_rule_focus_count, 0);
+    struct rule_effects future = {0};
+    TEST_CHECK(rule_combine_rule_effects(rule, &future, NULL), RULE_FOLD_OK);
+    window_manager_apply_rule_effects_to_window(&g_space_manager, &g_window_manager, &fixture.windows[0], &future);
+    TEST_CHECK(startup_rule_move_count, 1);
+    TEST_CHECK(startup_rule_focus_count, 1);
+    TEST_CHECK(startup_rule_last_sid, 11ULL);
+
+    declarative_last_desktop_test_fail_live_at = 2; /* The move passes; the follow revalidation does not. */
+    window_manager_apply_rule_effects_to_window(&g_space_manager, &g_window_manager, &fixture.windows[0], &future);
+    TEST_CHECK(startup_rule_move_count, 2);
+    TEST_CHECK(startup_rule_focus_count, 1);
+    /* A later use cannot move to the same SID reused for another UUID. */
+    fixture.topology.replacement_uuid_sid = 11;
+    fixture.topology.replacement_uuid = "reused-11";
+    window_manager_apply_rule_effects_to_window(&g_space_manager, &g_window_manager, &fixture.windows[0], &future);
+    TEST_CHECK(startup_rule_move_count, 2);
+    TEST_CHECK(startup_rule_focus_count, 1);
+    fixture.topology.replacement_uuid_sid = 0;
+    fixture.topology.replacement_uuid = NULL;
+
+    /* The final post-inventory capture rejects a topology that changed after
+     * both earlier observations, without publishing the new context or tree. */
+    struct rule_fold_context *before = declarative_installed.fold_context;
+    fixture.mutate_topology_at_call = fixture.topology_calls + 3;
+    fixture.mutate_uuid_sid = 11;
+    fixture.mutate_uuid = "between-inventory-and-commit";
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(declarative_installed.fold_context, before);
+    TEST_CHECK(declarative_last_desktop_test_layout(11), VIEW_ACCORDION_VERTICAL);
+    fixture.mutate_topology_at_call = 0;
+    fixture.topology.replacement_uuid_sid = 0;
+    fixture.topology.replacement_uuid = NULL;
+
+    const uint64_t without_desktops[] = { 21, 22 };
+    const uint64_t with_desktop[] = { 21, 51, 22 };
+    for (int present = 0; present <= 1; ++present) {
+        declarative_last_desktop_test_set_topology(&fixture.topology,
+            present ? with_desktop : without_desktops, present ? 3 : 2, false, NULL, 0);
+        declarative_configuration_request_reconcile();
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_retry_waiting(), true);
+        TEST_CHECK(declarative_reload_test_fire_reconcile_retry(), true);
+        TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+        TEST_CHECK(declarative_reload_test_reconcile_reservation(), 0U);
+        struct rule_effects effects = {0};
+        TEST_CHECK(rule_combine_rule_effects(rule, &effects, NULL), RULE_FOLD_OK);
+        TEST_CHECK(effects.sid, present ? 51ULL : 0ULL);
+        TEST_CHECK(effects.did, 0U);
+        TEST_CHECK(effects.manage, RULE_PROP_ON);
+        TEST_CHECK(rule_effects_check_flag(&effects, RULE_FOLLOW_SPACE), present != 0);
+        TEST_CHECK(declarative_last_desktop_test_layout(51), present ? VIEW_ACCORDION_VERTICAL : VIEW_DEFAULT);
+        char *output = NULL;
+        size_t length = 0;
+        FILE *stream = open_memstream(&output, &length);
+        TEST_CHECK(stream != NULL, true);
+        if (stream) {
+            rule_serialize(stream, rule, 0);
+            fclose(stream);
+            TEST_CHECK(strstr(output, present ? "\"space\":2," : "\"space\":0,") != NULL, true);
+        }
+        free(output);
+    }
+    TEST_CHECK(startup_rule_move_count, 2);
+    TEST_CHECK(startup_rule_focus_count, 1);
+    fixture.mutate_topology_at_call = fixture.topology_calls + 2;
+    fixture.mutate_uuid_sid = 51;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(declarative_last_desktop_test_layout(51), VIEW_ACCORDION_VERTICAL);
+    TEST_CHECK(rule_native_generation(), generation);
+    fixture.mutate_topology_at_call = 0;
+    fixture.topology.replacement_uuid_sid = 0;
+    fixture.topology.replacement_uuid = NULL;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(declarative_last_desktop_test_layout(51), VIEW_ACCORDION_HORIZONTAL);
+    TEST_CHECK(rule_native_generation(), generation + 1);
+    TEST_CHECK(startup_rule_move_count, 2);
+    TEST_CHECK(startup_rule_focus_count, 1);
+
+    declarative_reload_test_set_reconcile_retry_hook(NULL, NULL);
+    declarative_reload_test_teardown(&fixture, &saved);
+    TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
+    TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
 })
 
 static bool declarative_reconcile_retry_report(const char *format, const char *payload, void *context)

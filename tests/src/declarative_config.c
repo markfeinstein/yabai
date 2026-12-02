@@ -275,7 +275,7 @@ TEST_FUNC(declarative_rule_space_uuid_selector_is_exact,
         TEST_CHECK(first->rules[0].space_present, true);
         TEST_CHECK(first->rules[0].space_index, 0);
         TEST_CHECK_STRING(first->rules[0].space_uuid, "planning");
-        TEST_CHECK(declarative_config_has_uuid_space_rules(first), true);
+        TEST_CHECK(declarative_config_needs_live_space_topology(first), true);
         struct declarative_reload_summary summary;
         declarative_reload_summary_build(&summary, first, second);
         TEST_CHECK(summary.change_count, 1U);
@@ -304,6 +304,78 @@ TEST_FUNC(declarative_rule_space_uuid_selector_is_exact,
         TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
         declarative_config_destroy(model);
     }
+})
+
+TEST_FUNC(declarative_last_desktop_selector_is_exact_in_rules_spaces_and_modes,
+{
+    const char *forms[] = {
+        "{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"x\"}},\"effects\":{\"space\":%s}}]}",
+        "{\"version\":1,\"spaces\":[{\"match\":%s,\"settings\":{\"layout\":\"stack\"}}]}",
+        "{\"version\":2,\"active_mode\":\"work\",\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":%s,\"settings\":{\"layout\":\"stack\"}}]}]}"
+    };
+    const char *bad[] = {
+        "{}", "\"last\"", "{\"slot\":null}", "{\"slot\":1}", "{\"slot\":true}",
+        "{\"slot\":\"Last\"}", "{\"slot\":\"last \"}", "{\"slot\":\"first\"}",
+        "{\"slot\":\"last\",\"index\":1}", "{\"slot\":\"last\",\"uuid\":\"example\"}",
+        "{\"slot\":\"last\",\"display\":1}", "{\"slot\":\"last\",\"slot\":\"last\"}"
+    };
+    for (size_t form = 0; form < array_count(forms); ++form) {
+        struct declarative_config_model *models[3] = {0};
+        const char *valid[] = { "{\"slot\":\"last\"}", "{\"index\":2}", "{\"uuid\":\"example\"}" };
+        for (size_t i = 0; i < array_count(valid); ++i) {
+            char json[256];
+            snprintf(json, sizeof(json), forms[form], valid[i]);
+            TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json), "last.jsonc",
+                                                      &models[i], NULL), true);
+        }
+        TEST_CHECK(declarative_config_has_last_space_selector(models[0]), true);
+        TEST_CHECK(declarative_config_needs_live_space_topology(models[0]), true);
+        TEST_CHECK(declarative_config_has_last_space_selector(models[1]), false);
+        if (models[0]) {
+            if (form == 0) {
+                TEST_CHECK(models[0]->rules[0].space_present, true);
+                TEST_CHECK(models[0]->rules[0].space_by_last, true);
+            } else {
+                struct declarative_space_composition composition = {0};
+                TEST_CHECK(declarative_modes_compose(models[0], NULL, &composition, NULL), true);
+                TEST_CHECK(composition.space_count, 1U);
+                if (composition.space_count) TEST_CHECK(composition.spaces[0].by_last, true);
+                declarative_modes_composition_destroy(&composition);
+            }
+        }
+        if (models[0] && models[1] && models[2]) {
+            struct declarative_reload_summary summary;
+            declarative_reload_summary_build(&summary, models[0], models[0]);
+            TEST_CHECK(summary.change_count, 0U);
+            const char *summary_text[] = {
+                "Configuration reloaded. Changed: rules.",
+                "Configuration reloaded. Changed: spaces.",
+                "Configuration reloaded. Changed: modes."
+            };
+            for (size_t i = 1; i < array_count(models); ++i) {
+                declarative_reload_summary_build(&summary, models[0], models[i]);
+                TEST_CHECK(summary.change_count, 1U);
+                TEST_CHECK_STRING(summary.text, summary_text[form]);
+            }
+        }
+        for (size_t i = 0; i < array_count(models); ++i) declarative_config_destroy(models[i]);
+        for (size_t i = 0; i < array_count(bad); ++i) {
+            char json[256];
+            snprintf(json, sizeof(json), forms[form], bad[i]);
+            struct declarative_config_model *model = NULL;
+            struct declarative_error error = {0};
+            TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json), "last.jsonc",
+                                                      &model, &error), false);
+            TEST_CHECK(model == NULL, true);
+            TEST_CHECK(error.stage == DECLARATIVE_ERROR_SCHEMA || error.stage == DECLARATIVE_ERROR_JSONC, true);
+            declarative_config_destroy(model);
+        }
+    }
+    const char display[] = "{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"x\"}},"
+                           "\"effects\":{\"display\":{\"slot\":\"last\"}}}]}";
+    struct declarative_config_model *model = NULL;
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) display, strlen(display), "last.jsonc", &model, NULL), false);
+    declarative_config_destroy(model);
 })
 
 TEST_FUNC(declarative_model_allocator_is_transactional,
