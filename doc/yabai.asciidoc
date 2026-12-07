@@ -582,7 +582,7 @@ Global Settings
     'horizontal': Order by x-coordinate (followed by y-coordinate when equal).
 
 *window_origin_display* ['default|focused|cursor']::
-    Specify which display a newly created window should be managed in. +
+    Specify which display a newly created window should be managed in when no Space or display rule is successfully applied. +
     'default': The display in which the window is created (standard macOS behaviour). +
     'focused': The display that has focus when the window is created. +
     'cursor': The display that currently holds the mouse cursor.

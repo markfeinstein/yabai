@@ -507,6 +507,160 @@ TEST_FUNC(inactive_space_launch_window_creation_defers_all_rule_effects_until_re
     launch_test_end(&wm);
 })
 
+static uint64_t initial_rule_space_membership(uint32_t wid)
+{
+    return 3;
+}
+
+static uint32_t initial_rule_space_window_id(AXUIElementRef ref)
+{
+    return 9001;
+}
+
+static bool initial_rule_space_send_failed(struct space_manager *sm, struct window_manager *wm,
+                                           struct window *window, uint64_t sid, bool moved_by_rule)
+{
+    return false;
+}
+
+static void initial_rule_space_record_flush(struct window_node *node, void *context)
+{
+    struct window_node **first = context;
+    if (!*first) *first = node;
+}
+
+static void initial_rule_space_update(struct view *view, void *context)
+{
+    if (view_layout_is_accordion(view->layout)) view_update_accordion(view);
+}
+
+static bool initial_rule_space_visible(uint64_t sid, void *context)
+{
+    return true;
+}
+
+TEST_FUNC(initial_rule_space_wins_over_focused_origin,
+{
+    TEST_SAVE(g_window_manager.window);
+    TEST_SAVE(g_window_manager.managed_window);
+    TEST_SAVE(g_window_manager.rules);
+    TEST_SAVE(g_window_manager.window_origin_mode);
+    TEST_SAVE(g_space_manager.view);
+    TEST_SAVE(g_space_manager.current_space_id);
+    TEST_SAVE(window_test_space_for_id);
+    TEST_SAVE(window_manager_rule_window_is_fullscreen);
+    TEST_SAVE(window_manager_rule_space_is_fullscreen);
+    TEST_SAVE(window_manager_rule_send_window_to_space);
+    TEST_SAVE(window_manager_rule_focus_space);
+    TEST_SAVE(startup_rule_focus_count);
+    TEST_SAVE(startup_rule_last_sid);
+    TEST_SAVE(rule_native_state);
+    TEST_SAVE(window_manager_test_rule_window);
+    TEST_SAVE(window_manager_test_ax_window_id);
+    TEST_SAVE(view_test_platform_ops);
+    TEST_SAVE(scripting_addition_transport);
+    TEST_SAVE(g_window_notification_rebuild_count);
+
+    g_window_manager.rules = NULL;
+    g_window_manager.window_origin_mode = WINDOW_ORIGIN_FOCUSED;
+    g_space_manager.current_space_id = 9;
+    window_test_space_for_id = initial_rule_space_membership;
+    window_manager_rule_window_is_fullscreen = startup_rule_not_fullscreen;
+    window_manager_rule_space_is_fullscreen = startup_rule_space_not_fullscreen;
+    window_manager_rule_focus_space = startup_rule_focus;
+    window_manager_test_ax_window_id = initial_rule_space_window_id;
+    scripting_addition_transport = window_move_sa_transport_acknowledges;
+
+    const struct declarative_rule_display_entry displays[] = {
+        { 1, "primary", { 1680, 945 }, 0 }, { 2, "built-in", { 4388, 664 }, 1 }
+    };
+    const struct declarative_rule_space_entry spaces[] = {
+        { 3, "rule-desktop", 0, 0, 1, "primary", 0 }, { 9, "focused-desktop", 0, 1, 2, "built-in", 1 }
+    };
+    struct rule_fold_context *context = declarative_rule_fold_context_create(
+        &(struct declarative_rule_topology_snapshot) { displays, 2, spaces, 2 });
+    TEST_CHECK(context != NULL, true);
+    if (!context) return false;
+    rule_native_generation_install(1, 1, NULL, 0, context);
+
+    const struct {
+        bool ordinary_create;
+        bool preserve_existing_space;
+        bool stale_target;
+        bool send_failed;
+        bool expect_rule_view;
+        int expect_focus_count;
+    } cases[] = {
+        { .expect_rule_view = true },
+        { .ordinary_create = true, .expect_rule_view = true, .expect_focus_count = 1 },
+        { .preserve_existing_space = true, .stale_target = true, .expect_rule_view = true },
+        { .ordinary_create = true, .stale_target = true },
+        { .ordinary_create = true, .send_failed = true, .expect_focus_count = 1 },
+    };
+    for (size_t i = 0; i < array_count(cases); ++i) {
+        struct application app = { .pid = 4001, .name = "Rex", .initial_window_inventory = !cases[i].ordinary_create };
+        struct window window = { .layer = LAYER_NORMAL };
+        struct window_node rule_root = { .area = { 0, 0, 3200, 1855 } };
+        struct window_node focused_root = {
+            .area = { 3362, 42, 2052, 1285 }, .window_count = 1,
+            .window_list = { 8100 }, .window_order = { 8100 }
+        };
+        struct view rule_view = { .sid = 3, .layout = VIEW_BSP, .root = &rule_root };
+        struct view focused_view = { .sid = 9, .layout = VIEW_ACCORDION_HORIZONTAL,
+                                     .root = &focused_root, .accordion_padding = 40 };
+        struct window_node *first_flush = NULL;
+        view_test_set_platform_ops(&(struct view_test_platform_ops) {
+            .space_is_visible = initial_rule_space_visible,
+            .update_windows = initial_rule_space_update,
+            .flush_windows = initial_rule_space_record_flush,
+            .node_flush_observer = initial_rule_space_record_flush,
+            .context = &first_flush
+        });
+        window_manager_test_rule_window = &window;
+        startup_rule_focus_count = 0;
+        window_manager_rule_send_window_to_space = cases[i].send_failed
+            ? initial_rule_space_send_failed : window_manager_send_window_to_space;
+        table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+        table_init(&g_window_manager.managed_window, 4, hash_wm, compare_wm);
+        table_init(&g_space_manager.view, 4, hash_view, compare_view);
+        table_add(&g_space_manager.view, &rule_view.sid, &rule_view);
+        table_add(&g_space_manager.view, &focused_view.sid, &focused_view);
+
+        struct rule rule = {
+            .owner = RULE_OWNER_NATIVE, .generation = 1, .flags = RULE_APP_VALID,
+            .space_uuid = strdup(cases[i].stale_target ? "stale-desktop" : spaces[0].uuid),
+            .effects = { .sid = 3, .manage = RULE_PROP_ON, .flags = RULE_FOLLOW_SPACE }
+        };
+        TEST_CHECK(regcomp(&rule.app_regex, "^Rex$", REG_EXTENDED | REG_NOSUB), 0);
+        buf_push(g_window_manager.rules, rule);
+        AXUIElementRef ref = (AXUIElementRef) CFRetain(CFSTR("rule-space-window"));
+        if (cases[i].ordinary_create) {
+            event_loop_handle_window_created(ref, &app, 9, true, 0, false, 0, false);
+        } else {
+            struct window *created = window_manager_create_and_add_window(&g_space_manager, &g_window_manager,
+                                                                           &app, ref, 9001, false, 0, true, NULL);
+            TEST_CHECK(created == &window, true);
+            if (created) event_loop_process_application_windows(&created, 1, cases[i].preserve_existing_space);
+        }
+
+        struct view *expected_view = cases[i].expect_rule_view ? &rule_view : &focused_view;
+        TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), expected_view);
+        TEST_CHECK(first_flush, expected_view->root);
+        TEST_CHECK(rule_root.window_count, cases[i].expect_rule_view ? 1 : 0);
+        TEST_CHECK(focused_root.window_count, cases[i].expect_rule_view ? 1 : 2);
+        TEST_CHECK(startup_rule_focus_count, cases[i].expect_focus_count);
+        TEST_CHECK(window.initial_rule_space_id, 0);
+        if (window.ref) CFRelease(window.ref);
+        rule_destroy(&g_window_manager.rules[0]);
+        buf_free(g_window_manager.rules);
+        g_window_manager.rules = NULL;
+        table_free(&g_space_manager.view);
+        table_free(&g_window_manager.managed_window);
+        table_free(&g_window_manager.window);
+    }
+    declarative_rule_fold_context_destroy(context);
+})
+
 TEST_FUNC(inactive_space_launch_unreserved_one_shots_preserve_ordinary_semantics,
 {
     struct window_manager wm;

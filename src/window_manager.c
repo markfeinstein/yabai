@@ -250,20 +250,22 @@ static enum space_op_error (*window_manager_rule_focus_space)(uint64_t) = space_
 #define window_manager_rule_focus_space space_manager_focus_space
 #endif
 
-static void window_manager_apply_rule_effects_to_window_with_context(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects, bool suppress_rule_follow)
+static uint64_t window_manager_apply_rule_effects_to_window_with_context(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects, bool suppress_rule_follow)
 {
     char *scratchpad = NULL;
     if (effects->scratchpad) {
         scratchpad = window_manager_rule_scratchpad_copy(effects->scratchpad);
-        if (!scratchpad) return;
+        if (!scratchpad) return 0;
     }
 
+    uint64_t applied_rule_sid = 0;
     if (effects->sid || effects->did) {
         if (!window_manager_rule_window_is_fullscreen(window) &&
             !window_manager_rule_space_is_fullscreen(window_manager_rule_window_space(window->id))) {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
             if (!effects->space_by_last || rule_last_desktop_target_is_live(sid)) {
                 bool moved = window_manager_rule_send_window_to_space(sm, wm, window, sid, true);
+                if (moved) applied_rule_sid = sid;
                 bool follow = (!suppress_rule_follow && rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) ||
                               effects->fullscreen == RULE_PROP_ON;
                 if (follow && (!effects->space_by_last || (moved && rule_last_desktop_target_is_live(sid)))) {
@@ -308,6 +310,8 @@ static void window_manager_apply_rule_effects_to_window_with_context(struct spac
     if (effects->grid[0] != 0 && effects->grid[1] != 0) {
         window_manager_apply_grid(sm, wm, window, effects->grid[0], effects->grid[1], effects->grid[2], effects->grid[3], effects->grid[4], effects->grid[5]);
     }
+
+    return applied_rule_sid;
 }
 
 void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects)
@@ -360,7 +364,7 @@ void window_manager_apply_manage_rules_to_window(struct space_manager *sm, struc
     free(effects.scratchpad);
 }
 
-static void window_manager_apply_rules_to_window_with_context(struct space_manager *sm, struct window_manager *wm, struct window *window, char *window_title, char *window_role, char *window_subrole, bool one_shot_rules, pid_t one_shot_owner_pid, bool suppress_rule_follow)
+static uint64_t window_manager_apply_rules_to_window_with_context(struct space_manager *sm, struct window_manager *wm, struct window *window, char *window_title, char *window_role, char *window_subrole, bool one_shot_rules, pid_t one_shot_owner_pid, bool suppress_rule_follow)
 {
     bool match = false;
     struct rule_effects effects = {0};
@@ -387,8 +391,9 @@ static void window_manager_apply_rules_to_window_with_context(struct space_manag
         }
     }
 
-    if (match) window_manager_apply_rule_effects_to_window_with_context(sm, wm, window, &effects, suppress_rule_follow);
+    uint64_t applied_rule_sid = match ? window_manager_apply_rule_effects_to_window_with_context(sm, wm, window, &effects, suppress_rule_follow) : 0;
     free(effects.scratchpad);
+    return applied_rule_sid;
 }
 
 void window_manager_apply_rules_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, char *window_title, char *window_role, char *window_subrole, bool one_shot_rules, pid_t one_shot_owner_pid)
@@ -2190,15 +2195,17 @@ static struct window *window_manager_create_and_add_window_with_server_record(
 #ifdef TESTS
         if (test_rule_window) {
             window->is_eligible = true;
-            window_manager_apply_rules_to_window_with_context(sm, wm, window, window_title, window_role, window_subrole,
-                                                              one_shot_rules, one_shot_owner_pid, suppress_rule_follow);
+            window->initial_rule_space_id = window_manager_apply_rules_to_window_with_context(
+                sm, wm, window, window_title, window_role, window_subrole,
+                one_shot_rules, one_shot_owner_pid, suppress_rule_follow);
             goto out;
         }
 #endif
         if (window_manager_is_window_eligible(window)) {
             window->is_eligible = true;
-            window_manager_apply_rules_to_window_with_context(sm, wm, window, window_title, window_role, window_subrole,
-                                                              one_shot_rules, one_shot_owner_pid, suppress_rule_follow);
+            window->initial_rule_space_id = window_manager_apply_rules_to_window_with_context(
+                sm, wm, window, window_title, window_role, window_subrole,
+                one_shot_rules, one_shot_owner_pid, suppress_rule_follow);
             window_manager_purify_window(wm, window);
             window_manager_set_window_opacity(wm, window, wm->normal_window_opacity);
 

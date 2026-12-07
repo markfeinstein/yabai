@@ -1148,6 +1148,15 @@ static void event_loop_converge_tracked_front_switched(struct process *process)
     if (is_current) event_loop_post_tracked_application_front_switched(process, generation);
 }
 
+static uint64_t event_loop_take_initial_rule_space(struct window *window)
+{
+    // A successful rule send can be a no-op if the window is already on its target.
+    // Keep that target authoritative for the first tile, not subsequent events.
+    uint64_t sid = window->initial_rule_space_id;
+    window->initial_rule_space_id = 0;
+    return sid;
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 void event_loop_process_application_windows(struct window **window_list, int window_count, bool preserve_existing_space)
@@ -1163,9 +1172,10 @@ void event_loop_process_application_windows(struct window **window_list, int win
 
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_list[i];
+        uint64_t rule_sid = event_loop_take_initial_rule_space(window);
 
         if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            uint64_t target_sid = origin_fixed ? sid : window_space(window->id);
+            uint64_t target_sid = origin_fixed ? (rule_sid ? rule_sid : sid) : window_space(window->id);
 
             struct view *view = space_manager_find_view(&g_space_manager, target_sid);
             if (view && view->layout != VIEW_FLOAT) {
@@ -1856,8 +1866,9 @@ static void event_loop_handle_window_created(
 
     rule_cleanup_one_shots();
 
+    uint64_t rule_sid = event_loop_take_initial_rule_space(window);
     if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-        uint64_t sid = origin_fixed ? origin_sid : window_space(window->id);
+        uint64_t sid = origin_fixed ? (rule_sid ? rule_sid : origin_sid) : window_space(window->id);
         enum managed_window_result managed_result = window_manager_tile_window_on_space(&g_space_manager, &g_window_manager, window, sid, 0, true);
         if (managed_result == MANAGED_WINDOW_FAILED) return;
     }

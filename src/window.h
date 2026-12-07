@@ -169,6 +169,7 @@ struct window
     uint8_t notification;
     uint64_t frame_correction_started_at;
     uint64_t frame_correction_retry_at;
+    uint64_t initial_rule_space_id;
     uint8_t rule_flags;
     uint16_t flags;
     float opacity;
