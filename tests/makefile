@@ -80,6 +80,7 @@ repository-build: ./repository_build_fixture.sh ./repository_build.sh
 
 shell-fixtures:
 	$(MAKE) -C .. classifier-corpus-gate native-tab-evidence-gate
+	python3 -B ./nightly_dispatch_test.py
 	python3 -B ./private_api_smoke_test.py
 	./integration_hide_on_close_fixture.sh
 	./man_check_fixture.sh

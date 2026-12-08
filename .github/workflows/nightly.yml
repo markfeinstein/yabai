@@ -139,6 +139,6 @@ jobs:
 
           gh workflow run release.yml \
             --repo "$GITHUB_REPOSITORY" \
-            --ref "$DEFAULT_BRANCH" \
+            --ref "refs/tags/$NIGHTLY_TAG" \
             --field "tag=$NIGHTLY_TAG"
           echo "Dispatched the protected signed-release workflow for \`$NIGHTLY_TAG\`." >> "$GITHUB_STEP_SUMMARY"
