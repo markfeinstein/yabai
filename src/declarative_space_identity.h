@@ -81,6 +81,7 @@ static inline bool declarative_space_identity_equal(const struct declarative_spa
 static inline bool declarative_space_identity_same_position(const struct declarative_space_identity *a,
                                                              const struct declarative_space_identity *b)
 {
+    if (!a || !b) return false;
     return declarative_space_identity_equal(a, b) && a->sid == b->sid && a->kind == b->kind &&
            a->mission_control_ordinal == b->mission_control_ordinal && a->parent_did == b->parent_did &&
            a->parent_display_ordinal == b->parent_display_ordinal &&

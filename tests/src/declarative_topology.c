@@ -408,6 +408,28 @@ TEST_FUNC(declarative_topology_uuidless_live_shape_has_private_stable_identity,
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
 });
 
+TEST_FUNC(declarative_space_identity_same_position_rejects_null_and_moved_identities,
+{
+    struct declarative_space_identity identity = {
+        .has_uuid = true, .parent_did = 1, .parent_display_ordinal = 0,
+        .sid = 11, .kind = 0, .mission_control_ordinal = 1
+    };
+    snprintf(identity.uuid, sizeof(identity.uuid), "%s", "space-a");
+    snprintf(identity.parent_display_uuid, sizeof(identity.parent_display_uuid), "%s", "display-a");
+    identity.fingerprint = declarative_space_identity_fingerprint(&identity);
+    struct declarative_space_identity moved = identity;
+    moved.sid = 12;
+
+    TEST_CHECK(declarative_space_identity_valid(&identity), true);
+    TEST_CHECK(declarative_space_identity_valid(&moved), true);
+    TEST_CHECK(declarative_space_identity_same_position(NULL, NULL), false);
+    TEST_CHECK(declarative_space_identity_same_position(NULL, &identity), false);
+    TEST_CHECK(declarative_space_identity_same_position(&identity, NULL), false);
+    TEST_CHECK(declarative_space_identity_same_position(&identity, &identity), true);
+    TEST_CHECK(declarative_space_identity_equal(&identity, &moved), true);
+    TEST_CHECK(declarative_space_identity_same_position(&identity, &moved), false);
+});
+
 TEST_FUNC(declarative_topology_uuidless_swap_keeps_identity_with_logical_space,
 {
     struct view a = { .sid = 1, .uuid = CFStringCreateCopy(NULL, CFSTR("")) };
