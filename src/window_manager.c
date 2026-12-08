@@ -621,13 +621,19 @@ enum managed_window_result window_manager_tile_window_on_space(struct space_mana
     return MANAGED_WINDOW_SUCCESS;
 }
 
-void window_manager_window_did_order_out(struct window_manager *wm, struct window *window)
+void window_manager_window_did_order_out(struct window_manager *wm, struct window *window, bool flush)
 {
     window_set_flag(window, WINDOW_ORDERED_OUT);
 
     struct view *view = window_manager_find_managed_window(wm, window);
     if (view) {
-        space_manager_untile_window(view, window);
+        if (!flush && view->layout == VIEW_BSP) {
+            window_manager_adjust_layer(window, LAYER_NORMAL);
+            view_remove_window_node(view, window);
+            view_set_flag(view, VIEW_IS_DIRTY);
+        } else {
+            space_manager_untile_window(view, window);
+        }
         window_manager_remove_managed_window(wm, window->id);
         window_manager_purify_window(wm, window);
     }

@@ -199,7 +199,7 @@ bool window_manager_transfer_managed_window(struct window_manager *wm, struct wi
 enum managed_window_result window_manager_tile_window_on_space(struct space_manager *sm, struct window_manager *wm,
                                                                 struct window *window, uint64_t sid, uint32_t insertion_point,
                                                                 bool flush);
-void window_manager_window_did_order_out(struct window_manager *wm, struct window *window);
+void window_manager_window_did_order_out(struct window_manager *wm, struct window *window, bool flush);
 void window_manager_window_did_order_in(struct window_manager *wm, struct window *window, uint64_t sid);
 uint64_t window_manager_find_lost_front_switched_event(struct window_manager *wm, ProcessSerialNumber *psn);
 void window_manager_remove_lost_front_switched_event(struct window_manager *wm, ProcessSerialNumber *psn);

@@ -598,6 +598,7 @@ static bool (*event_loop_test_window_reconcile_user)(uint64_t);
 static CGError (*event_loop_test_window_reconcile_ordered_query)(int, uint32_t, uint8_t *);
 static bool (*event_loop_test_window_reconcile_minimized_query)(struct window *, bool *);
 static bool (*event_loop_test_window_reconcile_window_on_space)(uint64_t, struct window *);
+static bool (*event_loop_test_window_reconcile_application_hidden)(struct application *);
 static void (*event_loop_test_window_reconcile_refresh_deminimized)(struct window *);
 static void (*event_loop_test_window_reconcile_restore_window)(struct window_manager *, struct window *, uint64_t);
 static void (*event_loop_test_window_reconcile_validate)(uint64_t);
@@ -753,6 +754,34 @@ static void window_refresh_deminimized_state(struct window *window)
     window->subrole = window_ax_subrole(window);
 }
 
+static CGError window_reconcile_query_ordered_in(uint32_t wid, uint8_t *ordered_in)
+{
+#ifdef TESTS
+    if (event_loop_test_window_reconcile_ordered_query) {
+        return event_loop_test_window_reconcile_ordered_query(g_connection, wid, ordered_in);
+    }
+#endif
+    return SLSWindowIsOrderedIn(g_connection, wid, ordered_in);
+}
+
+static bool window_reconcile_window_on_space(uint64_t sid, struct window *window)
+{
+#ifdef TESTS
+    if (event_loop_test_window_reconcile_window_on_space) {
+        return event_loop_test_window_reconcile_window_on_space(sid, window);
+    }
+#endif
+    return space_manager_is_window_on_space(sid, window);
+}
+
+static bool window_reconcile_space_visible(uint64_t sid)
+{
+#ifdef TESTS
+    if (event_loop_test_window_reconcile_visible) return event_loop_test_window_reconcile_visible(sid);
+#endif
+    return space_is_visible(sid);
+}
+
 static int window_reconcile_restore_windows(uint64_t sid)
 {
     int restored = 0;
@@ -763,22 +792,8 @@ static int window_reconcile_restore_windows(uint64_t sid)
         if (!flagged_minimized && !window_check_flag(window, WINDOW_ORDERED_OUT)) continue;
 
         uint8_t ordered_in = 0;
-#ifdef TESTS
-        CGError ordered_result = event_loop_test_window_reconcile_ordered_query
-                               ? event_loop_test_window_reconcile_ordered_query(g_connection, window->id, &ordered_in)
-                               : SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
-#else
-        CGError ordered_result = SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
-#endif
-        if (ordered_result != kCGErrorSuccess || !ordered_in) continue;
-#ifdef TESTS
-        bool on_space = event_loop_test_window_reconcile_window_on_space
-                      ? event_loop_test_window_reconcile_window_on_space(sid, window)
-                      : space_manager_is_window_on_space(sid, window);
-#else
-        bool on_space = space_manager_is_window_on_space(sid, window);
-#endif
-        if (!on_space) continue;
+        if (window_reconcile_query_ordered_in(window->id, &ordered_in) != kCGErrorSuccess || !ordered_in) continue;
+        if (!window_reconcile_window_on_space(sid, window)) continue;
         // The AX query is a blocking cross-process round trip, so ask only for windows that
         // WindowServer already reports as visible on this Space.
         if (flagged_minimized) {
@@ -808,29 +823,88 @@ static int window_reconcile_restore_windows(uint64_t sid)
     return restored;
 }
 
+static bool window_reconcile_is_visibility_only(struct window *window)
+{
+    // Order-out can accompany app hiding, minimization, or fullscreen before
+    // the corresponding event has updated our cached state.
+#ifdef TESTS
+    bool hidden = event_loop_test_window_reconcile_application_hidden
+                ? event_loop_test_window_reconcile_application_hidden(window->application)
+                : application_is_hidden(window->application);
+#else
+    bool hidden = application_is_hidden(window->application);
+#endif
+    if (hidden) return false;
+
+    struct window_ax_snapshot snapshot = {0};
+    (void) window_ax_snapshot_read(window->ref, WINDOW_AX_MINIMIZED | WINDOW_AX_FULLSCREEN, &snapshot);
+    bool not_fullscreen = (snapshot.valid & WINDOW_AX_FULLSCREEN) ? !snapshot.fullscreen
+                        : snapshot.slot_error[WINDOW_AX_FULLSCREEN_SLOT] == kAXErrorAttributeUnsupported;
+    bool eligible = not_fullscreen && (snapshot.valid & WINDOW_AX_MINIMIZED) && !snapshot.minimized;
+    window_ax_snapshot_destroy(&snapshot);
+    return eligible;
+}
+
+static bool window_reconcile_order_out_windows(struct view *view, const uint32_t *window_list,
+                                               int window_count, bool *focused_ordered_out)
+{
+    bool changed = false;
+    for (int i = 0; i < window_count; ++i) {
+        uint32_t wid = window_list[i];
+        struct window *window = window_manager_find_window(&g_window_manager, wid);
+        if (!window || !__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) continue;
+        if (window_manager_find_managed_window(&g_window_manager, window) != view) continue;
+        if (!window->application || window->application->is_hidden ||
+            window_check_flag(window, WINDOW_FULLSCREEN | WINDOW_MINIMIZE | WINDOW_ORDERED_OUT) ||
+            window == g_mouse_state.window || g_mouse_state.native_resize.window_id == wid ||
+            (g_mouse_state.native_move.dragging && g_mouse_state.native_move.window_id == wid)) continue;
+        if (!window_reconcile_window_on_space(view->sid, window) || !window_manager_should_manage_window(window)) continue;
+
+        uint8_t ordered_in = 0;
+        if (window_reconcile_query_ordered_in(wid, &ordered_in) != kCGErrorSuccess || ordered_in) continue;
+        if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id) ||
+            !window_reconcile_is_visibility_only(window)) continue;
+        // The OS can switch Spaces or invalidate this AX identity while the queries run.
+        if (!window_reconcile_space_visible(view->sid)) break;
+        if (!window_reconcile_window_on_space(view->sid, window) ||
+            !__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) continue;
+
+        window_manager_window_did_order_out(&g_window_manager, window, false);
+        changed = true;
+        if (wid == g_window_manager.focused_window_id) *focused_ordered_out = true;
+    }
+    return changed;
+}
+
 static EVENT_HANDLER(WINDOW_RECONCILE)
 {
     (void) param1;
     struct window_reconcile_context event = *(struct window_reconcile_context *) context;
     window_reconcile_context_destroy(context);
     if (!window_reconcile_claim(event.sid, event.token)) return;
+    if (!window_reconcile_space_visible(event.sid)) return;
 #ifdef TESTS
-    bool visible = event_loop_test_window_reconcile_visible
-                 ? event_loop_test_window_reconcile_visible(event.sid)
-                 : space_is_visible(event.sid);
     bool user = event_loop_test_window_reconcile_user
               ? event_loop_test_window_reconcile_user(event.sid)
               : space_is_user(event.sid);
 #else
-    bool visible = space_is_visible(event.sid);
     bool user = space_is_user(event.sid);
 #endif
-    if (!visible || !user) return;
+    if (!user) return;
 
     struct view *view = table_find(&g_space_manager.view, &event.sid);
     if (!view) return;
+    // Snapshot IDs before any tree edits: collapse can free nodes, and freshly
+    // restored windows need not be sampled again in this pass.
+    int window_count = 0;
+    const uint32_t *window_list = NULL;
+    if (view->layout == VIEW_BSP && view->root && !view_is_invalid(view) && !mission_control_is_active()) {
+        window_list = view_find_window_list(view, &window_count);
+    }
     // Live visibility state is independent of whether this Space tiles windows.
     int restored = window_reconcile_restore_windows(event.sid);
+    bool focused_ordered_out = false;
+    bool ordered_out = window_reconcile_order_out_windows(view, window_list, window_count, &focused_ordered_out);
     if (view->layout != VIEW_FLOAT) {
 #ifdef TESTS
         if (event_loop_test_window_reconcile_validate) {
@@ -842,7 +916,10 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
         window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, event.sid);
 #endif
     }
-    if (restored) {
+    // Inventory reconciliation normally flushes the dirty view. An inventory
+    // failure must not prevent confirmed order-outs from updating the layout.
+    if (ordered_out && view_is_dirty(view)) view_flush(view);
+    if (restored || focused_ordered_out) {
 #ifdef TESTS
         if (event_loop_test_window_reconcile_refresh_highlight) {
             event_loop_test_window_reconcile_refresh_highlight(&g_window_manager);
@@ -852,8 +929,8 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
 #else
         window_manager_refresh_active_window_highlight(&g_window_manager);
 #endif
-        menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW);
     }
+    if (restored || ordered_out) menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW);
 }
 
 static void window_did_receive_focus(struct window_manager *wm, struct mouse_state *ms, struct window *window)
@@ -2477,7 +2554,7 @@ static EVENT_HANDLER(SLS_WINDOW_IS_INVISIBLE)
     if (ordered_result != kCGErrorSuccess) return;
     if (ordered_in) return;
 
-    window_manager_window_did_order_out(&g_window_manager, window);
+    window_manager_window_did_order_out(&g_window_manager, window, true);
     if (wid == g_window_manager.focused_window_id) {
         window_manager_refresh_active_window_highlight(&g_window_manager);
     }
