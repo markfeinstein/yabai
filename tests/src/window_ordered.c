@@ -704,6 +704,256 @@ TEST_FUNC(window_inventory_failure_preserves_and_empty_success_clears_membership
     test_ordered_free(&t);
 });
 
+#define TEST_ORDERED_DISPLAY_ID UINT32_C(0x7fffffe1)
+#define TEST_ORDERED_DISPLAY_UUID CFSTR("4B2AB7F1-6B12-4746-B251-5C03761E0D07")
+
+static struct {
+    bool space_visible;
+    CGError query_status;
+    uint8_t ordered_in;
+    int target_queries;
+    int layer_writes;
+    int unexpected_membership_requests;
+} ordered_bsp_test;
+
+static CFArrayRef ordered_bsp_window_spaces(int cid, int selector, CFArrayRef windows)
+{
+    uint32_t wid = 0;
+    if (selector != 0x7 || CFArrayGetCount(windows) != 1 ||
+        !CFNumberGetValue(CFArrayGetValueAtIndex(windows, 0), kCFNumberSInt32Type, &wid) ||
+        (wid != TEST_ORDERED_WID_A && wid != TEST_ORDERED_WID_B)) {
+        ++ordered_bsp_test.unexpected_membership_requests;
+    }
+    uint64_t sid = TEST_ORDERED_SID;
+    return cfarray_of_cfnumbers(&sid, sizeof(sid), 1, kCFNumberSInt64Type);
+}
+
+static CFStringRef ordered_bsp_space_display(int cid, uint64_t sid)
+{
+    return sid == TEST_ORDERED_SID ? CFRetain(TEST_ORDERED_DISPLAY_UUID) : NULL;
+}
+
+static CGDirectDisplayID ordered_bsp_display_id(CFUUIDRef uuid)
+{
+    return TEST_ORDERED_DISPLAY_ID;
+}
+
+static CFUUIDRef ordered_bsp_display_uuid(CGDirectDisplayID did)
+{
+    return did == TEST_ORDERED_DISPLAY_ID ? CFUUIDCreateFromString(NULL, TEST_ORDERED_DISPLAY_UUID) : NULL;
+}
+
+static uint64_t ordered_bsp_current_space(int cid, CFStringRef uuid)
+{
+    if (!CFEqual(uuid, TEST_ORDERED_DISPLAY_UUID)) return 0;
+    return ordered_bsp_test.space_visible ? TEST_ORDERED_SID : TEST_ORDERED_OTHER_SID;
+}
+
+static CGError ordered_bsp_query(int cid, uint32_t wid, uint8_t *ordered_in)
+{
+    if (wid != TEST_ORDERED_WID_A) {
+        *ordered_in = 1;
+        return kCGErrorSuccess;
+    }
+    ++ordered_bsp_test.target_queries;
+    *ordered_in = ordered_bsp_test.ordered_in;
+    return ordered_bsp_test.query_status;
+}
+
+static bool ordered_bsp_transport(char *bytes, size_t length)
+{
+    return false;
+}
+
+static void ordered_bsp_layer_write(uint32_t wid, int layer)
+{
+    ++ordered_bsp_test.layer_writes;
+}
+
+static void ordered_bsp_update(struct view *view, void *context)
+{
+    window_node_update(view, view->root);
+}
+
+static void ordered_bsp_frames(struct window_capture *captures, int count) {}
+static void ordered_bsp_highlight(struct window_manager *wm) {}
+static CFArrayRef ordered_bsp_application_windows(struct application *application) { return NULL; }
+
+static bool ordered_bsp_reconcile(bool inventory_includes_target)
+{
+    struct window_server_window_record records[] = {
+        { .id = TEST_ORDERED_WID_B, .valid_fields = WINDOW_SERVER_WINDOW_FIELD_BASE },
+        { .id = TEST_ORDERED_WID_A, .valid_fields = WINDOW_SERVER_WINDOW_FIELD_BASE }
+    };
+    int count = inventory_includes_target ? 2 : 1;
+    CFArrayRef candidates = space_window_inventory_candidates(records, count);
+    if (!candidates) return false;
+    space_window_inventory_set_snapshot(records, count);
+    space_window_inventory_test.candidate_result = candidates;
+    ts_reset();
+    uint64_t token = window_reconcile_next_token();
+    window_reconcile_reserve(TEST_ORDERED_SID, token);
+    window_reconcile_test_dispatch(TEST_ORDERED_SID, token);
+    space_window_inventory_test.candidate_result = NULL;
+    CFRelease(candidates);
+    return true;
+}
+
+// Check both directions of ownership; the tree count also rejects duplicate restoration.
+#define TEST_ORDERED_BSP_STATE(flagged, tiled) do { \
+    int bsp_count = 0; \
+    view_find_window_list(&view, &bsp_count); \
+    TEST_CHECK(bsp_count, (tiled) ? 2 : 1); \
+    TEST_CHECK(g_window_manager.managed_window.count, (tiled) ? 2 : 1); \
+    TEST_CHECK(window_check_flag(&target, WINDOW_ORDERED_OUT), (flagged)); \
+    TEST_CHECK(view_find_window_node(&view, target.id) != NULL, (tiled)); \
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &target), (tiled) ? &view : NULL); \
+    TEST_CHECK(view_find_window_node(&view, peer.id) != NULL, true); \
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &peer), &view); \
+} while (0)
+
+TEST_FUNC(mocked_upstream_window_reconcile_bsp_missed_order_out,
+{
+    TEST_OVERRIDE(test_space_platform, ((struct test_space_platform_ops) {
+        .copy_window_spaces = ordered_bsp_window_spaces,
+        .copy_space_display = ordered_bsp_space_display,
+        .get_current_space = ordered_bsp_current_space,
+        .get_display_id = ordered_bsp_display_id,
+        .copy_display_uuid = ordered_bsp_display_uuid
+    }));
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) { .update_windows = ordered_bsp_update }));
+    TEST_OVERRIDE(window_manager_test_animate_observer, ordered_bsp_frames);
+    TEST_OVERRIDE(scripting_addition_transport, ordered_bsp_transport);
+    TEST_OVERRIDE(window_manager_test_layer_observer, ordered_bsp_layer_write);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
+    TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
+    TEST_OVERRIDE(declarative_installed.has_scaffold, false);
+    TEST_OVERRIDE(g_verbose, false);
+    TEST_OVERRIDE(window_manager_test_application_window_list, ordered_bsp_application_windows);
+    TEST_OVERRIDE(window_test_space_for_id, NULL);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, ordered_bsp_window_spaces);
+    TEST_OVERRIDE(event_loop_window_is_ordered_in, ordered_bsp_query);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_ordered_query, ordered_bsp_query);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_visible, NULL);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_user, test_ordered_layout_user_space);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_window_on_space, NULL);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_validate, NULL);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_restore_window, NULL);
+    TEST_OVERRIDE(event_loop_test_window_reconcile_refresh_highlight, ordered_bsp_highlight);
+    TEST_SAVE(g_space_manager.view);
+    TEST_SAVE(g_window_manager.managed_window);
+    if (!result) return result;
+    memset(&ordered_bsp_test, 0, sizeof(ordered_bsp_test));
+    ordered_bsp_test.space_visible = true;
+
+    struct view view = { .sid = TEST_ORDERED_SID, .layout = VIEW_BSP, .split_type = SPLIT_X, .split_ratio = 0.5f };
+    view.root = calloc(1, sizeof(*view.root));
+    TEST_CHECK(view.root != NULL, true);
+    if (!view.root) return result;
+    view.root->area = (struct area) { .w = 1000.0f, .h = 700.0f };
+    struct space_window_inventory_test_fixture inventory;
+    space_window_inventory_test_begin(&inventory);
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 8, hash_wm, compare_wm);
+    table_add(&g_space_manager.view, &view.sid, &view);
+
+    struct application application = { .name = "test" };
+    struct window target, peer;
+    test_ordered_window_init(&target, &application, TEST_ORDERED_WID_A);
+    test_ordered_window_init(&peer, &application, TEST_ORDERED_WID_B);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &target), true);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &peer), true);
+    TEST_CHECK(window_manager_tile_window_on_space(&g_space_manager, &g_window_manager, &target, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    TEST_CHECK(window_manager_tile_window_on_space(&g_space_manager, &g_window_manager, &peer, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    ordered_bsp_test.layer_writes = 0;
+    void *event_wid = (void *)(uintptr_t) target.id;
+    TEST_ORDERED_BSP_STATE(false, true);
+
+    // A spurious 816 (e.g. a Space switch) must not untile a confirmed order-in.
+    ordered_bsp_test.ordered_in = 1;
+    EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
+    TEST_CHECK(ordered_bsp_test.target_queries, 1);
+    TEST_ORDERED_BSP_STATE(false, true);
+
+    // Characterize #2857: omit 816 while the fake server reports order-out. Neither
+    // inventory omitting the still-eligible same-Space target nor including it probes
+    // order state. A future fallback should discover confirmed out and remove this tile.
+    ordered_bsp_test.ordered_in = 0;
+    ordered_bsp_test.target_queries = 0;
+    TEST_CHECK(window_manager_should_manage_window(&target), true);
+    TEST_CHECK(ordered_bsp_reconcile(false), true);
+    TEST_CHECK(space_window_inventory_test.snapshot_expected_count, 1);
+    TEST_ORDERED_BSP_STATE(false, true);
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_CHECK(space_window_inventory_test.snapshot_expected_count, 2);
+    TEST_CHECK(space_window_inventory_test.snapshot_calls, 2);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], TEST_ORDERED_SID);
+    TEST_CHECK(ordered_bsp_test.target_queries, 0);
+    TEST_ORDERED_BSP_STATE(false, true);
+
+    // Failure with either output byte is unknown, not evidence for changing state.
+    ordered_bsp_test.query_status = kCGErrorFailure;
+    uint16_t flags_before = target.flags;
+    for (uint8_t byte = 0; byte <= 1; ++byte) {
+        ordered_bsp_test.ordered_in = byte;
+        EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
+        TEST_ORDERED_BSP_STATE(false, true);
+        TEST_CHECK(target.flags, flags_before);
+    }
+    TEST_CHECK(ordered_bsp_test.target_queries, 2);
+    TEST_CHECK(ordered_bsp_test.layer_writes, 0);
+
+    // Under the same inventory/membership model, a delivered 816 untile is conclusive.
+    ordered_bsp_test.ordered_in = 0;
+    ordered_bsp_test.query_status = kCGErrorSuccess;
+    EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
+    TEST_ORDERED_BSP_STATE(true, false);
+    TEST_CHECK(window_manager_should_manage_window(&target), false);
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_ORDERED_BSP_STATE(true, false);
+
+    ordered_bsp_test.ordered_in = 1;
+    ordered_bsp_test.space_visible = false;
+    ordered_bsp_test.target_queries = 0;
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_CHECK(ordered_bsp_test.target_queries, 0);
+    TEST_CHECK(space_window_inventory_test.snapshot_calls, 3);
+    TEST_ORDERED_BSP_STATE(true, false);
+
+    ordered_bsp_test.space_visible = true;
+    ordered_bsp_test.query_status = kCGErrorFailure;
+    ordered_bsp_test.layer_writes = 0;
+    flags_before = target.flags;
+    for (uint8_t byte = 0; byte <= 1; ++byte) {
+        ordered_bsp_test.ordered_in = byte;
+        EVENT_HANDLER_SLS_WINDOW_IS_VISIBLE(event_wid, 0);
+        TEST_ORDERED_BSP_STATE(true, false);
+        TEST_CHECK(ordered_bsp_reconcile(true), true);
+        TEST_ORDERED_BSP_STATE(true, false);
+        TEST_CHECK(target.flags, flags_before);
+    }
+    TEST_CHECK(ordered_bsp_test.target_queries, 4);
+    TEST_CHECK(ordered_bsp_test.layer_writes, 0);
+
+    // Without another 815, the actual reconciliation handler restores the flagged
+    // target on a later known-in sample; a repeat pass must not add a second slot.
+    ordered_bsp_test.ordered_in = 1;
+    ordered_bsp_test.query_status = kCGErrorSuccess;
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_CHECK(ordered_bsp_test.target_queries, 5);
+    TEST_ORDERED_BSP_STATE(false, true);
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_ORDERED_BSP_STATE(false, true);
+    TEST_CHECK(ordered_bsp_test.unexpected_membership_requests, 0);
+
+    view_destroy(&view);
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_space_manager.view);
+    space_window_inventory_test_end(&inventory);
+});
+
+#undef TEST_ORDERED_BSP_STATE
+
 TEST_FUNC(window_ordered_query_failure_preserves_state,
 {
     struct test_ordered t;
