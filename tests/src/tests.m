@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ColorSync/ColorSyncDevice.h>
 #include "../runner.h"
 
 unsigned char __src_osax_payload[1];
@@ -94,7 +96,66 @@ static uid_t test_runtime_effective_uid(void)
 }
 #define YABAI_RUNTIME_HOME_OVERRIDE g_test_runtime_home_override
 #define YABAI_RUNTIME_GETEUID() test_runtime_effective_uid()
+
+// BSP validation and untile call these platform getters directly. Keep their calls real
+// for legacy fixtures; fully mocked fixtures can substitute the native boundary.
+extern CF_RETURNS_RETAINED CFArrayRef SLSCopySpacesForWindows(int, int, CFArrayRef);
+extern CF_RETURNS_RETAINED CFStringRef SLSCopyManagedDisplayForSpace(int, uint64_t);
+extern uint64_t SLSManagedDisplayGetCurrentSpace(int, CFStringRef);
+
+struct test_space_platform_ops
+{
+    CFArrayRef (*copy_window_spaces)(int, int, CFArrayRef);
+    CFStringRef (*copy_space_display)(int, uint64_t);
+    uint64_t (*get_current_space)(int, CFStringRef);
+    CGDirectDisplayID (*get_display_id)(CFUUIDRef);
+    CFUUIDRef (*copy_display_uuid)(CGDirectDisplayID);
+};
+
+static struct test_space_platform_ops test_space_platform;
+
+CF_RETURNS_RETAINED CFArrayRef test_copy_window_spaces(int cid, int selector, CFArrayRef windows)
+{
+    return test_space_platform.copy_window_spaces
+        ? test_space_platform.copy_window_spaces(cid, selector, windows)
+        : SLSCopySpacesForWindows(cid, selector, windows);
+}
+
+CF_RETURNS_RETAINED CFStringRef test_copy_space_display(int cid, uint64_t sid)
+{
+    return test_space_platform.copy_space_display
+        ? test_space_platform.copy_space_display(cid, sid) : SLSCopyManagedDisplayForSpace(cid, sid);
+}
+
+uint64_t test_get_current_space(int cid, CFStringRef uuid)
+{
+    return test_space_platform.get_current_space
+        ? test_space_platform.get_current_space(cid, uuid) : SLSManagedDisplayGetCurrentSpace(cid, uuid);
+}
+
+CGDirectDisplayID test_get_display_id(CFUUIDRef uuid)
+{
+    return test_space_platform.get_display_id
+        ? test_space_platform.get_display_id(uuid) : CGDisplayGetDisplayIDFromUUID(uuid);
+}
+
+CF_RETURNS_RETAINED CFUUIDRef test_copy_display_uuid(CGDirectDisplayID did)
+{
+    return test_space_platform.copy_display_uuid
+        ? test_space_platform.copy_display_uuid(did) : CGDisplayCreateUUIDFromDisplayID(did);
+}
+
+#define SLSCopySpacesForWindows test_copy_window_spaces
+#define SLSCopyManagedDisplayForSpace test_copy_space_display
+#define SLSManagedDisplayGetCurrentSpace test_get_current_space
+#define CGDisplayGetDisplayIDFromUUID test_get_display_id
+#define CGDisplayCreateUUIDFromDisplayID test_copy_display_uuid
 #include "../../src/manifest.m"
+#undef SLSCopySpacesForWindows
+#undef SLSCopyManagedDisplayForSpace
+#undef SLSManagedDisplayGetCurrentSpace
+#undef CGDisplayGetDisplayIDFromUUID
+#undef CGDisplayCreateUUIDFromDisplayID
 #include "../../src/osax/message_validation.h"
 #include "../../src/sa_message.h"
 #undef EVENT_QUEUE_ALLOCATE
@@ -4120,8 +4181,13 @@ int main(int argc, char **argv)
         return parsed == TEST_RUNNER_PARSE_HELP ? EXIT_SUCCESS : 2;
     }
     int total = 0;
+    bool all_mocked_upstream = true;
     for (size_t i = 0; i < test_count; ++i) {
-        if (test_runner_matches(&options, tests[i].name)) ++total;
+        if (!test_runner_matches(&options, tests[i].name)) continue;
+        ++total;
+        if (strncmp(tests[i].name, "mocked_upstream_", sizeof("mocked_upstream_") - 1) != 0) {
+            all_mocked_upstream = false;
+        }
     }
     if (!total) {
         fprintf(stderr, "no tests match filter '%s'\n", options.filter ? options.filter : "");
@@ -4134,9 +4200,9 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
-    // Some legacy tests use read-only private getters with the default
-    // connection. Initialize the client library explicitly, not via earlier tests.
-    (void) SLSMainConnectionID();
+    // Only suites composed entirely of fully mocked upstream fixtures skip the
+    // private client initialization legacy tests need for their real getters.
+    if (!all_mocked_upstream) (void) SLSMainConnectionID();
     // Legacy tests share this arena; selecting a subset must not depend on an
     // earlier test allocating it incidentally. Listing/help never allocate it.
     if (!test_temp_storage_ensure(KILOBYTES(64))) {
