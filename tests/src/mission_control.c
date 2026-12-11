@@ -498,6 +498,73 @@ TEST_FUNC(mission_control_backdrops_hide_until_the_last_window_disappears,
     TEST_CHECK(mission_control_effect_reconcile, 1);
 )
 
+TEST_FUNC(mission_control_inactive_dock_poll_waits_for_live_backdrops,
+    const uint64_t current_space = 41;
+    TEST_OVERRIDE(space_manager_test_active_space_id, current_space);
+    TEST_OVERRIDE(g_mission_control_session, (struct mission_control_session_state) {0});
+    TEST_OVERRIDE(g_mission_control_backdrops, (struct mission_control_backdrop_state) {0});
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_SAVE(g_mission_control_generation);
+    TEST_SAVE(g_mission_control_poll_generation);
+    TEST_SAVE(g_mission_control_poll_token);
+    TEST_OVERRIDE(g_window_manager.menubar_opacity, 1.0f);
+    TEST_OVERRIDE(g_mouse_state.native_resize, (struct native_resize_state) {0});
+    TEST_OVERRIDE(event_loop_test_mission_control_is_backdrop, mission_control_effect_is_backdrop);
+    TEST_OVERRIDE(event_loop_test_mission_control_window_exists, mission_control_effect_window_exists);
+    TEST_OVERRIDE(event_loop_test_window_list_copy, mission_control_test_copy_window_list);
+    TEST_OVERRIDE(event_loop_test_mission_control_schedule, mission_control_effect_schedule);
+    TEST_OVERRIDE(window_manager_test_active_window_highlight_hide_observer, mission_control_effect_hide_highlight);
+    TEST_OVERRIDE(window_manager_test_active_window_highlight_refresh_observer, mission_control_effect_refresh_highlight);
+    TEST_OVERRIDE(event_loop_test_mission_control_signal, mission_control_effect_signal);
+    TEST_OVERRIDE(event_loop_test_mission_control_correct, mission_control_effect_correct_fn);
+    TEST_OVERRIDE(event_loop_test_mission_control_menu_dirty, mission_control_effect_dirty_fn);
+    TEST_OVERRIDE(event_loop_test_mission_control_reconcile, mission_control_effect_reconcile_fn);
+
+    CFArrayRef inactive = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+    TEST_CHECK(inactive != NULL, true);
+    if (!inactive) return false;
+    TEST_OVERRIDE(mission_control_samples[0], inactive);
+    TEST_OVERRIDE(mission_control_samples[1], inactive);
+    TEST_OVERRIDE(mission_control_sample_index, 0);
+    TEST_OVERRIDE(mission_control_copy_count, 0);
+    TEST_OVERRIDE(mission_control_effect_exit, 0);
+    TEST_OVERRIDE(mission_control_effect_schedule_count, 0);
+    TEST_OVERRIDE(mission_control_effect_backdrop_one_exists, true);
+    TEST_OVERRIDE(mission_control_effect_backdrop_two_exists, true);
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_CREATED((void *) (uintptr_t) 501, 0);
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_CREATED((void *) (uintptr_t) 502, 0);
+    TEST_CHECK(g_mission_control_backdrops.count, 2U);
+    TEST_CHECK(space_manager_focus_space(current_space), SPACE_OP_ERROR_IN_MISSION_CONTROL);
+
+    /* Model the poll requested by a Dock restart: no Dock marker, but one backdrop still exists. */
+    mission_control_effect_backdrop_one_exists = false;
+    mission_control_schedule_poll(0.1);
+    for (int i = 0; i < 2; ++i) {
+        struct mission_control_poll_context *poll = mission_control_poll_context_create();
+        TEST_CHECK(poll != NULL, true);
+        if (!poll) break;
+        *poll = (struct mission_control_poll_context) { mission_control_effect_poll_generation,
+                                                        mission_control_effect_poll_token };
+        EVENT_HANDLER_MISSION_CONTROL_CHECK_FOR_EXIT(poll, 0);
+        if (i == 0) {
+            TEST_CHECK(g_mission_control_backdrops.count, 1U);
+            TEST_CHECK(mission_control_backdrop_find(502) >= 0, true);
+            TEST_CHECK(space_manager_focus_space(current_space), SPACE_OP_ERROR_IN_MISSION_CONTROL);
+            TEST_CHECK(g_mission_control_session.poll_pending, true);
+            TEST_CHECK(mission_control_effect_exit, 0);
+            /* Simulate losing the destroy callback for the last backdrop. */
+            mission_control_effect_backdrop_two_exists = false;
+        }
+    }
+    TEST_CHECK(mission_control_copy_count, 2);
+    TEST_CHECK(mission_control_effect_schedule_count, 2);
+    TEST_CHECK(g_mission_control_backdrops.count, 0U);
+    TEST_CHECK(g_mission_control_session.poll_pending, false);
+    TEST_CHECK(space_manager_focus_space(current_space), SPACE_OP_ERROR_SAME_SPACE);
+    TEST_CHECK(mission_control_effect_exit, 1);
+    CFRelease(inactive);
+)
+
 TEST_FUNC(mission_control_linearized_contexts_polls_and_side_effects,
     TEST_OVERRIDE(g_mission_control_generation, UINT64_MAX);
     TEST_OVERRIDE(g_mission_control_notification_token, UINT64_MAX);

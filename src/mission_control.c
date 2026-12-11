@@ -1078,10 +1078,8 @@ static void mission_control_finish_exit(uint64_t generation)
     mission_control_request_reconcile();
 }
 
-void mission_control_backdrop_prune(void)
+static void mission_control_backdrop_remove_gone(void)
 {
-    if (!g_mission_control_backdrops.count) return;
-
     uint32_t count = 0;
     for (uint32_t i = 0; i < g_mission_control_backdrops.count; ++i) {
         uint32_t window_id = g_mission_control_backdrops.window_ids[i];
@@ -1090,7 +1088,13 @@ void mission_control_backdrop_prune(void)
         }
     }
     g_mission_control_backdrops.count = count;
-    if (!count && g_mission_control_session.active) {
+}
+
+void mission_control_backdrop_prune(void)
+{
+    if (!g_mission_control_backdrops.count) return;
+    mission_control_backdrop_remove_gone();
+    if (!g_mission_control_backdrops.count && g_mission_control_session.active) {
         mission_control_finish_exit(g_mission_control_session.generation);
     }
 }
@@ -1132,7 +1136,14 @@ static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
     if (window_list) CFRelease(window_list);
     if (sample == MISSION_CONTROL_SAMPLE_INACTIVE) {
         g_mission_control_session.inconclusive_samples = 0;
-        mission_control_finish_exit(event.generation);
+        /* A Dock-only sample cannot rule out a live WindowManager overview.
+           Recheck the tracked backdrops in case a destroy notification was lost. */
+        mission_control_backdrop_remove_gone();
+        if (g_mission_control_backdrops.count) {
+            mission_control_schedule_poll(0.1);
+        } else {
+            mission_control_finish_exit(event.generation);
+        }
     } else if (sample == MISSION_CONTROL_SAMPLE_ACTIVE) {
         g_mission_control_session.inconclusive_samples = 0;
         mission_control_schedule_poll(0.1);
