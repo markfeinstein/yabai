@@ -1354,6 +1354,27 @@ enum space_op_error space_manager_move_space_to_display(struct space_manager *sm
     return SPACE_OP_ERROR_SCRIPTING_ADDITION;
 }
 
+// Daemon Space commands and notifications are serialized on the event loop.
+// If WindowServer never acknowledges a gesture, let a later command recover.
+#define SPACE_GESTURE_ACK_TIMEOUT_NS UINT64_C(1000000000)
+static struct {
+    uint64_t sid;
+    uint64_t deadline;
+} g_pending_space_gesture;
+
+static bool space_manager_begin_gesture(uint64_t sid, uint64_t now)
+{
+    if (g_pending_space_gesture.sid && now < g_pending_space_gesture.deadline) return false;
+    g_pending_space_gesture.sid = sid;
+    g_pending_space_gesture.deadline = now + SPACE_GESTURE_ACK_TIMEOUT_NS;
+    return true;
+}
+
+void space_manager_complete_gesture(uint64_t observed_sid)
+{
+    if (g_pending_space_gesture.sid == observed_sid) g_pending_space_gesture.sid = 0;
+}
+
 #ifdef TESTS
 static CGEventRef (*space_manager_test_event_create)(CGEventSourceRef) = CGEventCreate;
 static CGError (*space_manager_test_warp_cursor)(CGPoint) = CGWarpMouseCursorPosition;
@@ -1379,6 +1400,10 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
         return true;
     }
 
+    if (!space_manager_begin_gesture(new_sid, clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) {
+        return false;
+    }
+
     CGPoint point = display_center(new_did);
     CGPoint original_point = point;
     uint32_t cur_did = display_manager_cursor_display_id();
@@ -1386,10 +1411,10 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
     bool focus_display = cur_did != new_did;
     if (focus_display) {
         CGEventRef cursor_event = space_manager_test_event_create(NULL);
-        if (!cursor_event) return false;
+        if (!cursor_event) goto gesture_failed;
         original_point = CGEventGetLocation(cursor_event);
         CFRelease(cursor_event);
-        if (space_manager_test_warp_cursor(point) != kCGErrorSuccess) return false;
+        if (space_manager_test_warp_cursor(point) != kCGErrorSuccess) goto gesture_failed;
     }
 
     if (space_gesture_requires_payload()) {
@@ -1439,6 +1464,8 @@ focused:
 
 restore_cursor:
     if (focus_display) (void) space_manager_test_warp_cursor(original_point);
+gesture_failed:
+    g_pending_space_gesture.sid = 0;
     return false;
 }
 #pragma clang diagnostic pop

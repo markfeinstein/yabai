@@ -496,6 +496,35 @@ TEST_FUNC(mission_control_backdrops_hide_until_the_last_window_disappears,
     TEST_CHECK(mission_control_effect_correct, 1);
     TEST_CHECK(mission_control_effect_dirty, 1);
     TEST_CHECK(mission_control_effect_reconcile, 1);
+
+    // A renamed or unrelated Space must not open an overview.
+    mission_control_space_created(41, CFSTR("OtherController"));
+    TEST_CHECK(g_mission_control_session.active, false);
+    mission_control_space_created(41, CFSTR("SpacesBarWindowController"));
+    TEST_CHECK(g_mission_control_mode, MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS);
+    TEST_CHECK(mission_control_effect_enter, 2);
+    mission_control_space_created(42, CFSTR("SpacesBarWindowController"));
+    TEST_CHECK(mission_control_space_destroyed(41), false);
+    TEST_CHECK(mission_control_effect_enter, 2);
+
+    mission_control_effect_backdrop_one_exists = true;
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_CREATED((void *) (uintptr_t) 501, 0);
+    mission_control_effect_backdrop_one_exists = false;
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_DESTROYED((void *) (uintptr_t) 501, 0);
+    TEST_CHECK(g_mission_control_session.active, true);
+    TEST_CHECK(mission_control_space_destroyed(42), true);
+    TEST_CHECK(g_mission_control_session.active, false);
+    TEST_CHECK(mission_control_effect_exit, 2);
+
+    mission_control_space_created(43, CFSTR("SpacesBarWindowController"));
+    mission_control_effect_backdrop_two_exists = true;
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_CREATED((void *) (uintptr_t) 502, 0);
+    TEST_CHECK(mission_control_space_destroyed(43), true);
+    TEST_CHECK(g_mission_control_session.active, true);
+    mission_control_effect_backdrop_two_exists = false;
+    EVENT_HANDLER_MISSION_CONTROL_BACKDROP_DESTROYED((void *) (uintptr_t) 502, 0);
+    TEST_CHECK(g_mission_control_session.active, false);
+    TEST_CHECK(mission_control_effect_exit, 3);
 )
 
 TEST_FUNC(mission_control_inactive_dock_poll_waits_for_live_backdrops,

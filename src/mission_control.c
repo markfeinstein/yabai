@@ -9,6 +9,7 @@ struct mission_control_session_state {
     uint64_t generation;
     uint64_t observer_epoch;
     uint64_t ax_token;
+    uint64_t space_id;
     uint64_t poll_token;
     unsigned inconclusive_samples;
     bool active;
@@ -1094,9 +1095,32 @@ void mission_control_backdrop_prune(void)
 {
     if (!g_mission_control_backdrops.count) return;
     mission_control_backdrop_remove_gone();
-    if (!g_mission_control_backdrops.count && g_mission_control_session.active) {
+    if (!g_mission_control_backdrops.count && g_mission_control_session.active &&
+        !g_mission_control_session.space_id) {
         mission_control_finish_exit(g_mission_control_session.generation);
     }
+}
+
+// On Golden Gate, the Spaces bar can announce Mission Control before the
+// backdrop arrives. Keep both sources so either notification order works.
+static void mission_control_space_created(uint64_t sid, CFStringRef name)
+{
+    if (!sid || !name || !CFEqual(name, CFSTR("SpacesBarWindowController"))) return;
+    if (!g_mission_control_session.active) {
+        mission_control_begin_session(MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS, 0, 0, false);
+    }
+    g_mission_control_session.space_id = sid;
+}
+
+static bool mission_control_space_destroyed(uint64_t sid)
+{
+    if (!sid || sid != g_mission_control_session.space_id) return false;
+    g_mission_control_session.space_id = 0;
+    mission_control_backdrop_remove_gone();
+    if (!g_mission_control_backdrops.count) {
+        mission_control_finish_exit(g_mission_control_session.generation);
+    }
+    return true;
 }
 
 static EVENT_HANDLER(MISSION_CONTROL_BACKDROP_CREATED)
@@ -1139,7 +1163,7 @@ static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
         /* A Dock-only sample cannot rule out a live WindowManager overview.
            Recheck the tracked backdrops in case a destroy notification was lost. */
         mission_control_backdrop_remove_gone();
-        if (g_mission_control_backdrops.count) {
+        if (g_mission_control_backdrops.count || g_mission_control_session.space_id) {
             mission_control_schedule_poll(0.1);
         } else {
             mission_control_finish_exit(event.generation);

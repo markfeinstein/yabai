@@ -126,6 +126,24 @@ static void test_space_gesture_wait(useconds_t usec)
     ++g_space_gesture_test_wait_count;
 }
 
+TEST_FUNC(space_gesture_serializes_until_target_or_deadline,
+{
+    const uint64_t now = 500;
+    space_manager_complete_gesture(g_pending_space_gesture.sid);
+    TEST_CHECK(space_manager_begin_gesture(11, now), true);
+    TEST_CHECK(space_manager_begin_gesture(12, now + 1), false);
+
+    space_manager_complete_gesture(10);
+    TEST_CHECK(space_manager_begin_gesture(12, now + 2), false);
+    space_manager_complete_gesture(11);
+    TEST_CHECK(space_manager_begin_gesture(12, now + 3), true);
+
+    uint64_t deadline = now + 3 + SPACE_GESTURE_ACK_TIMEOUT_NS;
+    TEST_CHECK(space_manager_begin_gesture(13, deadline - 1), false);
+    TEST_CHECK(space_manager_begin_gesture(13, deadline), true);
+    space_manager_complete_gesture(13);
+})
+
 TEST_FUNC(space_gesture_encoding,
 {
     space_gesture_test_requires_payload = true;

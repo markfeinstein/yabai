@@ -2689,12 +2689,17 @@ static EVENT_HANDLER(SLS_SPACE_CREATED)
         event_signal_push(SIGNAL_SPACE_CREATED, context);
         menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
         declarative_configuration_request_reconcile();
+    } else if (type == 3 && workspace_is_macos_golden_gate()) {
+        CFStringRef name = SLSSpaceCopyName(g_connection, sid);
+        mission_control_space_created(sid, name);
+        if (name) CFRelease(name);
     }
 }
 
 static EVENT_HANDLER(SLS_SPACE_DESTROYED)
 {
     uint64_t sid = (uint64_t)(intptr_t) context;
+    if (mission_control_space_destroyed(sid)) return;
     struct view *view = table_find(&g_space_manager.view, &sid);
     if (view) {
         debug("%s: %lld\n", __FUNCTION__, sid);
@@ -2712,6 +2717,7 @@ static EVENT_HANDLER(SPACE_CHANGED)
 {
     g_space_manager.last_space_id = g_space_manager.current_space_id;
     g_space_manager.current_space_id = space_manager_active_space();
+    space_manager_complete_gesture(g_space_manager.current_space_id);
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;
@@ -2787,6 +2793,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
         event_loop_topology_lifecycle_failed();
         return;
     }
+    space_manager_complete_gesture(new_sid);
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;

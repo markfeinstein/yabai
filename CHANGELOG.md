@@ -25,6 +25,7 @@ preserved separately in [UPSTREAM_CHANGELOG.md](UPSTREAM_CHANGELOG.md).
 - Move the Home Manager interface to `programs.yabai` and expose declarative JSONC through the conventional `settings` and `settingsFile` options.
 
 ### Fixed
+- Take in upstream synthesized-window focus and use the Spaces bar together with existing backdrop detection on macOS 27; prevent overlapping SIP-enabled Space gestures from leaving a black desktop.
 - Reject missing scratchpad mutation targets instead of dereferencing null window pointers.
 - Move hosted CI, signing, and artifact verification to macOS 26 Apple Silicon runners.
 - Run release-note tooling from the release workflow's own revision so an immutable nightly tag created before a tooling change can still be built and published.
