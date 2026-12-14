@@ -2300,6 +2300,46 @@ TEST_FUNC(application_front_switched_owned_identity_rejects_stale_generation_and
     __atomic_store_n(&g_process_manager.front_switch_psn, saved_front_psn, __ATOMIC_RELEASE);
 });
 
+TEST_FUNC(window_focus_commit_refreshes_hotkey_title_even_without_a_second_focus_event,
+    TEST_OVERRIDE(g_window_manager, (struct window_manager) {0});
+    TEST_OVERRIDE(g_mouse_state, (struct mouse_state) {0});
+    TEST_OVERRIDE(window_manager_test_application_window_list, launch_path_empty_window_list);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_WINDOW_FOCUSED], NULL);
+    TEST_SAVE(hotkey_manager.front_pid);
+    TEST_SAVE(hotkey_manager.front_bundle_id);
+    TEST_SAVE(hotkey_manager.front_name);
+    TEST_SAVE(hotkey_manager.front_window_title);
+    struct application app = { .pid = 77, .name = "Example" };
+    struct window w = { .id = 42, .application = &app, .title = CFSTR("Settings - Server") };
+    struct window_manager *wm = &g_window_manager;
+    table_init(&wm->window, 4, hash_wm, compare_wm);
+    table_init(&wm->managed_window, 4, hash_wm, compare_wm);
+    table_init(&wm->window_lost_focused_event, 4, hash_wm, compare_wm);
+    table_add(&wm->window, &w.id, &w);
+
+    hotkey_manager_set_frontmost(app.pid, NULL, app.name);
+    event_loop_update_hotkey_focused_window(&w);
+    TEST_CHECK(strcmp(hotkey_manager.front_window_title, "Settings - Server"), 0);
+    hotkey_manager_set_frontmost(88, NULL, "Other");
+    event_loop_update_hotkey_focused_window(&w);
+    TEST_CHECK(hotkey_manager.front_window_title[0], 0);
+
+    hotkey_manager_set_frontmost(app.pid, NULL, app.name);
+    event_loop_application_front_commit_focus(&app, w.id);
+    TEST_CHECK(strcmp(hotkey_manager.front_window_title, "Settings - Server"), 0);
+    event_loop_clear_window_identity(wm, 43);
+    TEST_CHECK(strcmp(hotkey_manager.front_window_title, "Settings - Server"), 0);
+    event_loop_application_front_commit_focus(&app, 0);
+    TEST_CHECK(hotkey_manager.front_window_title[0], 0);
+    event_loop_application_front_commit_focus(&app, w.id);
+    TEST_CHECK(strcmp(hotkey_manager.front_window_title, "Settings - Server"), 0);
+    event_loop_clear_window_identity(wm, w.id);
+    TEST_CHECK(hotkey_manager.front_window_title[0], 0);
+    table_free(&wm->window_lost_focused_event);
+    table_free(&wm->managed_window);
+    table_free(&wm->window);
+)
+
 TEST_FUNC(window_removal_clears_focus_and_recycled_identity_state,
 {
     struct window_manager wm = { 0 };

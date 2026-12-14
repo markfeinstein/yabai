@@ -351,6 +351,17 @@ static bool declarative_startup_inventory_on_event_loop(void *context)
         if (!space_manager_begin(&g_space_manager)) return false;
     }
     window_manager_begin(&g_space_manager, &g_window_manager);
+    // Seed both caches on the inventory owner before enabling the keyboard tap.
+    // If focus changed during discovery, never pair a new app with the old title.
+    @autoreleasepool {
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t pid = [front processIdentifier];
+        hotkey_manager_update_frontmost_application(pid, [[front localizedName] UTF8String]);
+        struct window *focused = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
+        if (focused && focused->application && focused->application->pid == pid) {
+            event_loop_update_hotkey_focused_window(focused);
+        }
+    }
     return true;
 }
 

@@ -45,6 +45,7 @@ struct hotkey_manager_state
     pthread_mutex_t lifecycle_lock;
     const struct hotkey_config_model *config;
     int active_mode;
+    pid_t front_pid;
     char front_bundle_id[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     char front_name[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     char front_window_title[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
@@ -614,20 +615,25 @@ void hotkey_manager_install_config(const struct hotkey_config_model *config)
     }
 }
 
-static void hotkey_manager_set_frontmost(const char *bundle_id, const char *name)
+static void hotkey_manager_set_frontmost(pid_t pid, const char *bundle_id, const char *name)
 {
     pthread_mutex_lock(&hotkey_manager.lock);
+    hotkey_manager.front_pid = pid;
     snprintf(hotkey_manager.front_bundle_id, sizeof(hotkey_manager.front_bundle_id), "%s", bundle_id ? bundle_id : "");
     snprintf(hotkey_manager.front_name, sizeof(hotkey_manager.front_name), "%s", name ? name : "");
     hotkey_manager.front_window_title[0] = '\0';
     pthread_mutex_unlock(&hotkey_manager.lock);
 }
 
-void hotkey_manager_update_focused_window_title(const char *title)
+void hotkey_manager_update_focused_window_title(pid_t pid, const char *title)
 {
     pthread_mutex_lock(&hotkey_manager.lock);
-    snprintf(hotkey_manager.front_window_title, sizeof(hotkey_manager.front_window_title),
-             "%s", title ? title : "");
+    // The process callback can publish a newer front app while the event
+    // worker is still handling a title or focus notification for the old one.
+    if (!title || hotkey_manager.front_pid == pid) {
+        snprintf(hotkey_manager.front_window_title, sizeof(hotkey_manager.front_window_title),
+                 "%s", title ? title : "");
+    }
     pthread_mutex_unlock(&hotkey_manager.lock);
 }
 
@@ -638,7 +644,7 @@ void hotkey_manager_update_frontmost_application(pid_t pid, const char *name)
             [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
         NSString *bundle = [application bundleIdentifier];
         NSString *display_name = name ? @(name) : [application localizedName];
-        hotkey_manager_set_frontmost(bundle ? [bundle UTF8String] : NULL,
+        hotkey_manager_set_frontmost(pid, bundle ? [bundle UTF8String] : NULL,
                                      display_name ? [display_name UTF8String] : NULL);
     }
 }
@@ -648,8 +654,6 @@ bool hotkey_manager_begin(void)
     pthread_mutex_lock(&hotkey_manager.lock);
     hotkey_manager.lifecycle_started = true;
     pthread_mutex_unlock(&hotkey_manager.lock);
-    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    hotkey_manager_update_frontmost_application([front processIdentifier], [[front localizedName] UTF8String]);
     return hotkey_manager_reconcile_event_tap();
 }
 

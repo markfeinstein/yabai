@@ -53,7 +53,8 @@ TEST_FUNC(hotkey_callback_matches_cached_focused_window_title,
     TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "window-title.jsonc", &model, &error), true);
     if (model) {
         hotkey_manager_install_config(&model->keyboard);
-        hotkey_manager_update_focused_window_title("Settings - Server");
+        TEST_OVERRIDE(hotkey_manager.front_pid, 123);
+        hotkey_manager_update_focused_window_title(123, "Settings - Server");
         CGEventRef settings = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, true);
         CGEventRef settings_up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, false);
         CGEventSetFlags(settings, kCGEventFlagMaskControl);
@@ -63,7 +64,7 @@ TEST_FUNC(hotkey_callback_matches_cached_focused_window_title,
         CFRelease(settings);
         CFRelease(settings_up);
 
-        hotkey_manager_update_focused_window_title("yabai - calm-reef");
+        hotkey_manager_update_focused_window_title(123, "yabai - calm-reef");
         CGEventRef terminal = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, true);
         CGEventRef terminal_up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, false);
         CGEventSetFlags(terminal, kCGEventFlagMaskControl);
@@ -73,7 +74,7 @@ TEST_FUNC(hotkey_callback_matches_cached_focused_window_title,
         CFRelease(terminal);
         CFRelease(terminal_up);
         hotkey_manager_install_config(NULL);
-        hotkey_manager_update_focused_window_title(NULL);
+        hotkey_manager_update_focused_window_title(0, NULL);
         declarative_config_destroy(model);
     }
 })

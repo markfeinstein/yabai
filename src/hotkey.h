@@ -194,7 +194,7 @@ void hotkey_manager_install_config(const struct hotkey_config_model *config);
 bool hotkey_manager_begin(void);
 void hotkey_manager_end(void);
 void hotkey_manager_update_frontmost_application(pid_t pid, const char *name);
-void hotkey_manager_update_focused_window_title(const char *title);
+void hotkey_manager_update_focused_window_title(pid_t pid, const char *title);
 bool hotkey_post_synthetic_keystroke(struct hotkey_keystroke keystroke);
 void hotkey_action_job_destroy(void *context);
 bool hotkey_action_execute_sequence(const struct hotkey_action *actions, size_t count);

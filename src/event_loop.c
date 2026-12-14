@@ -933,6 +933,16 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
     if (restored || ordered_out) menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW);
 }
 
+static void event_loop_update_hotkey_focused_window(struct window *window)
+{
+    char title[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1] = {0};
+    if (window && window->title) {
+        if (!CFStringGetCString(window->title, title, sizeof(title), kCFStringEncodingUTF8)) title[0] = '\0';
+    }
+    hotkey_manager_update_focused_window_title(window && window->application ? window->application->pid : 0,
+                                               window ? title : NULL);
+}
+
 static void window_did_receive_focus(struct window_manager *wm, struct mouse_state *ms, struct window *window)
 {
     if (ms->native_resize.window_id && ms->native_resize.window_id != window->id) {
@@ -957,6 +967,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
     wm->focused_window_id = window->id;
     wm->focused_window_psn = window->application->psn;
+    event_loop_update_hotkey_focused_window(window);
     ms->ffm_window_id = 0;
     window_manager_refresh_active_window_highlight(wm);
     if (focus_changed) event_loop_active_window_highlight_target_did_change();
@@ -1442,6 +1453,7 @@ static void event_loop_clear_window_identity(struct window_manager *wm, uint32_t
     if (wm->focused_window_id == window_id) {
         wm->focused_window_id = 0;
         wm->focused_window_psn = (ProcessSerialNumber) {0};
+        event_loop_update_hotkey_focused_window(NULL);
         window_manager_hide_active_window_highlight(wm);
         event_loop_active_window_highlight_target_did_change();
     }
@@ -1607,9 +1619,8 @@ static bool event_loop_try_adopt_focused_window(struct application *application,
     return true;
 }
 
-static void event_loop_application_front_update_focus(struct application *application)
+static void event_loop_application_front_commit_focus(struct application *application, uint32_t focused_window_id)
 {
-    uint32_t focused_window_id = application_focused_window(application);
     if (!focused_window_id) {
         struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
         if (focused_window) {
@@ -1619,6 +1630,7 @@ static void event_loop_application_front_update_focus(struct application *applic
         g_window_manager.last_window_id = g_window_manager.focused_window_id;
         g_window_manager.focused_window_id = 0;
         g_window_manager.focused_window_psn = application->psn;
+        event_loop_update_hotkey_focused_window(NULL);
         g_mouse_state.ffm_window_id = 0;
         window_manager_hide_active_window_highlight(&g_window_manager);
         event_loop_active_window_highlight_target_did_change();
@@ -1642,6 +1654,11 @@ static void event_loop_application_front_update_focus(struct application *applic
     (void) window_manager_refresh_window_ref(&g_window_manager, window);
     window_did_receive_focus(&g_window_manager, &g_mouse_state, window);
     event_signal_push(SIGNAL_WINDOW_FOCUSED, window);
+}
+
+static void event_loop_application_front_update_focus(struct application *application)
+{
+    event_loop_application_front_commit_focus(application, application_focused_window(application));
 }
 
 static void event_loop_application_front_push_signal(enum signal_type type, void *context)
@@ -2037,15 +2054,6 @@ static void event_loop_window_focus_receive(struct window *window)
     window_did_receive_focus(&g_window_manager, &g_mouse_state, window);
 }
 
-static void event_loop_update_hotkey_focused_window(struct window *window)
-{
-    char title[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1] = {0};
-    if (window && window->title) {
-        (void)CFStringGetCString(window->title, title, sizeof(title), kCFStringEncodingUTF8);
-    }
-    hotkey_manager_update_focused_window_title(title);
-}
-
 static void event_loop_window_focus_signal(struct window *window)
 {
     event_signal_push(SIGNAL_WINDOW_FOCUSED, window);
@@ -2101,7 +2109,6 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
 
     event_loop_window_focus_did_receive(window);
-    event_loop_update_hotkey_focused_window(window);
     event_loop_window_focus_push_signal(window);
     event_loop_window_focus_menu_dirty();
 }
