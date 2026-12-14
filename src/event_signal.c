@@ -410,9 +410,10 @@ void event_signal_push(enum signal_type type, void *context)
     case SIGNAL_KEYBOARD_MODE_CHANGED: {
         const char *name = context ? context : "default";
         es->arg_name[0] = ts_alloc_unaligned(arg_size);
-        es->arg_value[0] = ts_alloc_unaligned(arg_size);
+        size_t bytes = strlen(name) + 1;
+        es->arg_value[0] = ts_alloc_unaligned(bytes);
         snprintf(es->arg_name[0], arg_size, "%s", "YABAI_KEYBOARD_MODE");
-        snprintf(es->arg_value[0], arg_size, "%s", name);
+        memcpy(es->arg_value[0], name, bytes);
     } break;
     case SIGNAL_MISSION_CONTROL_ENTER:
     case SIGNAL_MISSION_CONTROL_EXIT: {

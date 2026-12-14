@@ -562,6 +562,21 @@ TEST_FUNC(event_signal_pool_drops_records_when_full_without_overwriting,
     }
 });
 
+TEST_FUNC(event_signal_keyboard_mode_preserves_maximum_multibyte_name,
+    struct event_signal record = {0};
+    TEST_OVERRIDE(g_signal_storage, ((struct memory_pool) { .memory = &record, .size = sizeof(record) }));
+    TEST_OVERRIDE(g_signal_event[SIGNAL_KEYBOARD_MODE_CHANGED], NULL);
+    TEST_CHECK(buf_try_push(g_signal_event[SIGNAL_KEYBOARD_MODE_CHANGED], ((struct signal) {0})), true);
+    char name[DECLARATIVE_CONFIG_MAX_KEY_BYTES + 1];
+    memset(name, 'x', sizeof(name) - 3);
+    memcpy(name + sizeof(name) - 3, "\xc3\xa9", 3);
+    ts_reset();
+    event_signal_push(SIGNAL_KEYBOARD_MODE_CHANGED, name);
+    TEST_CHECK(record.arg_value[0] && strcmp(record.arg_value[0], name) == 0, true);
+    buf_free(g_signal_event[SIGNAL_KEYBOARD_MODE_CHANGED]);
+    ts_reset();
+)
+
 TEST_FUNC(event_signal_identifiers_preserve_full_unsigned_domains,
 {
     bool temp_storage_ready = test_temp_storage_ensure(KILOBYTES(8));
