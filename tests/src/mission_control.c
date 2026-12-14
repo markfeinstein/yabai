@@ -439,6 +439,7 @@ TEST_FUNC(mission_control_backdrop_signature_requires_window_manager_display_cov
 )
 
 TEST_FUNC(mission_control_backdrops_hide_until_the_last_window_disappears,
+    TEST_OVERRIDE(event_loop_test_mission_control_schedule, mission_control_effect_schedule);
     TEST_OVERRIDE(g_mission_control_session, (struct mission_control_session_state) {0});
     TEST_OVERRIDE(g_mission_control_backdrops, (struct mission_control_backdrop_state) {0});
     TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
@@ -525,6 +526,98 @@ TEST_FUNC(mission_control_backdrops_hide_until_the_last_window_disappears,
     EVENT_HANDLER_MISSION_CONTROL_BACKDROP_DESTROYED((void *) (uintptr_t) 502, 0);
     TEST_CHECK(g_mission_control_session.active, false);
     TEST_CHECK(mission_control_effect_exit, 3);
+)
+
+static int bar_test_type;
+static CFStringRef bar_test_name;
+static int bar_test_space_type(int cid, uint64_t sid)
+{
+    return sid == 99 ? bar_test_type : sid == 41 ? 0 : -1;
+}
+
+static CFStringRef bar_test_space_name(int cid, uint64_t sid)
+{
+    return sid == 99 && bar_test_name ? CFRetain(bar_test_name) : NULL;
+}
+
+static bool bar_test_has_values;
+static CFDictionaryRef bar_test_space_values(int cid, uint64_t sid)
+{
+    if (sid != 41 && !(sid == 99 && bar_test_has_values)) return NULL;
+    return CFDictionaryCreate(NULL, NULL, NULL, 0, NULL, NULL);
+}
+
+TEST_FUNC(mission_control_type_three_without_a_name_requires_independent_confirmation,
+    TEST_OVERRIDE(mission_control_bar_type, bar_test_space_type);
+    TEST_OVERRIDE(mission_control_bar_name, bar_test_space_name);
+    TEST_OVERRIDE(mission_control_bar_values, NULL);
+    TEST_OVERRIDE(bar_test_type, 3);
+    TEST_OVERRIDE(bar_test_name, NULL);
+    TEST_OVERRIDE(bar_test_has_values, false);
+    TEST_OVERRIDE(g_space_manager.current_space_id, 41);
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INCONCLUSIVE);
+    mission_control_bar_values = bar_test_space_values;
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INACTIVE);
+    g_space_manager.current_space_id = 42;
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INCONCLUSIVE);
+    g_space_manager.current_space_id = 41;
+    bar_test_has_values = true;
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INCONCLUSIVE);
+)
+
+TEST_FUNC(mission_control_recovers_lost_bar_destroy_only_after_confirmed_absence,
+    TEST_OVERRIDE(g_mission_control_session, (struct mission_control_session_state) {0});
+    TEST_OVERRIDE(g_mission_control_backdrops, (struct mission_control_backdrop_state) {0});
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_SAVE(g_mission_control_poll_generation);
+    TEST_SAVE(g_mission_control_poll_token);
+    TEST_OVERRIDE(g_window_manager.menubar_opacity, 1.0f);
+    TEST_OVERRIDE(mission_control_bar_type, bar_test_space_type);
+    TEST_OVERRIDE(mission_control_bar_name, bar_test_space_name);
+    TEST_OVERRIDE(mission_control_bar_values, bar_test_space_values);
+    TEST_OVERRIDE(bar_test_has_values, false);
+    TEST_OVERRIDE(bar_test_type, -1);
+    TEST_OVERRIDE(bar_test_name, NULL);
+    TEST_OVERRIDE(g_space_manager.current_space_id, 42);
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INCONCLUSIVE);
+    g_space_manager.current_space_id = 41;
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INACTIVE);
+    bar_test_name = CFSTR("");
+    TEST_CHECK(mission_control_bar_sample(99), MISSION_CONTROL_SAMPLE_INCONCLUSIVE);
+    TEST_OVERRIDE(event_loop_test_window_list_copy, mission_control_test_copy_window_list);
+    TEST_OVERRIDE(event_loop_test_mission_control_schedule, mission_control_effect_schedule);
+    TEST_OVERRIDE(window_manager_test_active_window_highlight_hide_observer, mission_control_effect_hide_highlight);
+    TEST_OVERRIDE(window_manager_test_active_window_highlight_refresh_observer, mission_control_effect_refresh_highlight);
+    TEST_OVERRIDE(event_loop_test_mission_control_signal, mission_control_effect_signal);
+    TEST_OVERRIDE(event_loop_test_mission_control_correct, mission_control_effect_correct_fn);
+    TEST_OVERRIDE(event_loop_test_mission_control_menu_dirty, mission_control_effect_dirty_fn);
+    TEST_OVERRIDE(event_loop_test_mission_control_reconcile, mission_control_effect_reconcile_fn);
+    TEST_OVERRIDE(mission_control_sample_index, 0);
+    TEST_OVERRIDE(mission_control_effect_exit, 0);
+    CFArrayRef inactive = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+    for (int i = 0; i < 3; ++i) TEST_OVERRIDE(mission_control_samples[i], inactive);
+    mission_control_space_created(99, CFSTR("SpacesBarWindowController"));
+    const struct { int type; CFStringRef name; bool present; } samples[] = {
+        {3, CFSTR("SpacesBarWindowController"), true}, {-1, NULL, false},
+        {3, NULL, true}, {3, NULL, false}, {3, NULL, false}
+    };
+    for (int i = 0; i < array_count(samples); ++i) {
+        TEST_CHECK(g_mission_control_session.poll_pending, true);
+        TEST_CHECK(mission_control_is_active(), true);
+        bar_test_type = samples[i].type;
+        bar_test_name = samples[i].name;
+        bar_test_has_values = samples[i].present;
+        struct mission_control_poll_context *poll = mission_control_poll_context_create();
+        if (!poll) { CFRelease(inactive); return false; }
+        *poll = (struct mission_control_poll_context) {mission_control_effect_poll_generation, mission_control_effect_poll_token};
+        EVENT_HANDLER_MISSION_CONTROL_CHECK_FOR_EXIT(poll, 0);
+    }
+    TEST_CHECK(mission_control_sample_index, 3);
+    TEST_CHECK(mission_control_is_active(), false);
+    TEST_CHECK(g_mission_control_session.poll_pending, false);
+    TEST_CHECK(mission_control_space_destroyed(99), false);
+    TEST_CHECK(mission_control_effect_exit, 1);
+    CFRelease(inactive);
 )
 
 TEST_FUNC(mission_control_inactive_dock_poll_waits_for_live_backdrops,

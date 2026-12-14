@@ -53,6 +53,7 @@ extern CF_RETURNS_RETAINED CFStringRef SLSCopyManagedDisplayForSpace(int cid, ui
 extern CGError SLSSpaceSetFrontPSN(int cid, uint64_t sid, ProcessSerialNumber psn);
 extern int SLSSpaceGetType(int cid, uint64_t sid);
 extern CF_RETURNS_RETAINED CFStringRef SLSSpaceCopyName(int cid, uint64_t sid);
+extern CF_RETURNS_RETAINED CFDictionaryRef SLSSpaceCopyValues(int cid, uint64_t sid) __attribute__((weak_import));
 extern CF_RETURNS_RETAINED CFArrayRef SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t *set_tags, uint64_t *clear_tags);
 extern int SLSGetSpaceManagementMode(int cid);
 extern CF_RETURNS_RETAINED CFArrayRef SLSCopyManagedDisplaySpaces(int cid);

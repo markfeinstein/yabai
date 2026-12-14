@@ -12,6 +12,7 @@ struct mission_control_session_state {
     uint64_t space_id;
     uint64_t poll_token;
     unsigned inconclusive_samples;
+    unsigned missing_bar_samples;
     bool active;
     bool poll_pending;
 };
@@ -59,6 +60,9 @@ static void (*event_loop_test_mission_control_menu_dirty)(uint32_t);
 static void (*event_loop_test_mission_control_reconcile)(void);
 static bool (*event_loop_test_mission_control_is_backdrop)(uint32_t);
 static bool (*event_loop_test_mission_control_window_exists)(uint32_t);
+static int (*mission_control_bar_type)(int, uint64_t) = SLSSpaceGetType;
+static CFStringRef (*mission_control_bar_name)(int, uint64_t) = SLSSpaceCopyName;
+static CFDictionaryRef (*mission_control_bar_values)(int, uint64_t) = SLSSpaceCopyValues;
 static int event_loop_test_mission_control_poll_allocated;
 static int event_loop_test_mission_control_poll_freed;
 #endif
@@ -1110,6 +1114,52 @@ static void mission_control_space_created(uint64_t sid, CFStringRef name)
         mission_control_begin_session(MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS, 0, 0, false);
     }
     g_mission_control_session.space_id = sid;
+    g_mission_control_session.missing_bar_samples = 0;
+    mission_control_schedule_poll(1.0);
+}
+
+#ifndef TESTS
+#define mission_control_bar_type SLSSpaceGetType
+#define mission_control_bar_name SLSSpaceCopyName
+#define mission_control_bar_values SLSSpaceCopyValues
+#endif
+
+// A temporary Space is not part of the ordinary managed Desktop list. Probe
+// its own identity, not the absence of a Dock marker or a fixed time limit.
+static enum mission_control_sample_state mission_control_bar_sample(uint64_t sid)
+{
+    CFStringRef name = mission_control_bar_name(g_connection, sid);
+    if (name) {
+        bool valid = cf_is_type(name, CFStringGetTypeID()) && CFStringGetLength(name) > 0;
+        bool bar = valid && CFEqual(name, CFSTR("SpacesBarWindowController"));
+        CFRelease(name);
+        if (!valid) return MISSION_CONTROL_SAMPLE_INCONCLUSIVE;
+        return bar ? MISSION_CONTROL_SAMPLE_ACTIVE : MISSION_CONTROL_SAMPLE_INACTIVE;
+    }
+    int type = mission_control_bar_type(g_connection, sid);
+    if (type == 3) {
+        // On macOS 27.2 a nonexistent SID can still report the bar's type.
+        // A failed name lookup alone is not evidence of destruction. Require
+        // a second missing record and a healthy lookup for a known Space.
+        uint64_t current = g_space_manager.current_space_id;
+        if (!mission_control_bar_values || !current || current == sid) return MISSION_CONTROL_SAMPLE_INCONCLUSIVE;
+        CFDictionaryRef values = mission_control_bar_values(g_connection, sid);
+        if (values) {
+            CFRelease(values);
+            return MISSION_CONTROL_SAMPLE_INCONCLUSIVE;
+        }
+        values = mission_control_bar_values(g_connection, current);
+        bool healthy = cf_is_type(values, CFDictionaryGetTypeID());
+        if (values) CFRelease(values);
+        return healthy ? MISSION_CONTROL_SAMPLE_INACTIVE : MISSION_CONTROL_SAMPLE_INCONCLUSIVE;
+    }
+    // A removed Space can have no type. Don't count a failed lookup if
+    // WindowServer cannot even resolve the currently active Desktop.
+    if (type < 0) {
+        uint64_t current = g_space_manager.current_space_id;
+        if (!current || mission_control_bar_type(g_connection, current) < 0) return MISSION_CONTROL_SAMPLE_INCONCLUSIVE;
+    }
+    return MISSION_CONTROL_SAMPLE_INACTIVE;
 }
 
 static bool mission_control_space_destroyed(uint64_t sid)
@@ -1155,11 +1205,23 @@ static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
         event.poll_token != g_mission_control_session.poll_token) return;
     g_mission_control_session.poll_pending = false;
     __atomic_store_n(&g_mission_control_poll_token, 0, __ATOMIC_RELEASE);
+    if (g_mission_control_session.space_id) {
+        enum mission_control_sample_state bar = mission_control_bar_sample(g_mission_control_session.space_id);
+        if (bar != MISSION_CONTROL_SAMPLE_INACTIVE) {
+            g_mission_control_session.missing_bar_samples = 0;
+            mission_control_schedule_poll(1.0);
+            return;
+        }
+    }
     CFArrayRef window_list = mission_control_copy_window_list();
     enum mission_control_sample_state sample = mission_control_classify_sample(window_list);
     if (window_list) CFRelease(window_list);
+    if (sample != MISSION_CONTROL_SAMPLE_INACTIVE) g_mission_control_session.missing_bar_samples = 0;
     if (sample == MISSION_CONTROL_SAMPLE_INACTIVE) {
         g_mission_control_session.inconclusive_samples = 0;
+        if (g_mission_control_session.space_id && ++g_mission_control_session.missing_bar_samples >= 2) {
+            g_mission_control_session.space_id = 0;
+        }
         /* A Dock-only sample cannot rule out a live WindowManager overview.
            Recheck the tracked backdrops in case a destroy notification was lost. */
         mission_control_backdrop_remove_gone();
