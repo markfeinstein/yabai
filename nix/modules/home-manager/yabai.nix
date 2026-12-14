@@ -386,7 +386,7 @@ let
       echo "Would ensure at least $required_space_count ordinary yabai Spaces globally."
     else
       space_count() {
-        "$service_executable" -m query --spaces 2>/dev/null \
+        "$service_executable" -m query --spaces is-native-fullscreen 2>/dev/null \
           | ${pkgs.jq}/bin/jq -er '[.[] | select(.["is-native-fullscreen"] != true)] | length'
       }
 

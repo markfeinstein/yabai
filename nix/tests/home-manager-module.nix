@@ -231,7 +231,7 @@ assert lib.hasInfix "certificate leaf[subject.OU]" locallySignedActivation;
 assert lib.hasInfix "/usr/bin/codesign --force --sign" locallySignedActivation;
 assert lib.hasInfix "--timestamp=none" locallySignedActivation;
 assert ensuredSpaces.config.programs.yabai.spaces.ensureCount == 9;
-assert lib.hasInfix "query --spaces" ensureSpacesActivation;
+assert lib.hasInfix "query --spaces is-native-fullscreen" ensureSpacesActivation;
 assert lib.hasInfix "space --create" ensureSpacesActivation;
 assert lib.hasInfix "config reload" ensureSpacesActivation;
 assert lib.hasInfix "is-native-fullscreen" ensureSpacesActivation;
@@ -258,13 +258,13 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
   state="''${YABAI_SPACE_TEST_STATE:?}"
   reload="''${YABAI_SPACE_TEST_RELOAD:?}"
   case "$*" in
-    '-m query --spaces')
+    '-m query --spaces is-native-fullscreen')
       count=$(cat "$state")
-      printf '['
+      # A fullscreen Space must never satisfy the ordinary Desktop count.
+      printf '[{"is-native-fullscreen":true}'
       i=1
       while [ "$i" -le "$count" ]; do
-        [ "$i" -eq 1 ] || printf ','
-        printf '{"is-native-fullscreen":false}'
+        printf ',{"is-native-fullscreen":false}'
         i=$((i + 1))
       done
       printf ']\n'
