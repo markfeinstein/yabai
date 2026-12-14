@@ -46,6 +46,13 @@ static bool hotkey_directional_candidate_is_better(double primary, double second
             (secondary == best_secondary && distance2 < best_distance2)));
 }
 
+static bool hotkey_focus_candidate(struct window *window)
+{
+    return window && window->application && !window->application->is_hidden &&
+           !window_check_flag(window, WINDOW_MINIMIZE | WINDOW_ORDERED_OUT) &&
+           __atomic_load_n(&window->id_ptr, __ATOMIC_ACQUIRE) == &window->id;
+}
+
 static void hotkey_consider_directional_windows(enum hotkey_direction direction,
                                                 uint32_t focused_id, CGRect focused_frame,
                                                 uint32_t *window_list, int window_count,
@@ -58,7 +65,7 @@ static void hotkey_consider_directional_windows(enum hotkey_direction direction,
     double focused_y = CGRectGetMidY(focused_frame);
     for (int i = 0; window_list && i < window_count; ++i) {
         struct window *candidate = window_manager_find_window(&g_window_manager, window_list[i]);
-        if (!candidate || candidate->id == focused_id || window_check_flag(candidate, WINDOW_MINIMIZE)) continue;
+        if (!hotkey_focus_candidate(candidate) || candidate->id == focused_id) continue;
         double dx = CGRectGetMidX(candidate->frame) - focused_x;
         double dy = CGRectGetMidY(candidate->frame) - focused_y;
         bool half_plane = (direction == HOTKEY_DIRECTION_WEST && dx < 0.0) ||
@@ -79,58 +86,125 @@ static void hotkey_consider_directional_windows(enum hotkey_direction direction,
     }
 }
 
+static void hotkey_activate_owner(struct window *target)
+{
+    @autoreleasepool {
+        NSRunningApplication *application =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:target->application->pid];
+        if (application) (void)[application activateWithOptions:0];
+    }
+}
+
+#ifdef TESTS
+static struct window *(*hotkey_managed_neighbor)(struct window_manager *, struct window *, int) =
+    window_manager_find_closest_managed_window_in_direction;
+static CFArrayRef (*hotkey_copy_topology)(int) = SLSCopyManagedDisplaySpaces;
+static void (*hotkey_raise)(ProcessSerialNumber *, uint32_t, AXUIElementRef) = window_manager_focus_window_with_raise;
+static void (*hotkey_activate)(struct window *) = hotkey_activate_owner;
+#else
+#define hotkey_managed_neighbor window_manager_find_closest_managed_window_in_direction
+#define hotkey_copy_topology SLSCopyManagedDisplaySpaces
+#define hotkey_raise window_manager_focus_window_with_raise
+#define hotkey_activate hotkey_activate_owner
+#endif
+
+static bool hotkey_focus_confirmed(struct window *target)
+{
+    // The event loop has not processed the AX notification yet. Query the
+    // frontmost application's actual focused window, not focused_window_id.
+    struct window *observed = hotkey_focused_window(&g_window_manager);
+    return observed && observed->id == target->id && hotkey_focus_candidate(target);
+}
+
+// Action sequences and daemon replies run serially on the event worker. The
+// AX observer runs on the main run loop, so it can wake the single waiter
+// without processing another queued command or inspecting the window table.
+static pthread_mutex_t hotkey_focus_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hotkey_focus_changed = PTHREAD_COND_INITIALIZER;
+static uint32_t hotkey_focus_pending;
+
+static void hotkey_note_window_focus(uint32_t wid)
+{
+    pthread_mutex_lock(&hotkey_focus_lock);
+    if (wid && wid == hotkey_focus_pending) {
+        hotkey_focus_pending = 0;
+        pthread_cond_signal(&hotkey_focus_changed);
+    }
+    pthread_mutex_unlock(&hotkey_focus_lock);
+}
+
+static bool hotkey_await_focus(struct window *target)
+{
+    pthread_mutex_lock(&hotkey_focus_lock);
+    hotkey_focus_pending = target->id;
+    pthread_mutex_unlock(&hotkey_focus_lock);
+
+    bool confirmed = hotkey_focus_confirmed(target);
+    pthread_mutex_lock(&hotkey_focus_lock);
+    if (!confirmed && hotkey_focus_pending) {
+        // One bounded wait per request. A notification is a hint, not proof;
+        // read back even on timeout in case the observer missed the switch.
+        const struct timespec limit = { .tv_nsec = 12 * NSEC_PER_MSEC };
+        pthread_cond_timedwait_relative_np(&hotkey_focus_changed, &hotkey_focus_lock, &limit);
+    }
+    hotkey_focus_pending = 0;
+    pthread_mutex_unlock(&hotkey_focus_lock);
+    return confirmed || hotkey_focus_confirmed(target);
+}
+
 static bool hotkey_robust_focus_window_direction(enum hotkey_direction direction)
 {
-    struct window *focused = window_manager_focused_window(&g_window_manager);
+    struct window *focused = hotkey_focused_window(&g_window_manager);
     if (!focused) return false;
-
-    struct window *managed = window_manager_find_closest_managed_window_in_direction(
-        &g_window_manager, focused, hotkey_window_direction(direction));
+    struct window *managed = hotkey_managed_neighbor(&g_window_manager, focused, hotkey_window_direction(direction));
+    if (managed == focused || !hotkey_focus_candidate(managed)) managed = NULL;
     if (managed) {
-        window_manager_focus_window_with_raise(&managed->application->psn, managed->id, managed->ref);
-        @autoreleasepool {
-            NSRunningApplication *application =
-                [NSRunningApplication runningApplicationWithProcessIdentifier:managed->application->pid];
-            if (application) (void)[application activateWithOptions:0];
-        }
-        return true;
+        hotkey_raise(&managed->application->psn, managed->id, managed->ref);
+        if (hotkey_await_focus(managed)) return true;
     }
 
     struct window *best = NULL;
-    double best_primary = INFINITY;
-    double best_secondary = INFINITY;
-    double best_distance2 = INFINITY;
-    CFArrayRef topology = SLSCopyManagedDisplaySpaces(g_connection);
-    if (topology && cf_is_type(topology, CFArrayGetTypeID())) {
-        for (CFIndex i = 0; i < CFArrayGetCount(topology); ++i) {
+    double best_primary = INFINITY, best_secondary = INFINITY, best_distance2 = INFINITY;
+    CFArrayRef topology = hotkey_copy_topology(g_connection);
+    bool has_topology = cf_is_type(topology, CFArrayGetTypeID()) && CFArrayGetCount(topology) > 0;
+    CFIndex count = has_topology ? CFArrayGetCount(topology) : 1;
+    bool complete = true;
+    for (CFIndex i = 0; i < count; ++i) {
+        uint64_t sid = 0;
+        if (has_topology) {
             CFTypeRef display = CFArrayGetValueAtIndex(topology, i);
-            if (!cf_is_type(display, CFDictionaryGetTypeID())) continue;
-            uint64_t sid = 0;
-            if (!managed_space_id(CFDictionaryGetValue((CFDictionaryRef)display, CFSTR("Current Space")), &sid)) continue;
-            int window_count = 0;
-            uint32_t *window_list = space_window_list(sid, &window_count, false);
-            hotkey_consider_directional_windows(direction, focused->id, focused->frame,
-                                                window_list, window_count, &best,
-                                                &best_primary, &best_secondary, &best_distance2);
+            if (!cf_is_type(display, CFDictionaryGetTypeID()) ||
+                !managed_space_id(CFDictionaryGetValue(display, CFSTR("Current Space")), &sid)) {
+                complete = false;
+                continue;
+            }
+        } else {
+            sid = space_manager_active_space();
         }
-        CFRelease(topology);
-    } else {
-        if (topology) CFRelease(topology);
-        uint64_t sid = space_manager_active_space();
         int window_count = 0;
-        uint32_t *window_list = sid ? space_window_list(sid, &window_count, false) : NULL;
+        bool available = false;
+        uint32_t *window_list = sid ? space_window_list_for_connection_with_status(
+            &sid, 1, 0, &window_count, false, &available) : NULL;
+        if (!available) { complete = false; continue; }
         hotkey_consider_directional_windows(direction, focused->id, focused->frame,
                                             window_list, window_count, &best,
                                             &best_primary, &best_secondary, &best_distance2);
     }
-    if (!best) return false;
-    window_manager_focus_window_with_raise(&best->application->psn, best->id, best->ref);
-    @autoreleasepool {
-        NSRunningApplication *application =
-            [NSRunningApplication runningApplicationWithProcessIdentifier:best->application->pid];
-        if (application) (void)[application activateWithOptions:0];
+    if (topology) CFRelease(topology);
+
+    // A managed request can settle during the inventory read. Never raise
+    // the same target twice, or activate an app whose window already won.
+    if (managed && hotkey_focus_confirmed(managed)) return true;
+    if (!best) best = managed;
+    if (!best) return complete; // No directional neighbor is a quiet no-op.
+    if (!hotkey_focus_candidate(best)) return false;
+    if (best != managed) {
+        hotkey_raise(&best->application->psn, best->id, best->ref);
+        if (hotkey_await_focus(best)) return true;
+        if (!hotkey_focus_candidate(best)) return false;
     }
-    return true;
+    hotkey_activate(best);
+    return hotkey_await_focus(best);
 }
 
 static bool hotkey_warp_window_direction(enum hotkey_direction direction)

@@ -196,8 +196,8 @@ No arbitrary typed key data or unrelated keyboard activity is logged.
 ### Robust focus
 
 Robust focus first uses normal managed-window directional focus and verifies a
-focus-ID change. If focus did not move, it examines visible, non-minimized
-windows on the active Space, calculates centers, filters to the requested
+match with the target window ID. If that fails, it examines visible, non-minimized
+windows on each display's current Space, calculates centers, filters to the requested
 half-plane, and chooses the lexicographic minimum of:
 
 1. requested-axis distance;
@@ -205,7 +205,10 @@ half-plane, and chooses the lexicographic minimum of:
 3. total squared distance.
 
 It focuses that window directly and verifies the result. If the target still
-does not own focus, yabai activates its `NSRunningApplication`.
+does not own focus, yabai activates its `NSRunningApplication` and checks the ID again.
+If a focus request hasn't settled on the first read, the action worker waits up
+to 12 ms for a matching Accessibility notification and checks the ID again.
+An unconfirmed attempt fails the sequence; a complete search with no neighbor is a no-op.
 
 ### Occupied-Space navigation
 

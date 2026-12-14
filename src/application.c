@@ -4,6 +4,7 @@ extern volatile uint32_t __pending_window_focus;
 
 static void application_post_window_focused(uint32_t window_id)
 {
+    hotkey_note_window_focus(window_id);
     if (!event_loop_pending_reserve(&__pending_window_focus)) return;
     if (!event_loop_try_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) window_id, 1)) {
         (void) event_loop_pending_consume(&__pending_window_focus);

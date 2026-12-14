@@ -688,6 +688,107 @@ TEST_FUNC(hotkey_close_other_windows_distinguishes_failed_and_empty_inventory,
     space_window_inventory_test_end(&fixture);
 )
 
+static struct {
+    struct window *observed;
+    struct window *managed;
+    struct window *raise_winner;
+    struct window *delayed;
+    bool delay_readback;
+    bool activation_succeeds;
+    int raises, activations;
+} robust_test;
+
+static struct window *robust_observe(struct window_manager *wm)
+{
+    struct window *snapshot = robust_test.observed;
+    if (robust_test.delayed) {
+        // AX changes focus during the initial read, before the worker waits.
+        robust_test.observed = robust_test.delayed;
+        robust_test.delayed = NULL;
+        hotkey_note_window_focus(robust_test.observed->id);
+    }
+    return snapshot;
+}
+static struct window *robust_neighbor(struct window_manager *wm, struct window *origin, int direction)
+{
+    return robust_test.managed;
+}
+static CFArrayRef robust_no_topology(int cid) { return NULL; }
+static void robust_raise(ProcessSerialNumber *psn, uint32_t wid, AXUIElementRef ref)
+{
+    ++robust_test.raises;
+    if (robust_test.raise_winner && robust_test.raise_winner->id == wid) {
+        if (robust_test.delay_readback) robust_test.delayed = robust_test.raise_winner;
+        else robust_test.observed = robust_test.raise_winner;
+    }
+}
+static void robust_activate(struct window *target)
+{
+    ++robust_test.activations;
+    if (robust_test.activation_succeeds) {
+        if (robust_test.delay_readback) robust_test.delayed = target;
+        else robust_test.observed = target;
+    }
+}
+
+TEST_FUNC(hotkey_robust_focus_verifies_managed_geometric_and_activation_results,
+    TEST_OVERRIDE(hotkey_focused_window, robust_observe);
+    TEST_OVERRIDE(hotkey_managed_neighbor, robust_neighbor);
+    TEST_OVERRIDE(hotkey_copy_topology, robust_no_topology);
+    TEST_OVERRIDE(hotkey_raise, robust_raise);
+    TEST_OVERRIDE(hotkey_activate, robust_activate);
+    TEST_OVERRIDE(space_manager_test_active_space_id, 501);
+    struct space_window_inventory_test_fixture fixture;
+    space_window_inventory_test_begin(&fixture);
+    struct application app = {0};
+    struct window origin = { .id = 1, .application = &app };
+    struct window managed = { .id = 2, .application = &app };
+    struct window candidate = { .id = 3, .application = &app, .frame = CGRectMake(50, 0, 20, 20) };
+    origin.id_ptr = &origin.id;
+    managed.id_ptr = &managed.id;
+    candidate.id_ptr = &candidate.id;
+    table_add(&g_window_manager.window, &candidate.id, &candidate);
+    struct window_server_window_record record = { .id = candidate.id, .valid_fields = WINDOW_SERVER_WINDOW_FIELD_BASE };
+    space_window_inventory_set_snapshot(&record, 1);
+    CFArrayRef candidates = space_window_inventory_candidates(&record, 1);
+    space_window_inventory_test.candidate_result = candidates;
+    TEST_SAVE(robust_test);
+    memset(&robust_test, 0, sizeof(robust_test));
+    robust_test.observed = &origin;
+    robust_test.delay_readback = true;
+    robust_test.managed = robust_test.raise_winner = &managed;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(robust_test.activations, 0);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 0);
+    robust_test.observed = &origin;
+    robust_test.delay_readback = false;
+    robust_test.raise_winner = &candidate;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(robust_test.observed, &candidate);
+    TEST_CHECK(robust_test.raises, 3);
+    TEST_CHECK(robust_test.activations, 0);
+    robust_test.observed = &origin;
+    robust_test.managed = robust_test.raise_winner = NULL;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), false);
+    TEST_CHECK(robust_test.activations, 1);
+    robust_test.delay_readback = true;
+    robust_test.activation_succeeds = true;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(robust_test.observed, &candidate);
+    TEST_CHECK(robust_test.activations, 2);
+    robust_test.observed = &origin;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_WEST), true);
+    TEST_CHECK(robust_test.activations, 2);
+    candidate.id_ptr = NULL;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(robust_test.activations, 2);
+    TEST_CHECK(hotkey_focus_pending, 0U);
+    space_window_inventory_test.snapshot_available = false;
+    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_WEST), false);
+    CFRelease(candidates);
+    space_window_inventory_test_end(&fixture);
+)
+
 TEST_FUNC(hotkey_occupied_space_selection_requires_a_real_target_and_wraps,
 {
     uint64_t target = 0;
