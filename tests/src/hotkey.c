@@ -663,6 +663,31 @@ TEST_FUNC(hotkey_lifecycle_reconcile_serializes_state_snapshot_with_resource_act
     }
 })
 
+static struct window hotkey_test_front;
+static struct window *hotkey_test_focused_window(struct window_manager *wm)
+{
+    return &hotkey_test_front;
+}
+
+TEST_FUNC(hotkey_close_other_windows_distinguishes_failed_and_empty_inventory,
+    TEST_OVERRIDE(hotkey_focused_window, hotkey_test_focused_window);
+    TEST_OVERRIDE(space_manager_test_active_space_id, 501);
+    TEST_OVERRIDE(hotkey_test_front.id, 42);
+    struct space_window_inventory_test_fixture fixture;
+    space_window_inventory_test_begin(&fixture);
+    struct hotkey_action actions[] = {
+        {.type = HOTKEY_ACTION_CLOSE_OTHER_WINDOWS}, {.type = HOTKEY_ACTION_CLOSE_OTHER_WINDOWS}
+    };
+    TEST_CHECK(hotkey_action_execute_sequence(actions, 2), false);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 1);
+    CFArrayRef empty = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+    space_window_inventory_test.candidate_result = empty;
+    TEST_CHECK(hotkey_action_execute_sequence(actions, 2), true);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 3);
+    CFRelease(empty);
+    space_window_inventory_test_end(&fixture);
+)
+
 TEST_FUNC(hotkey_occupied_space_selection_requires_a_real_target_and_wraps,
 {
     uint64_t target = 0;

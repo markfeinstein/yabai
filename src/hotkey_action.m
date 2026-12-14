@@ -4,6 +4,7 @@ extern int g_connection;
 extern char **environ;
 
 #ifdef TESTS
+static struct window *(*hotkey_focused_window)(struct window_manager *) = window_manager_focused_window;
 static bool (*hotkey_test_action_executor)(const struct hotkey_action *, void *);
 static void *hotkey_test_action_context;
 void hotkey_test_set_action_executor(bool (*executor)(const struct hotkey_action *, void *), void *context)
@@ -11,6 +12,8 @@ void hotkey_test_set_action_executor(bool (*executor)(const struct hotkey_action
     hotkey_test_action_executor = executor;
     hotkey_test_action_context = context;
 }
+#else
+#define hotkey_focused_window window_manager_focused_window
 #endif
 
 static int hotkey_window_direction(enum hotkey_direction direction)
@@ -294,12 +297,13 @@ static bool hotkey_move_window_to_space(int index)
 
 static bool hotkey_close_other_windows(void)
 {
-    struct window *focused = window_manager_focused_window(&g_window_manager);
+    struct window *focused = hotkey_focused_window(&g_window_manager);
     uint64_t sid = space_manager_active_space();
     if (!focused || !sid) return false;
     int count = 0;
-    uint32_t *window_list = space_window_list(sid, &count, false);
-    if (!window_list && count) return false;
+    bool available = false;
+    uint32_t *window_list = space_window_list_for_connection_with_status(&sid, 1, 0, &count, false, &available);
+    if (!available) return false;
     bool success = true;
     for (int i = 0; i < count; ++i) {
         if (window_list[i] == focused->id) continue;
