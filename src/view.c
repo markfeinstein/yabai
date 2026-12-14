@@ -1379,9 +1379,9 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         fprintf(rsp, "\t\"windows\":[");
         for (int i = 0; i < window_count; ++i) {
             if (i < window_count - 1) {
-                fprintf(rsp, "%d, ", window_list[i]);
+                fprintf(rsp, "%" PRIu32 ", ", window_list[i]);
             } else {
-                fprintf(rsp, "%d", window_list[i]);
+                fprintf(rsp, "%" PRIu32, window_list[i]);
             }
         }
         fprintf(rsp, "]");
@@ -1392,7 +1392,7 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         if (did_output) fprintf(rsp, ",\n");
 
         struct window_node *first_leaf = window_node_find_first_leaf(view->root);
-        fprintf(rsp, "\t\"first-window\":%d", first_leaf ? first_leaf->window_order[0] : 0);
+        fprintf(rsp, "\t\"first-window\":%" PRIu32, first_leaf ? first_leaf->window_order[0] : 0);
         did_output = true;
     }
 
@@ -1400,7 +1400,7 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         if (did_output) fprintf(rsp, ",\n");
 
         struct window_node *last_leaf = window_node_find_last_leaf(view->root);
-        fprintf(rsp, "\t\"last-window\":%d", last_leaf ? last_leaf->window_order[0] : 0);
+        fprintf(rsp, "\t\"last-window\":%" PRIu32, last_leaf ? last_leaf->window_order[0] : 0);
         did_output = true;
     }
 

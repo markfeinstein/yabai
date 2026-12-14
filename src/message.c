@@ -491,12 +491,13 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
     struct selector result = { .token = get_token(message), .did_parse = true };
 
     struct token_value value = token_to_value(result.token);
-    if (value.type == TOKEN_TYPE_INT && value.int_value > 0) {
-        struct window *window = window_manager_find_window(&g_window_manager, (uint32_t) value.int_value);
+    uint32_t wid;
+    if (parse_window_id(result.token, &wid)) {
+        struct window *window = window_manager_find_window(&g_window_manager, wid);
         if (window) {
             result.window = window;
         } else {
-            daemon_fail(rsp, "could not locate window with the specified id '%d'.\n", value.int_value);
+            daemon_fail(rsp, "could not locate window with the specified id '%" PRIu32 "'.\n", wid);
         }
     } else if (value.type == TOKEN_TYPE_STRING) {
         if (token_equals(result.token, ARGUMENT_COMMON_SEL_NORTH)) {

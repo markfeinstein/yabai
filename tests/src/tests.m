@@ -2119,6 +2119,46 @@ TEST_FUNC(window_and_space_serializers_round_trip_safe_escaped_and_absent_string
     g_space_manager.labels = saved_space_labels;
 });
 
+TEST_FUNC(window_identifiers_round_trip_space_references_and_selectors,
+    struct space_window_inventory_test_fixture fixture;
+    space_window_inventory_test_begin(&fixture);
+    struct window windows[] = {{.id = INT_MAX}, {.id = UINT32_C(2147483648)}, {.id = UINT32_MAX}};
+    struct window_server_window_record records[3] = {0};
+    for (int i = 0; i < array_count(windows); ++i) {
+        table_add(&g_window_manager.window, &windows[i].id, &windows[i]);
+        records[i].id = windows[i].id;
+        records[i].valid_fields = WINDOW_SERVER_WINDOW_FIELD_BASE;
+        char decimal[32] = {0};
+        snprintf(decimal, sizeof(decimal), "%" PRIu32, windows[i].id);
+        char *cursor = decimal;
+        struct selector selected = parse_window_selector(NULL, &cursor, NULL, false);
+        TEST_CHECK(selected.window, &windows[i]);
+    }
+    uint32_t wid = 0;
+    TEST_CHECK(parse_window_id(message_test_token("0"), &wid), false);
+    TEST_CHECK(parse_window_id(message_test_token("-1"), &wid), false);
+    TEST_CHECK(parse_window_id(message_test_token("4294967296"), &wid), false);
+    space_window_inventory_set_snapshot(records, 3);
+    CFArrayRef candidates = space_window_inventory_candidates(records, 3);
+    space_window_inventory_test.candidate_result = candidates;
+    struct window_node root = { .window_count = 1, .window_list = {UINT32_MAX}, .window_order = {UINT32_MAX} };
+    struct view view = { .sid = 33, .root = &root };
+    char *json = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&json, &length);
+    TEST_CHECK(stream != NULL, true);
+    if (stream) {
+        view_serialize(stream, &view, SPACE_PROPERTY_WINDOWS | SPACE_PROPERTY_FIRST_WINDOW | SPACE_PROPERTY_LAST_WINDOW);
+        TEST_CHECK(fclose(stream), 0);
+        TEST_CHECK(strstr(json, "\"windows\":[2147483647, 2147483648, 4294967295]") != NULL, true);
+        TEST_CHECK(strstr(json, "\"first-window\":4294967295") != NULL, true);
+        TEST_CHECK(strstr(json, "\"last-window\":4294967295") != NULL, true);
+        free(json);
+    }
+    CFRelease(candidates);
+    space_window_inventory_test_end(&fixture);
+)
+
 TEST_FUNC(identifier_serializers_preserve_full_unsigned_domains,
 {
     char *output = NULL;

@@ -340,6 +340,17 @@ static bool parse_unsigned_component(char **cursor, unsigned *value, char termin
     return true;
 }
 
+static bool parse_window_id(struct token token, uint32_t *wid)
+{
+    if (!token_is_valid(token)) return false;
+    char *cursor = token.text;
+    if (*cursor == '+') ++cursor;
+    unsigned id;
+    if (!parse_unsigned_component(&cursor, &id, '\0') || !id) return false;
+    *wid = id;
+    return true;
+}
+
 static bool parse_window_grid_command(char *text, unsigned *r, unsigned *c, unsigned *x, unsigned *y, unsigned *w, unsigned *h)
 {
     char *cursor = text;
