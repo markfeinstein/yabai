@@ -858,10 +858,11 @@ static bool window_reconcile_order_out_windows(struct view *view, const uint32_t
             window_check_flag(window, WINDOW_FULLSCREEN | WINDOW_MINIMIZE | WINDOW_ORDERED_OUT) ||
             window == g_mouse_state.window || g_mouse_state.native_resize.window_id == wid ||
             (g_mouse_state.native_move.dragging && g_mouse_state.native_move.window_id == wid)) continue;
-        if (!window_reconcile_window_on_space(view->sid, window) || !window_manager_should_manage_window(window)) continue;
-
+        // An ordered-in window cannot be a missed order-out. Avoid copying
+        // Space membership for both placement and stickiness in the common case.
         uint8_t ordered_in = 0;
         if (window_reconcile_query_ordered_in(wid, &ordered_in) != kCGErrorSuccess || ordered_in) continue;
+        if (!window_reconcile_window_on_space(view->sid, window) || !window_manager_should_manage_window(window)) continue;
         if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id) ||
             !window_reconcile_is_visibility_only(window)) continue;
         // The OS can switch Spaces or invalidate this AX identity while the queries run.

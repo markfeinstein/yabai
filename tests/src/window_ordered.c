@@ -727,11 +727,13 @@ static struct {
     int layer_writes;
     uint32_t last_layer_wid;
     int last_layer;
+    int membership_requests;
     int unexpected_membership_requests;
 } ordered_bsp_test;
 
 static CFArrayRef ordered_bsp_window_spaces(int cid, int selector, CFArrayRef windows)
 {
+    ++ordered_bsp_test.membership_requests;
     uint32_t wid = 0;
     if (selector != 0x7 || CFArrayGetCount(windows) != 1 ||
         !CFNumberGetValue(CFArrayGetValueAtIndex(windows, 0), kCFNumberSInt32Type, &wid) ||
@@ -947,6 +949,20 @@ TEST_FUNC(mocked_upstream_window_reconcile_bsp_missed_order_out,
     void *event_wid = (void *)(uintptr_t) target.id;
     TEST_ORDERED_BSP_STATE(false, true);
 
+    // Call-count benchmark for the visibility scan alone (not inventory validation).
+    uint32_t visible_ids[] = { target.id, peer.id };
+    ordered_bsp_test.ordered_in = 1;
+    ordered_bsp_test.membership_requests = 0;
+    bool focused_out = false;
+    for (int i = 0; i < 100; ++i) {
+        TEST_CHECK(window_reconcile_order_out_windows(&view, visible_ids, 2, &focused_out), false);
+    }
+    TEST_CHECK(ordered_bsp_test.target_queries, 100);
+    TEST_CHECK(ordered_bsp_test.peer_queries, 100);
+    TEST_CHECK(ordered_bsp_test.membership_requests, 0);
+    TEST_CHECK(ordered_bsp_test.ax_queries, 0);
+    ordered_bsp_test.target_queries = ordered_bsp_test.peer_queries = 0;
+
     // A spurious 816 (e.g. a Space switch) must not untile a confirmed order-in.
     ordered_bsp_test.ordered_in = 1;
     EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
@@ -1033,8 +1049,11 @@ TEST_FUNC(mocked_upstream_window_reconcile_bsp_missed_order_out,
 
     // A view's cached membership is not proof of current Space membership.
     ordered_bsp_test.target_space = TEST_ORDERED_OTHER_SID;
+    int ax_before = ordered_bsp_test.ax_queries;
     TEST_CHECK(ordered_bsp_reconcile(true), true);
-    TEST_CHECK(ordered_bsp_test.target_queries, 0);
+    TEST_CHECK(ordered_bsp_test.target_queries, 1);
+    TEST_CHECK(ordered_bsp_test.ax_queries, ax_before);
+    ordered_bsp_test.target_queries = 0;
     TEST_ORDERED_BSP_STATE(false, true);
     ordered_bsp_test.target_space = TEST_ORDERED_SID;
 
