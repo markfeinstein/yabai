@@ -419,9 +419,6 @@ static CGEventRef hotkey_event_callback(CGEventTapProxy proxy, CGEventType type,
                 timeout_ms = config->modes[match.transition_mode].timeout_ms;
             }
         }
-        if (key_down && (!repeat || match.repeat) && match.action_count) {
-            job = hotkey_action_job_create(match.actions, match.action_count);
-        }
     }
     if (key_down && !repeat && !mode_changed && config && hotkey_manager.active_mode >= 0 &&
         (matched || match.capture_unbound) &&
@@ -440,6 +437,11 @@ static CGEventRef hotkey_event_callback(CGEventTapProxy proxy, CGEventType type,
             hotkey_manager.delivery[keycode] = delivery;
         }
         pass_event = delivery == HOTKEY_DELIVERY_PASS;
+        // A modifier, focus or mode change can match a consuming shortcut
+        // while a repeating key still belongs to the foreground application.
+        if (!pass_event && matched && (!repeat || match.repeat) && match.action_count) {
+            job = hotkey_action_job_create(match.actions, match.action_count);
+        }
     } else if (delivery != HOTKEY_DELIVERY_UNTRACKED) {
         pass_event = delivery == HOTKEY_DELIVERY_PASS;
         hotkey_manager.delivery[keycode] = HOTKEY_DELIVERY_UNTRACKED;

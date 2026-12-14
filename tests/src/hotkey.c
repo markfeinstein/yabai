@@ -424,6 +424,51 @@ static bool hotkey_job_test_capture_action(void *context)
     return true;
 }
 
+TEST_FUNC(hotkey_repeats_cannot_claim_a_key_already_delivered_to_the_application,
+    TEST_OVERRIDE(hotkey_test_post_action, hotkey_job_test_capture_action);
+    TEST_OVERRIDE(hotkey_job_test_pending, NULL);
+    TEST_OVERRIDE(hotkey_key_state, hotkey_release_test_key_state);
+    TEST_OVERRIDE(hotkey_manager.delivery[kVK_ANSI_H], HOTKEY_DELIVERY_UNTRACKED);
+    struct hotkey_action action = { .type = HOTKEY_ACTION_BALANCE_SPACE };
+    struct hotkey_binding_case consume = {
+        .disposition = HOTKEY_DISPOSITION_CONSUME, .transition_mode = HOTKEY_TRANSITION_NONE,
+        .actions = &action, .action_count = 1
+    };
+    struct hotkey_binding binding = {
+        .keystroke = { kVK_ANSI_H, HOTKEY_MODIFIER_CONTROL }, .cases = &consume, .case_count = 1, .repeat = true
+    };
+    struct hotkey_config_model config = { .present = true, .enabled = true, .bindings = &binding, .binding_count = 1 };
+    TEST_OVERRIDE(hotkey_manager.config, &config);
+    TEST_OVERRIDE(hotkey_manager.active_mode, HOTKEY_TRANSITION_DEFAULT);
+    CGEventRef key = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, true);
+    if (!key) return false;
+    CGEventSetFlags(key, 0);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), key);
+    CGEventSetFlags(key, kCGEventFlagMaskControl);
+    CGEventSetIntegerValueField(key, kCGKeyboardEventAutorepeat, 1);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), key);
+    TEST_CHECK(hotkey_job_test_pending, NULL);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyUp, key, NULL), key);
+
+    CGEventSetIntegerValueField(key, kCGKeyboardEventAutorepeat, 0);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), NULL);
+    TEST_CHECK(hotkey_job_test_pending != NULL, true);
+    hotkey_action_job_destroy(hotkey_job_test_pending);
+    hotkey_job_test_pending = NULL;
+    CGEventSetIntegerValueField(key, kCGKeyboardEventAutorepeat, 1);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), NULL);
+    TEST_CHECK(hotkey_job_test_pending != NULL, true);
+    hotkey_action_job_destroy(hotkey_job_test_pending);
+    hotkey_job_test_pending = NULL;
+    binding.repeat = false;
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), NULL);
+    TEST_CHECK(hotkey_job_test_pending, NULL);
+    CGEventSetFlags(key, 0);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, key, NULL), NULL);
+    TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyUp, key, NULL), NULL);
+    CFRelease(key);
+)
+
 struct hotkey_job_test_execution
 {
     const struct hotkey_action *expected;
