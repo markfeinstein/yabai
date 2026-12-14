@@ -2721,32 +2721,37 @@ static EVENT_HANDLER(SLS_SPACE_DESTROYED)
     declarative_configuration_request_reconcile();
 }
 
-static EVENT_HANDLER(SPACE_CHANGED)
+#ifdef TESTS
+static bool (*event_loop_refresh_space_inventory)(struct space_manager *) = space_manager_refresh_application_windows;
+static struct window *(*event_loop_space_focused_window)(struct window_manager *) = window_manager_focused_window;
+#else
+#define event_loop_refresh_space_inventory space_manager_refresh_application_windows
+#define event_loop_space_focused_window window_manager_focused_window
+#endif
+
+static void event_loop_reconcile_active_space(uint64_t sid)
 {
-    g_space_manager.last_space_id = g_space_manager.current_space_id;
-    g_space_manager.current_space_id = space_manager_active_space();
-    space_manager_complete_gesture(g_space_manager.current_space_id);
+    space_manager_complete_gesture(sid);
 
     if (g_window_manager.menubar_opacity != 1.0f) {
-        float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;
+        float alpha = space_is_fullscreen(sid) ? 1.0f : g_window_manager.menubar_opacity;
         SLSSetMenuBarInsetAndAlpha(g_connection, 0, 1, alpha);
     }
 
-    debug("%s: %lld\n", __FUNCTION__, g_space_manager.current_space_id);
-    struct view *view = space_manager_find_view(&g_space_manager, g_space_manager.current_space_id);
+    struct view *view = space_manager_find_view(&g_space_manager, sid);
 
-    if (space_manager_refresh_application_windows(&g_space_manager)) {
+    if (event_loop_refresh_space_inventory(&g_space_manager)) {
         event_loop_window_inventory_did_change();
 
-        struct window *focused_window = window_manager_focused_window(&g_window_manager);
+        struct window *focused_window = event_loop_space_focused_window(&g_window_manager);
         if (focused_window && window_manager_find_lost_focused_event(&g_window_manager, focused_window->id)) {
             window_did_receive_focus(&g_window_manager, &g_mouse_state, focused_window);
             window_manager_remove_lost_focused_event(&g_window_manager, focused_window->id);
         }
     }
 
-    if (view && !mission_control_is_active() && space_is_user(g_space_manager.current_space_id)) {
-        window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
+    if (view && !mission_control_is_active() && space_is_user(sid)) {
+        window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, sid);
 
         if (view_is_invalid(view)) {
             view_update(view);
@@ -2759,6 +2764,14 @@ static EVENT_HANDLER(SPACE_CHANGED)
     }
 
     window_manager_refresh_active_window_highlight(&g_window_manager);
+}
+
+static EVENT_HANDLER(SPACE_CHANGED)
+{
+    g_space_manager.last_space_id = g_space_manager.current_space_id;
+    g_space_manager.current_space_id = space_manager_active_space();
+    debug("%s: %lld\n", __FUNCTION__, g_space_manager.current_space_id);
+    event_loop_reconcile_active_space(g_space_manager.current_space_id);
     event_signal_push(SIGNAL_SPACE_CHANGED, NULL);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_FOCUS);
 }
@@ -2801,40 +2814,8 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
         event_loop_topology_lifecycle_failed();
         return;
     }
-    space_manager_complete_gesture(new_sid);
-
-    if (g_window_manager.menubar_opacity != 1.0f) {
-        float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;
-        SLSSetMenuBarInsetAndAlpha(g_connection, 0, 1, alpha);
-    }
-
-    debug("%s: %d %lld\n", __FUNCTION__, g_display_manager.current_display_id, g_space_manager.current_space_id);
-    struct view *view = space_manager_find_view(&g_space_manager, g_space_manager.current_space_id);
-
-    if (space_manager_refresh_application_windows(&g_space_manager)) {
-        event_loop_window_inventory_did_change();
-
-        struct window *focused_window = window_manager_focused_window(&g_window_manager);
-        if (focused_window && window_manager_find_lost_focused_event(&g_window_manager, focused_window->id)) {
-            window_did_receive_focus(&g_window_manager, &g_mouse_state, focused_window);
-            window_manager_remove_lost_focused_event(&g_window_manager, focused_window->id);
-        }
-    }
-
-    if (view && !mission_control_is_active() && space_is_user(g_space_manager.current_space_id)) {
-        window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
-
-        if (view_is_invalid(view)) {
-            view_update(view);
-        }
-
-        if (view_is_dirty(view)) {
-            window_node_flush(view->root);
-            view_clear_flag(view, VIEW_IS_DIRTY);
-        }
-    }
-
-    window_manager_refresh_active_window_highlight(&g_window_manager);
+    debug("%s: %d %lld\n", __FUNCTION__, new_did, new_sid);
+    event_loop_reconcile_active_space(new_sid);
     event_signal_push(SIGNAL_DISPLAY_CHANGED, NULL);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_DISPLAY | MENU_BAR_DIRTY_FOCUS | MENU_BAR_DIRTY_SPACE);
 }

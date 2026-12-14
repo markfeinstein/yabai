@@ -765,6 +765,76 @@ static uint64_t ordered_bsp_current_space(int cid, CFStringRef uuid)
     return ordered_bsp_test.space_visible ? TEST_ORDERED_SID : TEST_ORDERED_OTHER_SID;
 }
 
+static uint32_t ordered_bsp_active_display(void) { return TEST_ORDERED_DISPLAY_ID; }
+
+static bool ordered_bsp_inventory_changed(struct space_manager *sm) { return true; }
+static struct window *ordered_bsp_find_focus(struct window_manager *wm) { return window_manager_find_window(wm, 42); }
+
+static int ordered_bsp_highlight_refreshes;
+static void ordered_bsp_active_highlight(struct window_manager *wm, uint32_t wid, const CGRect *frame)
+{
+    ++ordered_bsp_highlight_refreshes;
+}
+
+TEST_FUNC(mocked_upstream_display_change_and_space_change_both_reconcile_focus,
+    TEST_OVERRIDE(test_space_platform, ((struct test_space_platform_ops) {
+        .copy_space_display = ordered_bsp_space_display,
+        .get_current_space = ordered_bsp_current_space,
+        .get_display_id = ordered_bsp_display_id,
+        .copy_display_uuid = ordered_bsp_display_uuid
+    }));
+    TEST_OVERRIDE(ordered_bsp_test.space_visible, true);
+    TEST_OVERRIDE(event_loop_test_active_display_id, ordered_bsp_active_display);
+    TEST_OVERRIDE(space_manager_test_active_space_id, TEST_ORDERED_SID);
+    TEST_OVERRIDE(g_window_manager, (struct window_manager) { .menubar_opacity = 1.0f });
+    TEST_OVERRIDE(g_mouse_state, (struct mouse_state) {0});
+    TEST_OVERRIDE(event_loop_refresh_space_inventory, ordered_bsp_inventory_changed);
+    TEST_OVERRIDE(event_loop_space_focused_window, ordered_bsp_find_focus);
+    TEST_OVERRIDE(g_window_notification_rebuild_count, 0);
+    TEST_OVERRIDE(hotkey_manager.front_pid, 17);
+    TEST_SAVE(hotkey_manager.front_window_title);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_SHOW);
+    TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
+    TEST_OVERRIDE(g_display_manager.current_display_id, 1);
+    TEST_SAVE(g_display_manager.last_display_id);
+    TEST_OVERRIDE(g_space_manager.current_space_id, TEST_ORDERED_OTHER_SID);
+    TEST_SAVE(g_space_manager.last_space_id);
+    TEST_SAVE(g_space_manager.view);
+    TEST_SAVE(g_pending_space_gesture);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_SPACE_CHANGED], NULL);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_DISPLAY_CHANGED], NULL);
+    TEST_OVERRIDE(window_manager_test_active_window_highlight_refresh_observer, ordered_bsp_active_highlight);
+    TEST_OVERRIDE(ordered_bsp_highlight_refreshes, 0);
+    struct view active = { .sid = TEST_ORDERED_SID };
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+    table_add(&g_space_manager.view, &active.sid, &active);
+    struct application app = { .pid = 17 };
+    struct window found = { .id = 42, .application = &app, .title = CFSTR("Recovered") };
+    struct window_manager *wm = &g_window_manager;
+    table_init(&wm->window, 4, hash_wm, compare_wm);
+    table_init(&wm->managed_window, 4, hash_wm, compare_wm);
+    table_init(&wm->window_lost_focused_event, 4, hash_wm, compare_wm);
+    table_add(&wm->window, &found.id, &found);
+    for (int i = 0; i < 2; ++i) {
+        g_pending_space_gesture.sid = TEST_ORDERED_SID;
+        TEST_CHECK(window_manager_add_lost_focused_event(wm, found.id), true);
+        if (i == 0) EVENT_HANDLER_DISPLAY_CHANGED(NULL, 0);
+        else EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+        TEST_CHECK(g_pending_space_gesture.sid, 0ULL);
+        TEST_CHECK(g_space_manager.current_space_id, TEST_ORDERED_SID);
+        TEST_CHECK(g_window_notification_rebuild_count, i + 1);
+        TEST_CHECK(wm->focused_window_id, found.id);
+        TEST_CHECK(window_manager_find_lost_focused_event(wm, found.id), false);
+        TEST_CHECK(strcmp(hotkey_manager.front_window_title, "Recovered"), 0);
+        TEST_CHECK(ordered_bsp_highlight_refreshes, 2 * (i + 1));
+        event_loop_clear_window_identity(wm, found.id);
+    }
+    table_free(&wm->window_lost_focused_event);
+    table_free(&wm->managed_window);
+    table_free(&wm->window);
+    table_free(&g_space_manager.view);
+)
+
 static CGError ordered_bsp_query(int cid, uint32_t wid, uint8_t *ordered_in)
 {
     if (wid == TEST_ORDERED_WID_B) {
