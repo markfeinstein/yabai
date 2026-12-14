@@ -143,6 +143,7 @@ struct window_manager
 };
 
 void window_manager_query_window_rules(FILE *rsp);
+bool window_manager_explain_rules(FILE *rsp, struct window *window);
 bool window_manager_query_windows_for_spaces(FILE *rsp, uint64_t *space_list, int space_count, uint64_t flags);
 bool window_manager_query_windows_for_display(FILE *rsp, uint32_t did, uint64_t flags);
 bool window_manager_query_windows_for_displays(FILE *rsp, uint64_t flags);

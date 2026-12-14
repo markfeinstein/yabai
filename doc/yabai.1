@@ -2079,6 +2079,17 @@ Arguments can also be provided directly, just like in the \fB\-\-add\fP command.
 Existing \f(CR\-\-one\-shot\fP rules that have yet to apply will be ignored by this command.
 .RE
 .sp
+\fB\-\-explain \fI<window\-id>\fP\fP
+.RS 4
+Preview \f(CRrule \-\-apply\fP for a tracked window by positive decimal ID. This reads the current window and rules, not the history of how the window was created. It does not apply effects, consume one\-shot rules, request reconciliation or mark warnings as emitted.
+.br
+The JSON response contains \f(CRwindow\fP, eligibility after the manage pass (\f(CReligible\fP), ordered \f(CRrules\fP and winning \f(CReffects\fP. Each rule lists its zero\-based index, label, owner and explicit \f(CRconditions\fP (true means the predicate passed, including any exclusion). \f(CRmanage\-skip\fP and \f(CReffects\-skip\fP explain skipped passes, including one\-shot rules and implicit role restrictions. \f(CRtarget\-error\fP explains an unavailable native target; other effects can still win.
+.br
+Each winning effect has a \f(CRvalue\fP and a \f(CRrule\fP index into the list. Space and display values are resolved IDs, not arrangement indices. These are rule decisions, not a guarantee that macOS will accept an operation.
+.br
+Example: \f(CRyabai \-m rule \-\-explain 123\fP
+.RE
+.sp
 \fB\-\-remove \fI<RULE_SEL>\fP\fP
 .RS 4
 Remove an existing rule with the given index or label.

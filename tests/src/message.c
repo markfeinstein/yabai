@@ -1865,8 +1865,7 @@ static bool message_mode_test_snapshot(struct declarative_mode_snapshot *snapsho
 }
 static void message_mode_test_snapshot_destroy(struct declarative_mode_snapshot *snapshot) { (void) snapshot; }
 
-static void message_mode_test_run(char *message, size_t message_length,
-                                  char *output, size_t capacity)
+static void message_test_run(char *message, size_t message_length, char *output, size_t capacity)
 {
     FILE *response = tmpfile();
     if (!response) { if (capacity) output[0] = '\0'; return; }
@@ -1877,7 +1876,166 @@ static void message_mode_test_run(char *message, size_t message_length,
     fclose(response);
 }
 
-#define MESSAGE_MODE_RUN(frame) message_mode_test_run((frame), sizeof(frame), output, sizeof(output))
+static NSDictionary *message_rule_explain_test_query(uint32_t wid)
+{
+    char frame[64] = "rule\0--explain\0";
+    size_t at = sizeof("rule\0--explain");
+    int length = snprintf(frame + at, sizeof(frame) - at, "%" PRIu32, wid);
+    char output[8192];
+    message_test_run(frame, at + length + 2, output, sizeof(output));
+    NSData *json = [NSData dataWithBytes:output length:strlen(output)];
+    return [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+}
+
+TEST_FUNC(message_rule_explain_reports_winners_without_mutation,
+    TEST_OVERRIDE(g_window_manager.rules, NULL);
+    TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct application app = { .name = "Editor" };
+    struct window window = { .id = UINT32_MAX, .is_root = true, .application = &app,
+        .title = CFSTR("Notes"), .identifier = CFSTR("main"), .role = kAXWindowRole, .subrole = kAXStandardWindowSubrole };
+    window.id_ptr = &window.id;
+    table_add(&g_window_manager.window, &window.id, &window);
+    NSDictionary *empty = message_rule_explain_test_query(window.id);
+    TEST_CHECK(empty != nil, true);
+    TEST_CHECK([empty[@"rules"] count], 0UL);
+    TEST_CHECK([empty[@"effects"] count], 0UL);
+
+    struct rule_warning_state warning = {0};
+    struct rule stale = { .owner = RULE_OWNER_NATIVE, .generation = 7, .warning_state = &warning,
+        .target_unavailable = true, .effects = { .sticky = RULE_PROP_ON, .flags = RULE_FOLLOW_SPACE } };
+    buf_push(g_window_manager.rules, stale);
+    char first[] = "--add\0label=quoted\"é\0app=^Editor$\0title!=^Temp\0identifier=main\0manage=off\0opacity=0.5\0";
+    char second[] = "--add\0role=AXWindow\0subrole=AXStandardWindow\0opacity=0.5\0";
+    char miss[] = "--add\0app=^Other$\0title!=Notes\0identifier=main\0sticky=off\0";
+    char once[] = "--add\0--one-shot\0app=Editor\0manage=on\0";
+    char *commands[] = { first, second, miss, once };
+    for (size_t i = 0; i < array_count(commands); ++i) handle_domain_rule(NULL, message_test_token("rule"), commands[i]);
+    TEST_CHECK(buf_len(g_window_manager.rules), 5);
+    if (buf_len(g_window_manager.rules) == 5) {
+        g_window_manager.rules[1].effects.sid = 7000000000ULL;
+        struct window before = window;
+        char frame[] = "rule\0--explain\0" "4294967295\0";
+        char a[8192], b[8192];
+        message_test_run(frame, sizeof(frame), a, sizeof(a));
+        message_test_run(frame, sizeof(frame), b, sizeof(b));
+        TEST_CHECK(strcmp(a, b), 0);
+        NSDictionary *report = message_rule_explain_test_query(window.id);
+        TEST_CHECK([report[@"window"] unsignedIntValue], UINT32_MAX);
+        TEST_CHECK([report[@"eligible"] boolValue], true);
+        NSArray *entries = report[@"rules"];
+        TEST_CHECK(entries.count, 5UL);
+        if (entries.count == 5) {
+            TEST_CHECK([entries[0][@"owner"] isEqual:@"native"], true);
+            TEST_CHECK([entries[0][@"target-error"] isEqual:@"index-unavailable-at-load"], true);
+            TEST_CHECK([entries[1][@"label"] isEqual:@"quoted\"é"], true);
+            TEST_CHECK([entries[1][@"conditions"][@"title"] isEqual:@YES], true);
+            TEST_CHECK([entries[3][@"conditions"][@"app"] isEqual:@NO], true);
+            TEST_CHECK([entries[3][@"conditions"][@"title"] isEqual:@NO], true);
+            TEST_CHECK([entries[3][@"conditions"][@"identifier"] isEqual:@YES], true);
+            TEST_CHECK([entries[3][@"effects-skip"] isEqual:@"conditions"], true);
+            TEST_CHECK([entries[4][@"manage-skip"] isEqual:@"one-shot"], true);
+        }
+        NSDictionary *effects = report[@"effects"];
+        TEST_CHECK([effects[@"manage"][@"value"] isEqual:@NO], true);
+        TEST_CHECK([effects[@"manage"][@"rule"] intValue], 1);
+        TEST_CHECK([effects[@"opacity"][@"rule"] intValue], 2);
+        TEST_CHECK([effects[@"opacity"][@"value"] floatValue], 0.5f);
+        TEST_CHECK([effects[@"sticky"][@"value"] isEqual:@YES], true);
+        TEST_CHECK([effects[@"space"][@"value"] unsignedLongLongValue], 7000000000ULL);
+        TEST_CHECK([effects[@"follow_space"][@"value"] isEqual:@NO], true);
+        TEST_CHECK(warning.pending_generation, 0ULL);
+        TEST_CHECK(warning.emitted_generation, 0ULL);
+        TEST_CHECK(memcmp(&before, &window, sizeof(window)), 0);
+        TEST_CHECK(buf_len(g_window_manager.rules), 5);
+        TEST_CHECK(rule_check_flag(&g_window_manager.rules[4], RULE_ONE_SHOT_REMOVE), false);
+        TEST_CHECK(g_window_manager.rules[4].one_shot_window_id, 0U);
+
+        struct rule_effects *last = &g_window_manager.rules[2].effects;
+        last->did = 91;
+        last->flags |= RULE_FOLLOW_SPACE | RULE_LAYER;
+        last->layer = LAYER_ABOVE;
+        last->mff = RULE_PROP_OFF;
+        last->fullscreen = RULE_PROP_ON;
+        last->grid[0] = last->grid[1] = last->grid[4] = last->grid[5] = 1;
+        last->scratchpad = string_copy("pad");
+        effects = message_rule_explain_test_query(window.id)[@"effects"];
+        TEST_CHECK(effects[@"space"] == nil, true);
+        TEST_CHECK([effects[@"display"][@"value"] intValue], 91);
+        TEST_CHECK([effects[@"follow_space"][@"value"] isEqual:@YES], true);
+        TEST_CHECK([effects[@"sub-layer"][@"value"] isEqual:@"above"], true);
+        TEST_CHECK([effects[@"mouse_follows_focus"][@"value"] isEqual:@NO], true);
+        TEST_CHECK([effects[@"native-fullscreen"][@"value"] isEqual:@YES], true);
+        TEST_CHECK([effects[@"grid"][@"value"] count], 6UL);
+        TEST_CHECK([effects[@"scratchpad"][@"value"] isEqual:@"pad"], true);
+        TEST_OVERRIDE(rule_effects_string_copy, message_test_string_copy_failure);
+        message_test_run(frame, sizeof(frame), a, sizeof(a));
+        TEST_CHECK(a[0], FAILURE_MESSAGE[0]);
+        TEST_CHECK(strcmp(last->scratchpad, "pad"), 0);
+    }
+    for (int i = 0; i < buf_len(g_window_manager.rules); ++i) rule_destroy(&g_window_manager.rules[i]);
+    buf_free(g_window_manager.rules);
+    table_free(&g_window_manager.window);
+)
+
+TEST_FUNC(message_rule_explain_observes_the_two_different_role_gates,
+    TEST_OVERRIDE(g_window_manager.rules, NULL);
+    TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct application app = { .name = "Editor" };
+    struct window window = { .id = 17, .is_root = true, .application = &app,
+                             .role = kAXWindowRole, .subrole = kAXDialogSubrole };
+    window.id_ptr = &window.id;
+    table_add(&g_window_manager.window, &window.id, &window);
+    char implicit[] = "--add\0app=Editor\0manage=on\0sticky=on\0";
+    char explicit[] = "--add\0subrole=AXDialog\0manage=on\0";
+    char disable[] = "--add\0app=Editor\0manage=off\0";
+    handle_domain_rule(NULL, message_test_token("rule"), implicit);
+    NSDictionary *report = message_rule_explain_test_query(window.id);
+    TEST_CHECK([report[@"rules"][0][@"manage-skip"] isEqual:@"implicit-subrole"], true);
+    TEST_CHECK([report[@"rules"][0][@"effects-skip"] isEqual:@"implicit-subrole"], true);
+    TEST_CHECK([report[@"effects"] count], 0UL);
+    handle_domain_rule(NULL, message_test_token("rule"), explicit);
+    report = message_rule_explain_test_query(window.id);
+    TEST_CHECK([report[@"effects"][@"manage"][@"rule"] intValue], 1);
+    TEST_CHECK([report[@"effects"][@"sticky"][@"value"] isEqual:@YES], true);
+    TEST_CHECK(window_check_rule_flag(&window, WINDOW_RULE_MANAGED), false);
+    handle_domain_rule(NULL, message_test_token("rule"), disable);
+    report = message_rule_explain_test_query(window.id);
+    TEST_CHECK([report[@"effects"][@"manage"][@"rule"] intValue], 2);
+    TEST_CHECK(report[@"effects"][@"sticky"] == nil, true);
+    window.is_root = false;
+    report = message_rule_explain_test_query(window.id);
+    TEST_CHECK([report[@"rules"][0][@"effects-skip"] isEqual:@"not-root"], true);
+    TEST_CHECK([report[@"effects"] count], 0UL);
+    for (int i = 0; i < buf_len(g_window_manager.rules); ++i) rule_destroy(&g_window_manager.rules[i]);
+    buf_free(g_window_manager.rules);
+    table_free(&g_window_manager.window);
+)
+
+TEST_FUNC(message_rule_explain_rejects_bad_ids_trailing_arguments_and_stale_windows,
+    TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct application app = { .name = "Editor" };
+    struct window window = { .id = 1, .application = &app };
+    table_add(&g_window_manager.window, &window.id, &window);
+    char *inputs[] = { "", "0", "4294967296", "-1", "1", "2", "recent" };
+    char output[256];
+    for (size_t i = 0; i < array_count(inputs); ++i) {
+        char frame[64] = "rule\0--explain\0";
+        size_t at = sizeof("rule\0--explain");
+        strcpy(frame + at, inputs[i]);
+        message_test_run(frame, at + strlen(inputs[i]) + 2, output, sizeof(output));
+        TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    }
+    window.id_ptr = &window.id;
+    char trailing[] = "rule\0--explain\0" "1\0extra\0";
+    message_test_run(trailing, sizeof(trailing), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    table_free(&g_window_manager.window);
+)
+
+#define MESSAGE_MODE_RUN(frame) message_test_run((frame), sizeof(frame), output, sizeof(output))
 #define MESSAGE_MODE_REJECT(frame) do { MESSAGE_MODE_RUN(frame); TEST_CHECK((unsigned char) output[0], (unsigned char) FAILURE_MESSAGE[0]); } while (0)
 TEST_FUNC(message_mode_domain_is_exclusive_strict_and_json_safe,
 {

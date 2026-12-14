@@ -206,13 +206,21 @@ static char *(*rule_effects_string_copy)(char *) = string_copy;
 #define rule_effects_string_copy string_copy
 #endif
 
-bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *result)
+// Optional provenance follows assignments (including equal-value overrides),
+// never a diff of the values before and after folding.
+struct rule_effect_sources {
+    int target, opacity, layer, scratchpad, sticky, mff, fullscreen, grid;
+};
+
+static bool rule_fold_effects(struct rule_effects *effects, struct rule_effects *result,
+                              struct rule_effect_sources *sources, int index)
 {
     char *scratchpad = effects->scratchpad ? rule_effects_string_copy(effects->scratchpad) : NULL;
     if (effects->scratchpad && !scratchpad) return false;
 
     if (effects->did) {
         result->did = effects->did;
+        if (sources) sources->target = index;
         result->sid = 0;
         result->space_by_last = false;
         if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) {
@@ -224,6 +232,7 @@ bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *res
 
     if (effects->sid) {
         result->sid = effects->sid;
+        if (sources) sources->target = index;
         result->did = 0;
         result->space_by_last = effects->space_by_last;
         if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) {
@@ -235,25 +244,38 @@ bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *res
 
     if (rule_effects_check_flag(effects, RULE_OPACITY) && in_range_ii(effects->opacity, 0.0f, 1.0f)) {
         result->opacity = effects->opacity;
+        if (sources) sources->opacity = index;
         rule_effects_set_flag(result, RULE_OPACITY);
     }
 
     if (rule_effects_check_flag(effects, RULE_LAYER)) {
         result->layer = effects->layer;
+        if (sources) sources->layer = index;
         rule_effects_set_flag(result, RULE_LAYER);
     }
 
     if (scratchpad) {
         if (result->scratchpad) free(result->scratchpad);
         result->scratchpad = scratchpad;
+        if (sources) sources->scratchpad = index;
     }
 
     if (effects->manage     != RULE_PROP_UD) result->manage     = effects->manage;
-    if (effects->sticky     != RULE_PROP_UD) result->sticky     = effects->sticky;
-    if (effects->mff        != RULE_PROP_UD) result->mff        = effects->mff;
-    if (effects->fullscreen != RULE_PROP_UD) result->fullscreen = effects->fullscreen;
+    if (effects->sticky != RULE_PROP_UD) {
+        result->sticky = effects->sticky;
+        if (sources) sources->sticky = index;
+    }
+    if (effects->mff != RULE_PROP_UD) {
+        result->mff = effects->mff;
+        if (sources) sources->mff = index;
+    }
+    if (effects->fullscreen != RULE_PROP_UD) {
+        result->fullscreen = effects->fullscreen;
+        if (sources) sources->fullscreen = index;
+    }
 
     if (effects->grid[0] != 0 && effects->grid[1] != 0) {
+        if (sources) sources->grid = index;
         result->grid[0] = effects->grid[0];
         result->grid[1] = effects->grid[1];
         result->grid[2] = effects->grid[2];
@@ -264,42 +286,49 @@ bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *res
     return true;
 }
 
+bool rule_combine_effects(struct rule_effects *effects, struct rule_effects *result)
+{
+    return rule_fold_effects(effects, result, NULL, 0);
+}
+
+// Shares target validation with --explain; the borrowed effect strings remain
+// owned by the rule. Only the applying path may queue topology recovery.
+static const char *rule_resolve_contribution(struct rule *rule, const struct rule_fold_context *context,
+                                             bool request_reconcile, struct rule_effects *effects)
+{
+    *effects = rule->effects;
+    if (rule->owner != RULE_OWNER_NATIVE) return NULL;
+    context = rule_installed_fold_context(rule, context);
+
+    const char *reason = NULL;
+    if (effects->space_by_last) {
+        if (!rule_resolve_last_desktop(context, &effects->sid, request_reconcile)) reason = "last-desktop-unresolved";
+    } else if (rule->space_by_uuid) {
+        if (!rule_resolve_space_uuid(rule, context, &effects->sid)) reason = "space-uuid-unresolved";
+    } else if (rule->target_unavailable) {
+        reason = "index-unavailable-at-load";
+    } else if (effects->sid) {
+        if (!rule_fold_context_target_is_valid(context, RULE_TARGET_SPACE, effects->sid, rule->space_uuid,
+                                               rule->expected_space_kind, &rule->space_identity)) reason = "stale-space";
+    } else if (effects->did) {
+        if (!rule_fold_context_target_is_valid(context, RULE_TARGET_DISPLAY, effects->did,
+                                               rule->display_uuid, 0, NULL)) reason = "stale-display";
+    }
+    if (reason) {
+        effects->did = 0;
+        effects->sid = 0;
+        rule_effects_clear_flag(effects, RULE_FOLLOW_SPACE);
+    }
+    return reason;
+}
+
 enum rule_fold_result rule_combine_rule_effects(struct rule *rule, struct rule_effects *result, const struct rule_fold_context *context)
 {
-    context = rule_installed_fold_context(rule, context);
-    if (rule->owner != RULE_OWNER_NATIVE) {
-        return rule_combine_effects(&rule->effects, result) ? RULE_FOLD_OK : RULE_FOLD_RESOURCE;
-    }
-
-    struct rule_effects contribution = rule->effects;
-    bool has_target = rule->effects.space_by_last || rule->space_by_uuid || rule->target_unavailable ||
-                      rule->effects.sid || rule->effects.did;
-    bool valid = !has_target;
-    if (rule->effects.space_by_last) {
-        valid = rule_resolve_last_desktop(context, &contribution.sid, true) != 0;
-    } else if (rule->space_by_uuid) {
-        valid = rule_resolve_space_uuid(rule, context, &contribution.sid) != 0;
-    } else if (rule->target_unavailable) {
-        valid = false;
-    } else if (has_target) {
-        if (rule->effects.sid) {
-            valid = rule_fold_context_target_is_valid(context, RULE_TARGET_SPACE,
-                                                       rule->effects.sid, rule->space_uuid,
-                                                       rule->expected_space_kind, &rule->space_identity);
-        } else {
-            valid = rule_fold_context_target_is_valid(context, RULE_TARGET_DISPLAY,
-                                                       rule->effects.did, rule->display_uuid, 0, NULL);
-        }
-    }
-
-    if (!valid) {
-        contribution.did = 0;
-        contribution.sid = 0;
-        rule_effects_clear_flag(&contribution, RULE_FOLLOW_SPACE);
-    }
+    struct rule_effects contribution;
+    const char *target_error = rule_resolve_contribution(rule, context, true, &contribution);
     if (!rule_combine_effects(&contribution, result)) return RULE_FOLD_RESOURCE;
 
-    if (!valid && rule->warning_state) {
+    if (target_error && rule->warning_state) {
         uint64_t emitted = __atomic_load_n(&rule->warning_state->emitted_generation, __ATOMIC_ACQUIRE);
         uint64_t pending = __atomic_load_n(&rule->warning_state->pending_generation, __ATOMIC_ACQUIRE);
         if (emitted != rule->generation && pending != rule->generation) {

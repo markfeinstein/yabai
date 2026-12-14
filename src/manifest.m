@@ -157,6 +157,7 @@
 #include "space_manager.c"
 #include "window_animation.c"
 #include "window_manager.c"
+#include "rule_explain.m"
 #include "mouse_handler.c"
 #include "declarative_runtime.c"
 #include "declarative_space.c"

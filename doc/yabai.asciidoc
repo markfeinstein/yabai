@@ -1138,6 +1138,12 @@ COMMAND
     Arguments can also be provided directly, just like in the *--add* command. +
     Existing `--one-shot` rules that have yet to apply will be ignored by this command.
 
+*--explain '<window-id>'*::
+    Preview `rule --apply` for a tracked window by positive decimal ID. This reads the current window and rules, not the history of how the window was created. It does not apply effects, consume one-shot rules, request reconciliation or mark warnings as emitted. +
+    The JSON response contains `window`, eligibility after the manage pass (`eligible`), ordered `rules` and winning `effects`. Each rule lists its zero-based index, label, owner and explicit `conditions` (true means the predicate passed, including any exclusion). `manage-skip` and `effects-skip` explain skipped passes, including one-shot rules and implicit role restrictions. `target-error` explains an unavailable native target; other effects can still win. +
+    Each winning effect has a `value` and a `rule` index into the list. Space and display values are resolved IDs, not arrangement indices. These are rule decisions, not a guarantee that macOS will accept an operation. +
+    Example: `yabai -m rule --explain 123`
+
 *--remove '<RULE_SEL>'*::
     Remove an existing rule with the given index or label.
 

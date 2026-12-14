@@ -20,10 +20,14 @@ static TABLE_COMPARE_FUNC(compare_wm)
     return *(uint32_t *) key_a == *(uint32_t *) key_b;
 }
 
+static bool window_manager_eligible_with_rule(struct window *window, bool managed)
+{
+    return window->is_root && (managed || window_is_real(window));
+}
+
 bool window_manager_is_window_eligible(struct window *window)
 {
-    bool result = window->is_root && (window_is_real(window) || window_check_rule_flag(window, WINDOW_RULE_MANAGED));
-    return result;
+    return window_manager_eligible_with_rule(window, window_check_rule_flag(window, WINDOW_RULE_MANAGED));
 }
 
 void window_manager_query_window_rules(FILE *rsp)
@@ -194,26 +198,51 @@ bool window_manager_query_windows_for_displays(FILE *rsp, uint64_t flags)
     return result;
 }
 
+// The matcher normally stops at the first mismatch. Diagnostics collect
+// every failing predicate, using exactly the same exclusion semantics.
+static uint16_t window_manager_rule_mismatches(struct rule *rule, struct window *window,
+                                                char *title, char *role, char *subrole,
+                                                char *identifier, bool collect_all)
+{
+    uint16_t failed = 0;
+    int reject = rule_check_flag(rule, RULE_APP_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
+    if (regex_match(rule_check_flag(rule, RULE_APP_VALID), &rule->app_regex, window->application->name) == reject) {
+        if (!collect_all) return RULE_APP_VALID;
+        failed |= RULE_APP_VALID;
+    }
+    reject = rule_check_flag(rule, RULE_TITLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
+    if (regex_match(rule_check_flag(rule, RULE_TITLE_VALID), &rule->title_regex, title) == reject) {
+        if (!collect_all) return RULE_TITLE_VALID;
+        failed |= RULE_TITLE_VALID;
+    }
+    reject = rule_check_flag(rule, RULE_ROLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
+    if (regex_match(rule_check_flag(rule, RULE_ROLE_VALID), &rule->role_regex, role) == reject) {
+        if (!collect_all) return RULE_ROLE_VALID;
+        failed |= RULE_ROLE_VALID;
+    }
+    reject = rule_check_flag(rule, RULE_SUBROLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
+    if (regex_match(rule_check_flag(rule, RULE_SUBROLE_VALID), &rule->subrole_regex, subrole) == reject) {
+        if (!collect_all) return RULE_SUBROLE_VALID;
+        failed |= RULE_SUBROLE_VALID;
+    }
+    if (rule_check_flag(rule, RULE_IDENTIFIER_VALID)) {
+        reject = rule_check_flag(rule, RULE_IDENTIFIER_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
+        if (regex_match(true, &rule->identifier_regex, identifier ? identifier : window_identifier_ts(window)) == reject)
+            failed |= RULE_IDENTIFIER_VALID;
+    }
+    return failed;
+}
+
 bool window_manager_rule_matches_window(struct rule *rule, struct window *window, char *window_title, char *window_role, char *window_subrole)
 {
-    int regex_match_app = rule_check_flag(rule, RULE_APP_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
-    if (regex_match(rule_check_flag(rule, RULE_APP_VALID), &rule->app_regex, window->application->name) == regex_match_app) return false;
+    return window_manager_rule_mismatches(rule, window, window_title, window_role, window_subrole, NULL, false) == 0;
+}
 
-    int regex_match_title = rule_check_flag(rule, RULE_TITLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
-    if (regex_match(rule_check_flag(rule, RULE_TITLE_VALID), &rule->title_regex, window_title) == regex_match_title) return false;
-
-    int regex_match_role = rule_check_flag(rule, RULE_ROLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
-    if (regex_match(rule_check_flag(rule, RULE_ROLE_VALID), &rule->role_regex, window_role) == regex_match_role) return false;
-
-    int regex_match_subrole = rule_check_flag(rule, RULE_SUBROLE_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
-    if (regex_match(rule_check_flag(rule, RULE_SUBROLE_VALID), &rule->subrole_regex, window_subrole) == regex_match_subrole) return false;
-
-    if (rule_check_flag(rule, RULE_IDENTIFIER_VALID)) {
-        int regex_match_identifier = rule_check_flag(rule, RULE_IDENTIFIER_EXCLUDE) ? REGEX_MATCH_YES : REGEX_MATCH_NO;
-        if (regex_match(true, &rule->identifier_regex, window_identifier_ts(window)) == regex_match_identifier) return false;
-    }
-
-    return true;
+static const char *window_manager_rule_role_mismatch(struct rule *rule, char *role, char *subrole)
+{
+    if (!rule_check_flag(rule, RULE_ROLE_VALID) && !string_equals(role, "AXWindow")) return "implicit-role";
+    if (!rule_check_flag(rule, RULE_SUBROLE_VALID) && !string_equals(subrole, "AXStandardWindow")) return "implicit-subrole";
+    return NULL;
 }
 
 void window_manager_apply_manage_rule_effects_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects)
@@ -342,10 +371,8 @@ void window_manager_apply_manage_rules_to_window(struct space_manager *sm, struc
         if (window_manager_rule_is_available(&wm->rules[i], window->application,
                                              one_shot_rules, one_shot_owner_pid, window->id)) {
             if (window_manager_rule_matches_window(&wm->rules[i], window, window_title, window_role, window_subrole)) {
-                if (wm->rules[i].effects.manage == RULE_PROP_ON) {
-                    if (!rule_check_flag(&wm->rules[i], RULE_ROLE_VALID)    && !string_equals(window_role   , "AXWindow"))         continue;
-                    if (!rule_check_flag(&wm->rules[i], RULE_SUBROLE_VALID) && !string_equals(window_subrole, "AXStandardWindow")) continue;
-                }
+                if (wm->rules[i].effects.manage == RULE_PROP_ON &&
+                    window_manager_rule_role_mismatch(&wm->rules[i], window_role, window_subrole)) continue;
 
                 enum rule_fold_result fold = rule_combine_rule_effects(&wm->rules[i], &effects, NULL);
                 if (fold == RULE_FOLD_RESOURCE) continue;
@@ -373,10 +400,8 @@ static uint64_t window_manager_apply_rules_to_window_with_context(struct space_m
         if (window_manager_rule_is_available(&wm->rules[i], window->application,
                                              one_shot_rules, one_shot_owner_pid, window->id)) {
             if (window_manager_rule_matches_window(&wm->rules[i], window, window_title, window_role, window_subrole)) {
-                if (!window_check_rule_flag(window, WINDOW_RULE_MANAGED)) {
-                    if (!rule_check_flag(&wm->rules[i], RULE_ROLE_VALID)    && !string_equals(window_role   , "AXWindow"))         continue;
-                    if (!rule_check_flag(&wm->rules[i], RULE_SUBROLE_VALID) && !string_equals(window_subrole, "AXStandardWindow")) continue;
-                }
+                if (!window_check_rule_flag(window, WINDOW_RULE_MANAGED) &&
+                    window_manager_rule_role_mismatch(&wm->rules[i], window_role, window_subrole)) continue;
 
                 enum rule_fold_result fold = rule_combine_rule_effects(&wm->rules[i], &effects, NULL);
                 if (fold == RULE_FOLD_RESOURCE) continue;
