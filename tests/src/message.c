@@ -1882,6 +1882,76 @@ static void message_test_run(char *message, size_t message_length, char *output,
     fclose(response);
 }
 
+static CFStringRef message_switch_copy_display(int cid, uint64_t sid)
+{
+    return CFRetain(sid == 101 ? CFSTR("00000000-0000-0000-0000-000000000001")
+                               : CFSTR("00000000-0000-0000-0000-000000000002"));
+}
+
+static CGDirectDisplayID message_switch_display_id(CFUUIDRef uuid)
+{
+    return CFUUIDGetUUIDBytes(uuid).byte15;
+}
+
+static uint32_t *message_switch_inventory(uint64_t *spaces, int space_count, int cid,
+                                           int *count, bool include_minimized, bool *success)
+{
+    static uint32_t windows[] = { 11, 22 };
+    *count = 1;
+    *success = true;
+    return &windows[spaces[0] == 101 ? 0 : 1];
+}
+
+static int message_switch_move_calls;
+static bool message_switch_rollback_succeeds;
+static bool message_switch_move(uint64_t sid, uint32_t *windows, int count)
+{
+    ++message_switch_move_calls;
+    // Move the first window, fail to move the second, then try to restore the first.
+    return windows[0] == 11 && (sid == 202 || message_switch_rollback_succeeds);
+}
+
+TEST_FUNC(message_space_switch_reports_failed_rollback_and_requests_reconcile,
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_OVERRIDE(space_manager_test_active_space_id, 101);
+    TEST_OVERRIDE(g_space_manager, (struct space_manager) { .last_space_id = 202 });
+    TEST_OVERRIDE(test_space_platform, (struct test_space_platform_ops) {
+        .copy_space_display = message_switch_copy_display, .get_display_id = message_switch_display_id
+    });
+    TEST_OVERRIDE(space_manager_test_swap_window_list, message_switch_inventory);
+    TEST_OVERRIDE(space_manager_test_move_window_list_to_space, message_switch_move);
+    TEST_OVERRIDE(g_event_loop, (struct event_loop) {0});
+    TEST_OVERRIDE(declarative_installed.generation, 1);
+    TEST_OVERRIDE(declarative_reconcile_test_reservation_count, 0);
+    TEST_OVERRIDE(g_menu_bar_manager, (struct menu_bar_manager_state) {
+        .initialized = true, .settings.enabled = MENU_BAR_ENABLED, .refresh_pending = true
+    });
+    struct view a = { .sid = 101 }, b = { .sid = 202 };
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+    table_add(&g_space_manager.view, &a.sid, &a);
+    table_add(&g_space_manager.view, &b.sid, &b);
+
+    char frame[] = "space\0--switch\0recent\0";
+    char output[256];
+    message_switch_rollback_succeeds = true;
+    message_switch_move_calls = 0;
+    message_test_run(frame, sizeof(frame), output, sizeof(output));
+    TEST_CHECK(message_switch_move_calls, 3);
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(declarative_reconcile_test_reservation_count, 0ULL);
+    TEST_CHECK(g_menu_bar_manager.dirty_reasons, 0U);
+
+    message_switch_rollback_succeeds = false;
+    message_switch_move_calls = 0;
+    message_test_run(frame, sizeof(frame), output, sizeof(output));
+    TEST_CHECK(message_switch_move_calls, 3);
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "rollback failed") != NULL, true);
+    TEST_CHECK(declarative_reconcile_test_reservation_count, 1ULL);
+    TEST_CHECK(g_menu_bar_manager.dirty_reasons, MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
+    table_free(&g_space_manager.view);
+)
+
 TEST_FUNC(message_window_preserves_unsigned_ids_in_dispatch_and_errors,
     TEST_CHECK(message_window_selector_is_absolute_id("2147483648\0"), true);
     TEST_CHECK(message_window_selector_is_absolute_id("+4294967295\0"), true);

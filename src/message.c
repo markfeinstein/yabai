@@ -1424,10 +1424,16 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
     }
 }
 
-static void handle_space_lifecycle_success(void)
+static void handle_space_topology_change(void)
 {
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
     declarative_configuration_request_reconcile();
+}
+
+static void handle_space_partial_commit(FILE *rsp, const char *operation)
+{
+    daemon_fail(rsp, "space %s partially committed and rollback failed; topology reconciliation was requested.\n", operation);
+    handle_space_topology_change();
 }
 
 #ifdef TESTS
@@ -1490,7 +1496,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 } else if (result == SPACE_OP_ERROR_MISSING_SRC || result == SPACE_OP_ERROR_MISSING_DST) {
                     daemon_fail(rsp, "cannot switch spaces because a managed view is unavailable.\n");
                 } else if (result == SPACE_OP_ERROR_WINDOW_SERVER) {
-                    daemon_fail(rsp, "cannot switch spaces because WindowServer returned an incomplete window inventory.\n");
+                    daemon_fail(rsp, "cannot switch spaces because WindowServer could not list or move windows.\n");
+                } else if (result == SPACE_OP_ERROR_PARTIAL_COMMIT) {
+                    handle_space_partial_commit(rsp, "switch");
                 } else {
                     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_FOCUS | MENU_BAR_DIRTY_SPACE);
                 }
@@ -1508,12 +1516,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                     daemon_fail(rsp, "cannot move space due to an error with the scripting-addition.\n");
                 } else if (result == SPACE_OP_ERROR_PARTIAL_COMMIT) {
-                    daemon_fail(rsp, "space move partially committed and rollback failed; topology reconciliation was requested.\n");
-                    menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
-                    declarative_configuration_request_reconcile();
+                    handle_space_partial_commit(rsp, "move");
                 } else {
-                    menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
-                    declarative_configuration_request_reconcile();
+                    handle_space_topology_change();
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_SWAP)) {
@@ -1527,16 +1532,13 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                     daemon_fail(rsp, "cannot swap space due to an error with the scripting-addition.\n");
                 } else if (result == SPACE_OP_ERROR_PARTIAL_COMMIT) {
-                    daemon_fail(rsp, "space swap partially committed and rollback failed; topology reconciliation was requested.\n");
-                    menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
-                    declarative_configuration_request_reconcile();
+                    handle_space_partial_commit(rsp, "swap");
                 } else if (result == SPACE_OP_ERROR_MISSING_SRC || result == SPACE_OP_ERROR_MISSING_DST) {
                     daemon_fail(rsp, "cannot swap spaces because a managed view is unavailable.\n");
                 } else if (result == SPACE_OP_ERROR_WINDOW_SERVER) {
-                    daemon_fail(rsp, "cannot swap spaces because WindowServer returned an incomplete window inventory.\n");
+                    daemon_fail(rsp, "cannot swap spaces because WindowServer could not list or move windows.\n");
                 } else {
-                    menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
-                    declarative_configuration_request_reconcile();
+                    handle_space_topology_change();
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_DISPLAY)) {
@@ -1579,7 +1581,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                 daemon_fail(rsp, "cannot create space due to an error with the scripting-addition.\n");
             } else {
-                handle_space_lifecycle_success();
+                handle_space_topology_change();
             }
         } else if (token_equals(command, COMMAND_SPACE_DESTROY)) {
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
@@ -1604,7 +1606,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                 daemon_fail(rsp, "cannot destroy space due to an error with the scripting-addition.\n");
             } else {
-                handle_space_lifecycle_success();
+                handle_space_topology_change();
             }
         } else if (token_equals(command, COMMAND_SPACE_EQUALIZE)) {
             struct token value = get_token(&message);

@@ -2651,8 +2651,8 @@ TEST_FUNC(declarative_space_create_destroy_and_absent_event_coalesce_reconcile,
     g_event_loop.producer_sync_initialized = true;
     __atomic_store_n(&g_event_loop.producer_admission, EVENT_LOOP_ADMISSION_OPEN, __ATOMIC_RELEASE);
 
-    handle_space_lifecycle_success();
-    handle_space_lifecycle_success();
+    handle_space_topology_change();
+    handle_space_topology_change();
     TEST_CHECK(declarative_reload_test_reconcile_reservation(), 1U);
     TEST_CHECK(event_loop_test_queue_count(&g_event_loop), 1U);
 
