@@ -678,45 +678,47 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
         } else if (token_prefix(result.token, ARGUMENT_COMMON_SEL_STACK_PREFIX)) {
             if (acting_window) {
                 int index;
-                result.token.text   += strlen(ARGUMENT_COMMON_SEL_STACK_PREFIX);
-                result.token.length -= strlen(ARGUMENT_COMMON_SEL_STACK_PREFIX);
+                // Callers use the original token to distinguish an omitted selector from a rejected one.
+                struct token suffix = result.token;
+                suffix.text   += strlen(ARGUMENT_COMMON_SEL_STACK_PREFIX);
+                suffix.length -= strlen(ARGUMENT_COMMON_SEL_STACK_PREFIX);
 
-                if (token_equals(result.token, ARGUMENT_COMMON_SEL_PREV)) {
+                if (token_equals(suffix, ARGUMENT_COMMON_SEL_PREV)) {
                     struct window *prev_window = window_manager_find_prev_window_in_stack(&g_space_manager, &g_window_manager, acting_window);
                     if (prev_window) {
                         result.window = prev_window;
                     } else {
                         daemon_fail(rsp, "could not locate the prev stacked window.\n");
                     }
-                } else if (token_equals(result.token, ARGUMENT_COMMON_SEL_NEXT)) {
+                } else if (token_equals(suffix, ARGUMENT_COMMON_SEL_NEXT)) {
                     struct window *next_window = window_manager_find_next_window_in_stack(&g_space_manager, &g_window_manager, acting_window);
                     if (next_window) {
                         result.window = next_window;
                     } else {
                         daemon_fail(rsp, "could not locate the next stacked window.\n");
                     }
-                } else if (token_equals(result.token, ARGUMENT_COMMON_SEL_FIRST)) {
+                } else if (token_equals(suffix, ARGUMENT_COMMON_SEL_FIRST)) {
                     struct window *first_window = window_manager_find_first_window_in_stack(&g_space_manager, &g_window_manager, acting_window);
                     if (first_window) {
                         result.window = first_window;
                     } else {
                         daemon_fail(rsp, "could not locate the first stacked window.\n");
                     }
-                } else if (token_equals(result.token, ARGUMENT_COMMON_SEL_LAST)) {
+                } else if (token_equals(suffix, ARGUMENT_COMMON_SEL_LAST)) {
                     struct window *last_window = window_manager_find_last_window_in_stack(&g_space_manager, &g_window_manager, acting_window);
                     if (last_window) {
                         result.window = last_window;
                     } else {
                         daemon_fail(rsp, "could not locate the last stacked window.\n");
                     }
-                } else if (token_equals(result.token, ARGUMENT_COMMON_SEL_RECENT)) {
+                } else if (token_equals(suffix, ARGUMENT_COMMON_SEL_RECENT)) {
                     struct window *recent_window = window_manager_find_recent_window_in_stack(&g_space_manager, &g_window_manager, acting_window);
                     if (recent_window) {
                         result.window = recent_window;
                     } else {
                         daemon_fail(rsp, "could not locate the recent stacked window.\n");
                     }
-                } else if (token_is_valid(result.token) && token_is_positive_integer(result.token, &index) && index > 0) {
+                } else if (token_is_positive_integer(suffix, &index) && index > 0) {
                     struct window *index_window = window_manager_find_window_in_stack(&g_space_manager, &g_window_manager, acting_window, index);
                     if (index_window) {
                         result.window = index_window;
@@ -725,7 +727,7 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
                     }
                 } else {
                     result.did_parse = false;
-                    daemon_fail(rsp, "value '%s%.*s' is not a valid option for WINDOW_SEL\n", ARGUMENT_COMMON_SEL_STACK_PREFIX, result.token.length, result.token.text);
+                    daemon_fail(rsp, "value '%.*s' is not a valid option for WINDOW_SEL\n", result.token.length, result.token.text);
                 }
             } else {
                 daemon_fail(rsp, "could not locate the selected window.\n");
@@ -1761,6 +1763,12 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                                   ? NULL
                                   : window_manager_focused_window(&g_window_manager);
     struct selector acting_selector = parse_window_selector(NULL, &message, acting_window, true);
+
+    // A leading stack selector is never a command. Do not run later commands on the fallback window.
+    if (!acting_selector.window && token_prefix(acting_selector.token, ARGUMENT_COMMON_SEL_STACK_PREFIX)) {
+        daemon_fail(rsp, "could not resolve window selector '%.*s'.\n", acting_selector.token.length, acting_selector.token.text);
+        return;
+    }
 
     if (acting_selector.did_parse) {
         acting_window = acting_selector.window;

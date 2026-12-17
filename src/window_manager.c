@@ -1783,9 +1783,16 @@ struct application *window_manager_focused_application(struct window_manager *wm
     return window_manager_find_application(wm, pid);
 }
 
+#ifdef TESTS
+static struct window *window_manager_test_focused_window;
+#endif
+
 struct window *window_manager_focused_window(struct window_manager *wm)
 {
     TIME_FUNCTION;
+#ifdef TESTS
+    if (window_manager_test_focused_window) return window_manager_test_focused_window;
+#endif
 
     struct application *application = window_manager_focused_application(wm);
     if (!application) return NULL;

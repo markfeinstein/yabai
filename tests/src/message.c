@@ -1876,6 +1876,43 @@ static void message_test_run(char *message, size_t message_length, char *output,
     fclose(response);
 }
 
+TEST_FUNC(message_window_rejects_malformed_stack_selectors_without_closing,
+    TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct window window = { .id = 4242, .ref = (AXUIElementRef) CFSTR("close-test-window") };
+    table_add(&g_window_manager.window, &window.id, &window);
+    TEST_OVERRIDE(window_manager_close_copy_attribute, window_close_test_copy);
+    TEST_OVERRIDE(window_manager_close_perform_action, window_close_test_press);
+    TEST_OVERRIDE(window_close_test, (__typeof__(window_close_test)) { .provide_button = true, .arguments_valid = true });
+
+    char output[256];
+    char invalid[] = "window\0" "4242\0--close\0stack.\0";
+    message_test_run(invalid, sizeof(invalid), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "'stack.'") != NULL, true);
+    TEST_CHECK(window_close_test.copy_calls, 0);
+    TEST_CHECK(window_close_test.press_calls, 0);
+
+    TEST_OVERRIDE(window_manager_test_focused_window, &window);
+    char leading[] = "window\0stack.\0--close\0";
+    char suffix[] = "window\0stack.--close\0";
+    message_test_run(leading, sizeof(leading), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "'stack.'") != NULL, true);
+    message_test_run(suffix, sizeof(suffix), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "'stack.--close'") != NULL, true);
+    TEST_CHECK(window_close_test.copy_calls, 0);
+    TEST_CHECK(window_close_test.press_calls, 0);
+
+    char omitted[] = "window\0" "4242\0--close\0";
+    message_test_run(omitted, sizeof(omitted), output, sizeof(output));
+    TEST_CHECK(output[0], '\0');
+    TEST_CHECK(window_close_test.press_calls, 1);
+    TEST_CHECK(window_close_test.arguments_valid, true);
+    table_free(&g_window_manager.window);
+)
+
 static NSDictionary *message_rule_explain_test_query(uint32_t wid)
 {
     char frame[64] = "rule\0--explain\0";
