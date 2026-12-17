@@ -171,7 +171,7 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
             "\t\"%s\":%s,\n"
             "\t\"%s\":\"%s\",\n"
             "\t\"%s\":%s,\n"
-            "\t\"%s\":\"%d:%d:%d:%d:%d:%d\",\n"
+            "\t\"%s\":\"%u:%u:%u:%u:%u:%u\",\n"
             "\t\"%s\":\"%s\",\n"
             "\t\"%s\":%s,\n"
             "\t\"flags\":\"0x%08x\"\n"

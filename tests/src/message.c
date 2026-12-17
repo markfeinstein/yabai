@@ -1937,6 +1937,22 @@ TEST_FUNC(message_window_rejects_malformed_stack_selectors_without_closing,
     table_free(&g_window_manager.window);
 )
 
+TEST_FUNC(message_rule_grid_round_trips_unsigned_components,
+    TEST_OVERRIDE(g_window_manager.rules, NULL);
+    char add[] = "rule\0--add\0app=Editor\0grid=4294967295:2147483648:0:1:2147483648:4294967294\0";
+    char list[] = "rule\0--list\0";
+    char output[1024];
+    message_test_run(add, sizeof(add), output, sizeof(output));
+    TEST_CHECK(output[0], '\0');
+    message_test_run(list, sizeof(list), output, sizeof(output));
+    NSData *json = [NSData dataWithBytes:output length:strlen(output)];
+    NSArray *rules = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    TEST_CHECK(rules.count, 1UL);
+    TEST_CHECK([rules.firstObject[@"grid"] isEqual:@"4294967295:2147483648:0:1:2147483648:4294967294"], true);
+    for (int i = 0; i < buf_len(g_window_manager.rules); ++i) rule_destroy(&g_window_manager.rules[i]);
+    buf_free(g_window_manager.rules);
+)
+
 static NSDictionary *message_rule_explain_test_query(uint32_t wid)
 {
     char frame[64] = "rule\0--explain\0";
