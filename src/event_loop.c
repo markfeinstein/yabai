@@ -72,10 +72,12 @@ static void (*event_loop_test_managed_window_correction_leave)(struct event_loop
 static AXError (*event_loop_test_managed_window_correction_hint_pid)(AXUIElementRef, pid_t *);
 static uint64_t (*event_loop_test_frame_recovery_time)(void);
 static uint32_t (*event_loop_test_drag_point_display_id)(CGPoint) = display_manager_point_display_id;
+static uint64_t (*event_loop_test_drag_display_space_id)(uint32_t) = display_space_id;
 static CGRect (*event_loop_test_drag_display_bounds)(uint32_t) = CGDisplayBounds;
 static CGRect (*event_loop_test_drag_display_bounds_constrained)(uint32_t, bool) = display_bounds_constrained;
 #else
 #define event_loop_test_drag_point_display_id display_manager_point_display_id
+#define event_loop_test_drag_display_space_id display_space_id
 #define event_loop_test_drag_display_bounds CGDisplayBounds
 #define event_loop_test_drag_display_bounds_constrained display_bounds_constrained
 #endif
@@ -2895,6 +2897,7 @@ static bool mouse_drag_begin(struct mouse_state *mouse_state, enum mouse_mode ac
 
     mouse_state->window = window;
     mouse_state->window_frame = window->frame;
+    mouse_state->dragged = false;
     mouse_state->down_location = point;
     mouse_state->drag_location = point;
     mouse_state->resize_requested_location = point;
@@ -3039,6 +3042,7 @@ static void mouse_drag_reset(struct mouse_state *mouse_state)
     mouse_state->window = NULL;
     mouse_state->current_action = MOUSE_MODE_NONE;
     mouse_state->active_button = MOUSE_BUTTON_NONE;
+    mouse_state->dragged = false;
     mouse_state->drag_location = CGPointZero;
     mouse_state->bsp_live_resize_active = false;
     mouse_state->bsp_live_resize_applied = false;
@@ -3183,15 +3187,18 @@ static void mouse_drag_end(int64_t button, CGPoint point)
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
     if (!src_view) goto reset;
 
-    struct mouse_window_info info;
+    struct mouse_window_info info = {0};
+    bool resolve_drop = g_mouse_state.dragged;
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         mouse_window_info_populate_frame(&g_mouse_state, g_mouse_state.resize_requested_frame, &info);
-    } else {
-        mouse_window_info_populate(&g_mouse_state, &info);
+        resolve_drop = info.changed_position && !info.changed_size;
     }
 
-    if (info.changed_position && !info.changed_size) {
-        uint64_t cursor_sid = display_space_id(display_manager_point_display_id(point));
+    // Resolve moves from the mouse gesture, not cached AX geometry: mouse-up can
+    // arrive first, and macOS can resize the window when it crosses displays.
+    if (resolve_drop) {
+        uint64_t cursor_sid = event_loop_test_drag_display_space_id(event_loop_test_drag_point_display_id(point));
+        if (!cursor_sid) goto reset;
         struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
         if (!dst_view) goto reset;
 
@@ -3331,6 +3338,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
     g_mouse_state.drag_location = point;
+    g_mouse_state.dragged = true;
 
     if (g_mouse_state.current_action == MOUSE_MODE_MOVE) {
         CGPoint new_point = { g_mouse_state.window_frame.origin.x + (point.x - g_mouse_state.down_location.x),
@@ -3365,15 +3373,16 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
     if (!src_view) goto out;
 
-    struct mouse_window_info info;
+    bool resolve_drop = true;
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
+        struct mouse_window_info info;
         mouse_window_info_populate_frame(&g_mouse_state, g_mouse_state.resize_requested_frame, &info);
-    } else {
-        mouse_window_info_populate(&g_mouse_state, &info);
+        resolve_drop = info.changed_position && !info.changed_size;
     }
 
-    if (info.changed_position && !info.changed_size) {
-        uint64_t cursor_sid = display_space_id(display_manager_point_display_id(point));
+    if (resolve_drop) {
+        uint64_t cursor_sid = event_loop_test_drag_display_space_id(event_loop_test_drag_point_display_id(point));
+        if (!cursor_sid) goto out;
         struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
         if (!dst_view) goto out;
 

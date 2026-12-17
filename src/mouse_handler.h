@@ -115,6 +115,7 @@ struct mouse_state
     struct native_resize_state native_resize;
     enum mouse_mode current_action;
     int64_t active_button;
+    bool dragged;
     CGPoint down_location;
     CGPoint drag_location;
     CGPoint resize_requested_location;
@@ -156,7 +157,6 @@ static char *mouse_mode_str[] =
 };
 
 void mouse_window_info_populate_frame(struct mouse_state *ms, CGRect frame, struct mouse_window_info *info);
-void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info *info);
 enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struct window_node *src_node, struct window *dst_window, CGPoint point);
 void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, struct window *src_window, struct view *dst_view, struct window *dst_window);
 bool mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window);

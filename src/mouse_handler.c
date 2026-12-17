@@ -279,11 +279,6 @@ void mouse_window_info_populate_frame(struct mouse_state *ms, CGRect frame, stru
     info->changed_size     = info->changed_w || info->changed_h;
 }
 
-void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info *info)
-{
-    mouse_window_info_populate_frame(ms, ms->window->frame, info);
-}
-
 enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struct window_node *src_node, struct window *dst_window, CGPoint point)
 {
     CGRect  f    = dst_window->frame;

@@ -3642,6 +3642,89 @@ TEST_FUNC(mouse_dragged_unmanaged_window_preserves_owner_gesture,
     if (window_ref) CFRelease(window_ref);
 });
 
+static uint32_t mouse_drop_test_display_for_point(CGPoint point)
+{
+    return point.x < 1000 ? 1 : 2;
+}
+
+static uint64_t mouse_drop_test_space_for_display(uint32_t did)
+{
+    return did == 2 ? 202 : 101;
+}
+
+static int32_t mouse_drop_test_no_window(int cid, int filter, int flags, int options,
+                                          CGPoint *point, CGPoint *location, uint32_t *wid, int *owner)
+{
+    return kCGErrorFailure;
+}
+
+static bool mouse_drop_test_defer_frame_flush(uint64_t sid, void *context)
+{
+    return false;
+}
+
+TEST_FUNC(mouse_drag_cross_display_drop_does_not_wait_for_ax_frame,
+{
+    TEST_SAVE(g_mouse_state);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(view_test_platform_ops.space_is_visible, mouse_drop_test_defer_frame_flush);
+    TEST_OVERRIDE(event_loop_test_drag_point_display_id, mouse_drop_test_display_for_point);
+    TEST_OVERRIDE(event_loop_test_drag_display_space_id, mouse_drop_test_space_for_display);
+    TEST_OVERRIDE(event_loop_test_mouse_drag_move_window, test_mouse_drag_move_window);
+    TEST_SAVE(g_mouse_drag_move_call_count);
+    TEST_SAVE(g_mouse_drag_move_window);
+    TEST_OVERRIDE(window_server_hit_test_legacy_impl, mouse_drop_test_no_window);
+    TEST_SAVE(g_window_manager.managed_window);
+    TEST_SAVE(g_space_manager.view);
+    table_init(&g_window_manager.managed_window, 4, hash_wm, compare_wm);
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+
+    struct window window = { .id = 42, .frame = CGRectMake(10, 20, 400, 300) };
+    window.id_ptr = &window.id;
+    struct window_node src_root = {
+        .window_list = {42}, .window_order = {42}, .window_count = 1,
+        .area = {10, 20, 400, 300}
+    };
+    struct window_node dst_root = { .area = {1000, 0, 600, 400} };
+    struct view src = { .sid = 101, .layout = VIEW_BSP, .root = &src_root };
+    struct view dst = { .sid = 202, .layout = VIEW_BSP, .root = &dst_root };
+    table_add(&g_window_manager.managed_window, &window.id, &src);
+    table_add(&g_space_manager.view, &src.sid, &src);
+    table_add(&g_space_manager.view, &dst.sid, &dst);
+    g_mouse_state = (struct mouse_state) {0};
+
+    CGPoint down = CGPointMake(40, 50);
+    CGPoint release = CGPointMake(1100, 50);
+    mouse_drag_begin(&g_mouse_state, MOUSE_MODE_MOVE, kCGMouseButtonLeft, &window, down);
+    mouse_drag_end(kCGMouseButtonLeft, release);
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), &src);
+
+    mouse_drag_begin(&g_mouse_state, MOUSE_MODE_MOVE, kCGMouseButtonLeft, &window, down);
+    // Keep the simulated move local: the stub leaves WINDOW_MOVED pending.
+    g_mouse_state.drag_clamp_valid = true;
+    g_mouse_state.drag_clamp_display_frame = CGRectMake(0, 0, 2000, 600);
+    CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, release, kCGMouseButtonLeft);
+    TEST_CHECK(drag != NULL, true);
+    if (drag) EVENT_HANDLER_MOUSE_DRAGGED(drag, kCGMouseButtonLeft);
+    mouse_drag_end(kCGMouseButtonLeft, release);
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), &dst);
+    TEST_CHECK(view_find_window_node(&src, window.id), NULL);
+    TEST_CHECK(view_find_window_node(&dst, window.id), &dst_root);
+
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    TEST_RESTORE(g_space_manager.view);
+    TEST_RESTORE(g_window_manager.managed_window);
+    TEST_RESTORE(window_server_hit_test_legacy_impl);
+    TEST_RESTORE(event_loop_test_drag_display_space_id);
+    TEST_RESTORE(event_loop_test_drag_point_display_id);
+    TEST_RESTORE(view_test_platform_ops.space_is_visible);
+    TEST_RESTORE(g_window_manager.purify_mode);
+    TEST_RESTORE(g_mission_control_mode);
+    TEST_RESTORE(g_mouse_state);
+});
+
 TEST_FUNC(mouse_drag_owner_button_controls_events_and_reset,
 {
     struct window grabbed_window = {0};
