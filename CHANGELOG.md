@@ -25,6 +25,7 @@ preserved separately in [UPSTREAM_CHANGELOG.md](UPSTREAM_CHANGELOG.md).
 - Move the Home Manager interface to `programs.yabai` and expose declarative JSONC through the conventional `settings` and `settingsFile` options.
 
 ### Fixed
+- Stop `window` and `space` commands at unknown commands or invalid leading selectors, so a mistyped window ID or Space label cannot close the focused window or destroy the active Space.
 - Reject malformed stack selectors without acting on the current window. In particular, `window --close stack.` no longer closes a window after reporting an error.
 - Take in upstream synthesized-window focus and use the Spaces bar together with existing backdrop detection on macOS 27; prevent overlapping SIP-enabled Space gestures from leaving a black desktop.
 - Reject missing scratchpad mutation targets instead of dereferencing null window pointers.

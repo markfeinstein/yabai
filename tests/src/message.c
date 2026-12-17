@@ -469,6 +469,12 @@ TEST_FUNC(message_space_create_destroy_success_requests_one_reconcile,
     message_space_lifecycle_create_calls = 0;
     message_space_lifecycle_destroy_calls = 0;
 
+    TEST_OVERRIDE(g_space_manager.labels, NULL);
+    char missing[] = "missing-label\0--destroy\0";
+    handle_domain_space(NULL, message_test_token("space"), missing);
+    TEST_CHECK(message_space_lifecycle_destroy_calls, 0U);
+    TEST_CHECK(g_event_loop.queue.count, 0U);
+
     char create[] = "--create\0";
     char destroy[] = "--destroy\0";
     handle_domain_space(NULL, message_test_token("space"), create);
@@ -1900,7 +1906,7 @@ TEST_FUNC(message_window_preserves_unsigned_ids_in_dispatch_and_errors,
     table_free(&g_window_manager.window);
 )
 
-TEST_FUNC(message_window_rejects_malformed_stack_selectors_without_closing,
+TEST_FUNC(message_window_rejects_invalid_selectors_without_closing,
     TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
     table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
     struct window window = { .id = 4242, .ref = (AXUIElementRef) CFSTR("close-test-window") };
@@ -1927,6 +1933,18 @@ TEST_FUNC(message_window_rejects_malformed_stack_selectors_without_closing,
     TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
     TEST_CHECK(strstr(output, "'stack.--close'") != NULL, true);
     TEST_CHECK(window_close_test.copy_calls, 0);
+    TEST_CHECK(window_close_test.press_calls, 0);
+
+    char overflow[] = "window\0" "4294967296\0--close\0";
+    message_test_run(overflow, sizeof(overflow), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "'4294967296'") != NULL, true);
+    TEST_CHECK(window_close_test.press_calls, 0);
+
+    char missing[] = "window\0" "9999\0--close\0" "4242\0";
+    message_test_run(missing, sizeof(missing), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "'9999'") != NULL, true);
     TEST_CHECK(window_close_test.press_calls, 0);
 
     char omitted[] = "window\0" "4242\0--close\0";

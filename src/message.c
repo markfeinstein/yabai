@@ -1744,6 +1744,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             }
         } else {
             daemon_fail(rsp, "unknown command '%.*s' for domain '%.*s'\n", command.length, command.text, domain.length, domain.text);
+            return;
         }
     }
 }
@@ -1767,13 +1768,12 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
     struct window *acting_window = message_window_selector_context(message);
     struct selector acting_selector = parse_window_selector(NULL, &message, acting_window, true);
 
-    // A leading stack selector is never a command. Do not run later commands on the fallback window.
-    if (!acting_selector.window && token_prefix(acting_selector.token, ARGUMENT_COMMON_SEL_STACK_PREFIX)) {
-        daemon_fail(rsp, "could not resolve window selector '%.*s'.\n", acting_selector.token.length, acting_selector.token.text);
-        return;
-    }
-
     if (acting_selector.did_parse) {
+        // Commands that accept an omitted window must not ignore an unresolved one.
+        if (!acting_selector.window) {
+            daemon_fail(rsp, "could not resolve window selector '%.*s'.\n", acting_selector.token.length, acting_selector.token.text);
+            return;
+        }
         acting_window = acting_selector.window;
         command = get_token(&message);
     } else {
@@ -2203,6 +2203,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             }
         } else {
             daemon_fail(rsp, "unknown command '%.*s' for domain '%.*s'\n", command.length, command.text, domain.length, domain.text);
+            return;
         }
     }
 }
