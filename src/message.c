@@ -491,16 +491,17 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
 
     struct selector result = { .token = get_token(message), .did_parse = true };
 
-    struct token_value value = token_to_value(result.token);
     uint32_t wid;
     if (parse_window_id(result.token, &wid)) {
-        struct window *window = window_manager_find_window(&g_window_manager, wid);
-        if (window) {
-            result.window = window;
-        } else {
+        result.window = window_manager_find_window(&g_window_manager, wid);
+        if (!result.window) {
             daemon_fail(rsp, "could not locate window with the specified id '%" PRIu32 "'.\n", wid);
         }
-    } else if (value.type == TOKEN_TYPE_STRING) {
+        return result;
+    }
+
+    struct token_value value = token_to_value(result.token);
+    if (value.type == TOKEN_TYPE_STRING) {
         if (token_equals(result.token, ARGUMENT_COMMON_SEL_NORTH)) {
             if (acting_window) {
                 struct window *closest_window = window_manager_find_closest_managed_window_in_direction(&g_window_manager, acting_window, DIR_NORTH);
@@ -1749,9 +1750,13 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 
 static bool message_window_selector_is_absolute_id(char *message)
 {
-    struct token token = get_token(&message);
-    struct token_value value = token_to_value(token);
-    return value.type == TOKEN_TYPE_INT && value.int_value > 0;
+    uint32_t wid;
+    return parse_window_id(get_token(&message), &wid);
+}
+
+static struct window *message_window_selector_context(char *message)
+{
+    return message_window_selector_is_absolute_id(message) ? NULL : window_manager_focused_window(&g_window_manager);
 }
 
 static void handle_domain_window(FILE *rsp, struct token domain, char *message)
@@ -1759,9 +1764,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
     TIME_FUNCTION;
 
     struct token command;
-    struct window *acting_window = message_window_selector_is_absolute_id(message)
-                                  ? NULL
-                                  : window_manager_focused_window(&g_window_manager);
+    struct window *acting_window = message_window_selector_context(message);
     struct selector acting_selector = parse_window_selector(NULL, &message, acting_window, true);
 
     // A leading stack selector is never a command. Do not run later commands on the fallback window.
@@ -1839,7 +1842,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
 
             if (acting_window) {
                 if (!window_manager_close_window(acting_window)) {
-                    daemon_fail(rsp, "could not close window with id '%d'.\n", acting_window->id);
+                    daemon_fail(rsp, "could not close window with id '%" PRIu32 "'.\n", acting_window->id);
                 }
             } else {
                 daemon_fail(rsp, "could not locate the window to act on!\n");
@@ -1858,11 +1861,11 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             if (acting_window) {
                 enum window_op_error result = window_manager_minimize_window(acting_window);
                 if (result == WINDOW_OP_ERROR_CANT_MINIMIZE) {
-                    daemon_fail(rsp, "window with id '%d' does not support the minimize operation.\n", acting_window->id);
+                    daemon_fail(rsp, "window with id '%" PRIu32 "' does not support the minimize operation.\n", acting_window->id);
                 } else if (result == WINDOW_OP_ERROR_ALREADY_MINIMIZED) {
-                    daemon_fail(rsp, "window with id '%d' is already minimized.\n", acting_window->id);
+                    daemon_fail(rsp, "window with id '%" PRIu32 "' is already minimized.\n", acting_window->id);
                 } else if (result == WINDOW_OP_ERROR_MINIMIZE_FAILED) {
-                    daemon_fail(rsp, "could not minimize window with id '%d'.\n", acting_window->id);
+                    daemon_fail(rsp, "could not minimize window with id '%" PRIu32 "'.\n", acting_window->id);
                 }
             } else {
                 daemon_fail(rsp, "could not locate the window to act on!\n");
@@ -1872,9 +1875,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_deminimize_window(selector.window);
                 if (result == WINDOW_OP_ERROR_NOT_MINIMIZED) {
-                    daemon_fail(rsp, "window with id '%d' is not minimized.\n", selector.window->id);
+                    daemon_fail(rsp, "window with id '%" PRIu32 "' is not minimized.\n", selector.window->id);
                 } else if (result == WINDOW_OP_ERROR_DEMINIMIZE_FAILED) {
-                    daemon_fail(rsp, "could not deminimize window with id '%d'.\n", selector.window->id);
+                    daemon_fail(rsp, "could not deminimize window with id '%" PRIu32 "'.\n", selector.window->id);
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_DISPLAY)) {
@@ -2106,19 +2109,19 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             struct token value = get_token(&message);
             if (token_equals(value, ARGUMENT_WINDOW_LAYER_BELOW)) {
                 if (!window_manager_set_window_layer(acting_window, LAYER_BELOW)) {
-                    daemon_fail(rsp, "could not change sub-layer of window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                    daemon_fail(rsp, "could not change sub-layer of window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
                 }
             } else if (token_equals(value, ARGUMENT_WINDOW_LAYER_NORMAL)) {
                 if (!window_manager_set_window_layer(acting_window, LAYER_NORMAL)) {
-                    daemon_fail(rsp, "could not change sub-layer of window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                    daemon_fail(rsp, "could not change sub-layer of window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
                 }
             } else if (token_equals(value, ARGUMENT_WINDOW_LAYER_ABOVE)) {
                 if (!window_manager_set_window_layer(acting_window, LAYER_ABOVE)) {
-                    daemon_fail(rsp, "could not change sub-layer of window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                    daemon_fail(rsp, "could not change sub-layer of window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
                 }
             } else if (token_equals(value, ARGUMENT_WINDOW_LAYER_AUTO)) {
                 if (!window_manager_set_window_layer(acting_window, LAYER_AUTO)) {
-                    daemon_fail(rsp, "could not change sub-layer of window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                    daemon_fail(rsp, "could not change sub-layer of window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
                 }
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
@@ -2134,7 +2137,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 if (window_manager_set_opacity(&g_window_manager, acting_window, opacity)) {
                     acting_window->opacity = opacity;
                 } else {
-                    daemon_fail(rsp, "could not change opacity of window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                    daemon_fail(rsp, "could not change opacity of window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
                 }
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", opacity_token.length, opacity_token.text, command.length, command.text, domain.length, domain.text);
@@ -2156,7 +2159,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             }
 
             if (!scripting_addition_order_window(acting_window->id, 1, selector_wid)) {
-                daemon_fail(rsp, "could not raise window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                daemon_fail(rsp, "could not raise window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
             }
         } else if (token_equals(command, COMMAND_WINDOW_LOWER)) {
             if (!acting_window) {
@@ -2175,7 +2178,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             }
 
             if (!scripting_addition_order_window(acting_window->id, -1, selector_wid)) {
-                daemon_fail(rsp, "could not lower window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
+                daemon_fail(rsp, "could not lower window with id '%" PRIu32 "' due to an error with the scripting-addition.\n", acting_window->id);
             }
         } else if (token_equals(command, COMMAND_WINDOW_SCRATCHPAD)) {
             char *label;
@@ -2286,7 +2289,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message, s
             display_serialize(rsp, space_display_id(acting_sid), properties.flags);
             fprintf(rsp, "\n");
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
-            struct window *acting_window = window_manager_focused_window(&g_window_manager);
+            struct window *acting_window = message_window_selector_context(message);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
 
             if (token_is_valid(selector.token)) {
@@ -2347,7 +2350,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message, s
                 daemon_fail(rsp, "could not retrieve space details.\n");
             }
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
-            struct window *acting_window = window_manager_focused_window(&g_window_manager);
+            struct window *acting_window = message_window_selector_context(message);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
 
             if (token_is_valid(selector.token)) {
@@ -2407,7 +2410,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message, s
                 daemon_fail(rsp, "could not retrieve windows for space.\n");
             }
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
-            struct window *acting_window = window_manager_focused_window(&g_window_manager);
+            struct window *acting_window = message_window_selector_context(message);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
 
             if (token_is_valid(selector.token)) {

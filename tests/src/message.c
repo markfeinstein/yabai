@@ -1876,6 +1876,30 @@ static void message_test_run(char *message, size_t message_length, char *output,
     fclose(response);
 }
 
+TEST_FUNC(message_window_preserves_unsigned_ids_in_dispatch_and_errors,
+    TEST_CHECK(message_window_selector_is_absolute_id("2147483648\0"), true);
+    TEST_CHECK(message_window_selector_is_absolute_id("+4294967295\0"), true);
+    TEST_CHECK(message_window_selector_is_absolute_id("4294967296\0"), false);
+    TEST_CHECK(message_window_selector_is_absolute_id("next\0"), false);
+
+    TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct window window = { .id = UINT32_MAX };
+    table_add(&g_window_manager.window, &window.id, &window);
+    char frame[] = "window\0" "4294967295\0--deminimize\0" "4294967295\0";
+    char output[256];
+    message_test_run(frame, sizeof(frame), output, sizeof(output));
+    TEST_CHECK(output[0], FAILURE_MESSAGE[0]);
+    TEST_CHECK(strstr(output, "window with id '4294967295' is not minimized") != NULL, true);
+
+    char query[] = "query\0--windows\0id\0--window\0" "4294967295\0";
+    message_test_run(query, sizeof(query), output, sizeof(output));
+    NSData *json = [NSData dataWithBytes:output length:strlen(output)];
+    NSDictionary *details = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    TEST_CHECK([details[@"id"] unsignedIntValue], UINT32_MAX);
+    table_free(&g_window_manager.window);
+)
+
 TEST_FUNC(message_window_rejects_malformed_stack_selectors_without_closing,
     TEST_OVERRIDE(g_window_manager.window, (struct table) {0});
     table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
