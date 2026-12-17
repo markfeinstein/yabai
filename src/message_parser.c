@@ -128,7 +128,7 @@ static bool token_is_integer(struct token token, int *value)
 
 static bool token_is_positive_integer(struct token token, int *value)
 {
-    return token_is_integer(token, value) && *value >= 0 &&
+    return token_is_valid(token) && token_is_integer(token, value) && *value >= 0 &&
            token.text[0] != '-' && token.text[0] != '+';
 }
 

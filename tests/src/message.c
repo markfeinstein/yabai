@@ -498,6 +498,21 @@ TEST_FUNC(message_space_create_destroy_success_requests_one_reconcile,
     declarative_install_test_set_generation(0);
 });
 
+TEST_FUNC(message_stack_index_token_boundaries,
+{
+    int index;
+    struct token invalid_length = { .text = "1", .length = -1 };
+    struct token missing_text = { .text = NULL, .length = 1 };
+    TEST_CHECK(token_is_positive_integer(invalid_length, &index), false);
+    TEST_CHECK(token_is_positive_integer(missing_text, &index), false);
+    TEST_CHECK(token_is_positive_integer(message_test_token(""), &index), false);
+    TEST_CHECK(token_is_positive_integer(message_test_token("+1"), &index), false);
+    TEST_CHECK(token_is_positive_integer(message_test_token("-1"), &index), false);
+    TEST_CHECK(token_is_positive_integer(message_test_token("2147483648"), &index), false);
+    TEST_CHECK(token_is_positive_integer(message_test_token("2147483647"), &index), true);
+    TEST_CHECK(index, INT_MAX);
+});
+
 TEST_FUNC(message_numeric_token_boundaries,
 {
     struct token_value value = token_to_value(message_test_token("2147483647"));
