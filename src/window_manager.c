@@ -1160,6 +1160,11 @@ static void window_manager_refresh_active_window_highlight_internal(struct windo
     highlight->space_visible_cached = !sticky;
 }
 
+void window_manager_invalidate_active_window_highlight_frame(struct window_manager *wm)
+{
+    window_manager_active_window_highlight_clear_pending_frame(&wm->active_window_highlight);
+}
+
 void window_manager_invalidate_active_window_highlight_space(struct window_manager *wm)
 {
     wm->active_window_highlight.space_visible_cached = false;

@@ -146,6 +146,43 @@ TEST_FUNC(active_window_highlight_pending_geometry_rejects_stale_server_frame,
     TEST_CHECK(highlight.pending_target_frame_valid, false);
 });
 
+static uint64_t *active_window_highlight_test_no_display_spaces(uint32_t did, int *count)
+{
+    (void) did;
+    *count = 0;
+    return NULL;
+}
+
+TEST_FUNC(active_window_highlight_display_resize_refreshes_without_a_window_event,
+{
+    TEST_SAVE(g_window_manager.active_window_highlight);
+    TEST_SAVE(window_manager_test_active_window_highlight_refresh_observer);
+    TEST_SAVE(space_manager_test_display_space_list);
+    window_manager_test_active_window_highlight_refresh_observer = active_window_highlight_test_refresh_observer;
+    space_manager_test_display_space_list = active_window_highlight_test_no_display_spaces;
+
+    CGRect old_frame = CGRectMake(10, 20, 300, 200);
+    CGRect resized_frame = CGRectMake(10, 20, 200, 100);
+    struct active_window_highlight *highlight = &g_window_manager.active_window_highlight;
+    *highlight = (struct active_window_highlight) {
+        .pending_target_wid = 42,
+        .pending_target_frame = old_frame,
+        .pending_target_frame_valid = true,
+    };
+    active_window_highlight_refresh_calls = 0;
+
+    // No AX notification and no tiled frame write (e.g. a floating window).
+    EVENT_HANDLER_DISPLAY_RESIZED((void *)(uintptr_t) 1, 0);
+    TEST_CHECK(active_window_highlight_refresh_calls, 1);
+    TEST_CHECK(active_window_highlight_refresh_target_frame_valid, false);
+    CGRect selected = window_manager_active_window_highlight_resolve_frame(highlight, 42, resized_frame);
+    TEST_CHECK(CGRectEqualToRect(selected, resized_frame), true);
+
+    TEST_RESTORE(space_manager_test_display_space_list);
+    TEST_RESTORE(window_manager_test_active_window_highlight_refresh_observer);
+    TEST_RESTORE(g_window_manager.active_window_highlight);
+});
+
 TEST_FUNC(active_window_highlight_window_events_use_cached_frame,
 {
     TEST_SAVE(window_manager_test_active_window_highlight_refresh_observer);

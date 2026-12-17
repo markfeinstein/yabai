@@ -2855,8 +2855,10 @@ static EVENT_HANDLER(DISPLAY_MOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
+    window_manager_invalidate_active_window_highlight_frame(&g_window_manager);
     space_manager_mark_spaces_invalid(&g_space_manager);
     window_manager_invalidate_window_constraints(&g_window_manager);
+    window_manager_refresh_active_window_highlight(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_MOVED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
@@ -2866,8 +2868,12 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
+    // Discard pre-change frame hints. The reflow can supply a new one for tiled
+    // windows; floating windows may have resized without any AX notification.
+    window_manager_invalidate_active_window_highlight_frame(&g_window_manager);
     space_manager_mark_spaces_invalid_for_display(&g_space_manager, did);
     window_manager_invalidate_window_constraints(&g_window_manager);
+    window_manager_refresh_active_window_highlight(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_RESIZED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();

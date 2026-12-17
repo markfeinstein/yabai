@@ -16,7 +16,7 @@ static DISPLAY_EVENT_HANDLER(display_handler)
         event_loop_post(&g_event_loop, DISPLAY_REMOVED, (void *)(intptr_t) did, 0);
     } else if (flags & kCGDisplayMovedFlag) {
         event_loop_post(&g_event_loop, DISPLAY_MOVED, (void *)(intptr_t) did, 0);
-    } else if (flags & kCGDisplayDesktopShapeChangedFlag) {
+    } else if (flags & (kCGDisplayDesktopShapeChangedFlag | kCGDisplaySetModeFlag)) {
         event_loop_post(&g_event_loop, DISPLAY_RESIZED, (void *)(intptr_t) did, 0);
     }
 }
