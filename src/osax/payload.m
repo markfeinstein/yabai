@@ -1136,10 +1136,15 @@ static bool apply_space_move(uint64_t source_space_id, uint64_t dest_space_id,
     return true;
 }
 
+static bool space_move_is_supported(void)
+{
+    return dock_spaces != nil && move_space_fp != 0 &&
+           (macOSNewSpaceMove || dp_desktop_picture_manager != nil);
+}
+
 static bool do_space_move(char *message)
 {
-    if (dock_spaces == nil || move_space_fp == 0) return false;
-    if (!macOSNewSpaceMove && dp_desktop_picture_manager == nil) return false;
+    if (!space_move_is_supported()) return false;
 
     uint64_t source_space_id, dest_space_id, source_prev_space_id;
     unpack(source_space_id);
@@ -1766,7 +1771,7 @@ static bool operation_is_supported(enum sa_opcode op)
     case SA_OPCODE_SPACE_DESTROY:
         return dock_spaces != nil && remove_space_fp != 0;
     case SA_OPCODE_SPACE_MOVE:
-        return dock_spaces != nil && dp_desktop_picture_manager != nil && move_space_fp != 0;
+        return space_move_is_supported();
     case SA_OPCODE_WINDOW_FOCUS:
         return set_front_window_fp != 0;
     default:

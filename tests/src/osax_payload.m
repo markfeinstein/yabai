@@ -518,6 +518,53 @@ static void test_retarget_after_final_frame_restarts(void)
     finish_fade_test();
 }
 
+static int space_move_dispatch_count;
+
+static bool record_space_move(enum sa_opcode op, char *message)
+{
+    (void) message;
+    CHECK(op == SA_OPCODE_SPACE_MOVE);
+    ++space_move_dispatch_count;
+    return true;
+}
+
+static void test_space_move_dispatch_capabilities(void)
+{
+    int fd[2];
+    int result = socketpair(AF_UNIX, SOCK_STREAM, 0, fd);
+    CHECK(result == 0);
+    if (result != 0) return;
+
+    uint64_t spaces[] = { 10, 20, 0 };
+    char message[1 + sizeof(spaces) + 1] = { SA_OPCODE_SPACE_MOVE };
+    memcpy(message + 1, spaces, sizeof(spaces));
+    payload_test_operation_dispatch = record_space_move;
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        macOSNewSpaceMove = (mask & 1) != 0;
+        dock_spaces = (mask & 2) ? @"spaces" : nil;
+        move_space_fp = (mask & 4) ? 1 : 0;
+        dp_desktop_picture_manager = (mask & 8) ? @"pictures" : nil;
+        uint32_t available = (dock_spaces ? OSAX_ATTRIB_DOCK_SPACES : 0) |
+                             (move_space_fp ? OSAX_ATTRIB_MOV_SPACE : 0) |
+                             (dp_desktop_picture_manager ? OSAX_ATTRIB_DPPM : 0);
+        uint32_t required = osax_space_move_required_attributes(27, macOSNewSpaceMove ? 2 : 1);
+        bool expected = (available & required) == required;
+        space_move_dispatch_count = 0;
+        CHECK(handle_message(fd[0], message, sizeof(message)));
+        uint8_t status = 2;
+        CHECK(socket_io_read_exact_until(fd[1], &status, sizeof(status), socket_io_deadline_after_ms(1000)));
+        CHECK(status == expected);
+        CHECK(space_move_dispatch_count == (int) expected);
+    }
+    payload_test_operation_dispatch = NULL;
+    macOSNewSpaceMove = false;
+    dock_spaces = nil;
+    move_space_fp = 0;
+    dp_desktop_picture_manager = nil;
+    close(fd[0]);
+    close(fd[1]);
+}
+
 struct handle_context {
     int fd;
     char message[13];
@@ -1003,6 +1050,7 @@ static int osax_payload_test_main(void)
     test_retarget_during_blocked_getter_failure();
     test_retarget_during_blocked_setter_failure();
     test_retarget_after_final_frame_restarts();
+    test_space_move_dispatch_capabilities();
     test_handle_message_fresh_status_deadline();
     if (failures) {
         fprintf(stderr, "%d OSAX payload tests failed\n", failures);
