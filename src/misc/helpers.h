@@ -325,6 +325,8 @@ static inline bool utf8_validate_string(const char *s)
     return utf8_validate_bytes(s, strlen(s));
 }
 
+static inline char *json_escape_bytes(char *dst, const unsigned char *bytes, size_t length);
+
 //
 // NOTE(asmvik): A window title, application name, or scratchpad label is
 // effectively attacker/environment-controlled length: applications set
@@ -379,8 +381,15 @@ static inline char *ts_string_escape(char *s)
 
     size_t size_in_bytes = length + extra;
     char *result = ts_alloc_unaligned(size_in_bytes + 1);
-    char *dst = result;
+    char *dst = json_escape_bytes(result, bytes, length);
+    *dst = '\0';
+    return result;
+}
 
+// Write JSON string contents without quotes or a terminator. Each input byte
+// needs at most six bytes of output. Return the end of the escaped contents.
+static inline char *json_escape_bytes(char *dst, const unsigned char *bytes, size_t length)
+{
     for (size_t offset = 0; offset < length;) {
         unsigned char c = bytes[offset];
         if (c >= 0x80) {
@@ -431,8 +440,7 @@ static inline char *ts_string_escape(char *s)
         }
     }
 
-    *dst = '\0';
-    return result;
+    return dst;
 }
 
 

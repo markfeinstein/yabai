@@ -2040,6 +2040,43 @@ TEST_FUNC(message_window_rejects_invalid_selectors_without_closing,
     table_free(&g_window_manager.window);
 )
 
+TEST_FUNC(message_rule_long_labels_round_trip_through_list_and_remove,
+    TEST_OVERRIDE(g_window_manager.rules, NULL);
+    // Cross the scratch-string cutoff inside a UTF-8 character. The labels
+    // differ only after the cutoff and also require JSON escaping.
+    const char *suffixes[] = { "\xc3\xa9\"\\\nx", "\xc3\xa9\"\\\ny" };
+    char labels[2][TS_UNBOUNDED_STRING_MAX_BYTES + 16];
+    char output[8192];
+    for (size_t i = 0; i < array_count(labels); ++i) {
+        memset(labels[i], 'a', TS_UNBOUNDED_STRING_MAX_BYTES - 1);
+        strcpy(labels[i] + TS_UNBOUNDED_STRING_MAX_BYTES - 1, suffixes[i]);
+        char add[sizeof(labels[i]) + 64] = "rule\0--add\0app=Editor\0label=";
+        size_t at = sizeof("rule\0--add\0app=Editor\0label=") - 1;
+        strcpy(add + at, labels[i]);
+        message_test_run(add, at + strlen(labels[i]) + 2, output, sizeof(output));
+        TEST_CHECK(output[0], '\0');
+    }
+
+    char list[] = "rule\0--list\0";
+    message_test_run(list, sizeof(list), output, sizeof(output));
+    NSData *json = [NSData dataWithBytes:output length:strlen(output)];
+    NSArray *rules = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    TEST_CHECK(rules.count, array_count(labels));
+    for (NSUInteger i = 0; i < rules.count && i < array_count(labels); ++i) {
+        const char *label = [rules[i][@"label"] UTF8String];
+        TEST_CHECK(string_equals(label, labels[i]), true);
+        if (!label || strlen(label) >= sizeof(labels[i])) continue;
+        char remove[sizeof(labels[i]) + 32] = "rule\0--remove\0";
+        size_t at = sizeof("rule\0--remove");
+        strcpy(remove + at, label);
+        message_test_run(remove, at + strlen(label) + 2, output, sizeof(output));
+        TEST_CHECK(output[0], '\0');
+    }
+    TEST_CHECK(buf_len(g_window_manager.rules), 0);
+    for (int i = 0; i < buf_len(g_window_manager.rules); ++i) rule_destroy(&g_window_manager.rules[i]);
+    buf_free(g_window_manager.rules);
+)
+
 TEST_FUNC(message_rule_grid_round_trips_unsigned_components,
     TEST_OVERRIDE(g_window_manager.rules, NULL);
     char add[] = "rule\0--add\0app=Editor\0grid=4294967295:2147483648:0:1:2147483648:4294967294\0";

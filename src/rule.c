@@ -126,11 +126,33 @@ static void rule_free(void *value)
     free(value);
 }
 
+// Labels are identifiers: --remove must accept the exact value from --list.
+// Stream them into the bounded response rather than truncating in the arena.
+static void rule_write_label(FILE *rsp, const char *label)
+{
+    if (!label) return;
+    const unsigned char *bytes = (const unsigned char *) label;
+    size_t remaining = strlen(label);
+    enum { chunk = 512 };
+    char escaped[6 * chunk];
+    while (remaining) {
+        size_t count = remaining;
+        if (count > chunk) {
+            // A UTF-8 character can have up to three continuation bytes.
+            count = chunk;
+            while (count > chunk - 3 && (bytes[count] & 0xc0) == 0x80) --count;
+        }
+        size_t length = (size_t) (json_escape_bytes(escaped, bytes, count) - escaped);
+        if (fwrite(escaped, 1, length, rsp) != length) return;
+        bytes += count;
+        remaining -= count;
+    }
+}
+
 void rule_serialize(FILE *rsp, struct rule *rule, int index)
 {
     TIME_FUNCTION;
 
-    char *label      = rule->label;
     char *app        = rule->app;
     char *title      = rule->title;
     char *role       = rule->role;
@@ -145,7 +167,6 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
                     ? rule_resolve_space_uuid(rule, rule_installed_fold_context(rule, NULL), &sid)
                     : (sid ? space_manager_mission_control_index(sid) : 0);
 
-    char *escaped_label      = label      ? ts_string_escape(label)      : NULL;
     char *escaped_app        = app        ? ts_string_escape(app)        : NULL;
     char *escaped_title      = title      ? ts_string_escape(title)      : NULL;
     char *escaped_role       = role       ? ts_string_escape(role)       : NULL;
@@ -153,10 +174,10 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
     char *escaped_identifier = identifier ? ts_string_escape(identifier) : NULL;
     char *escaped_scratchpad = scratchpad ? ts_string_escape(scratchpad) : NULL;
 
-    fprintf(rsp,
-            "{\n"
-            "\t\"index\":%d,\n"
-            "\t\"%s\":\"%s\",\n"
+    fprintf(rsp, "{\n\t\"index\":%d,\n\t\"%s\":\"", index,
+            declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_LABEL].query_name);
+    rule_write_label(rsp, rule->label);
+    fprintf(rsp, "\",\n"
             "\t\"%s\":\"%s\",\n"
             "\t\"%s\":\"%s\",\n"
             "\t\"%s\":\"%s\",\n"
@@ -176,8 +197,6 @@ void rule_serialize(FILE *rsp, struct rule *rule, int index)
             "\t\"%s\":%s,\n"
             "\t\"flags\":\"0x%08x\"\n"
             "}",
-            index,
-            declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_LABEL].query_name, escaped_label ? escaped_label : label ? label : "",
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_APP].query_name, escaped_app ? escaped_app : app ? app : "",
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_TITLE].query_name, escaped_title ? escaped_title : title ? title : "",
             declarative_rule_field_descriptors[DECLARATIVE_RULE_FIELD_ROLE].query_name, escaped_role ? escaped_role : role ? role : "",
