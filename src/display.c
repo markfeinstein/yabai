@@ -58,20 +58,41 @@ static CF_RETURNS_RETAINED CFStringRef display_names_active_uuid(uint32_t did)
     return CGDisplayIsActive(did) ? display_uuid(did) : NULL;
 }
 
-/* CG can reuse a DID before AppKit replaces the NSScreen for it. The display
- * count and the current CG UUID alone cannot certify the old screen's name.
- * Keep the previous binding until a screen-parameters notification. */
-static bool display_names_reassigned(uint32_t did, CFStringRef uuid)
+struct display_previous_name
+{
+    CFStringRef uuid;
+    CFStringRef name;
+};
+
+static void display_names_find_uuid(__unused const void *key, const void *value, void *context)
+{
+    struct display_previous_name *previous = context;
+    CFArrayRef entry = value;
+    if (CFStringCompare(CFArrayGetValueAtIndex(entry, 0), previous->uuid,
+                        kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+        previous->name = CFArrayGetValueAtIndex(entry, 1);
+    }
+}
+
+/* A screen-parameters notification can be unrelated to the CG reconfiguration.
+ * A reused ID must not lend its old name to a different physical display. */
+static bool display_names_ambiguous(uint32_t did, CFStringRef uuid, CFStringRef name)
 {
     pthread_mutex_lock(&display_names_lock);
     CFArrayRef old = display_names ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
-    bool changed = old && CFStringCompare(CFArrayGetValueAtIndex(old, 0), uuid,
-                                          kCFCompareCaseInsensitive) != kCFCompareEqualTo;
+    bool ambiguous = false;
+    if (old && CFStringCompare(CFArrayGetValueAtIndex(old, 0), uuid,
+                               kCFCompareCaseInsensitive) != kCFCompareEqualTo) {
+        struct display_previous_name previous = { .uuid = uuid };
+        CFDictionaryApplyFunction(display_names, display_names_find_uuid, &previous);
+        ambiguous = previous.name ? !CFEqual(previous.name, name)
+                                  : CFEqual(CFArrayGetValueAtIndex(old, 1), name);
+    }
     pthread_mutex_unlock(&display_names_lock);
-    return changed;
+    return ambiguous;
 }
 
-static bool display_names_sample(uint64_t revision, bool appkit_confirmed, bool *complete,
+static bool display_names_sample(uint64_t revision, bool *complete,
                                  NSArray *screens, int expected,
                                  CFStringRef (*copy_active_uuid)(uint32_t))
 {
@@ -84,12 +105,12 @@ static bool display_names_sample(uint64_t revision, bool appkit_confirmed, bool 
         if (!did) continue;
         CFStringRef uuid = copy_active_uuid(did);
         if (!uuid) continue;
-        if (!appkit_confirmed && display_names_reassigned(did, uuid)) {
+        NSString *name = [screen localizedName];
+        if (display_names_ambiguous(did, uuid, name.length ? (CFStringRef) name : CFSTR(""))) {
             CFRelease(uuid);
             CFRelease(names);
             return false;
         }
-        NSString *name = [screen localizedName];
         /* An empty value marks an observed display with no localized name. */
         CFStringRef copy = name.length ? CFStringCreateCopy(NULL, (CFStringRef) name) : CFRetain(CFSTR(""));
         const void *values[] = { uuid, copy };
@@ -112,11 +133,11 @@ static bool display_names_sample(uint64_t revision, bool appkit_confirmed, bool 
     return display_names_replace(names, revision);
 }
 
-static bool display_names_refresh(uint64_t revision, bool appkit_confirmed, bool *complete)
+static bool display_names_refresh(uint64_t revision, bool *complete)
 {
     *complete = false;
     if (![NSThread isMainThread]) return false;
-    return display_names_sample(revision, appkit_confirmed, complete, [NSScreen screens], display_manager_active_display_count(),
+    return display_names_sample(revision, complete, [NSScreen screens], display_manager_active_display_count(),
                                 display_names_active_uuid);
 }
 
@@ -133,13 +154,13 @@ void display_names_initialize(void)
 {
     /* Seed names on the main thread before the bootstrap worker can need them. */
     bool complete;
-    display_names_refresh(display_names_invalidate(), true, &complete);
+    display_names_refresh(display_names_invalidate(), &complete);
 }
 
-static void display_names_refresh_and_reconcile(uint64_t revision, bool appkit_confirmed, unsigned retry)
+static void display_names_refresh_and_reconcile(uint64_t revision, unsigned retry)
 {
     bool complete;
-    bool published = display_names_refresh(revision, appkit_confirmed, &complete);
+    bool published = display_names_refresh(revision, &complete);
     if (!display_names_revision_is_current(revision)) return;
     /* Reconfiguration also invalidates numeric label bindings, even if the
      * name refresh failed or the running configuration does not use names. */
@@ -147,14 +168,14 @@ static void display_names_refresh_and_reconcile(uint64_t revision, bool appkit_c
     if (!complete && retry < 3) {
         /* AppKit can lag CG. Retry a bounded number of times per reconfiguration. */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, INT64_C(50) * NSEC_PER_MSEC << retry),
-                       dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, appkit_confirmed, retry + 1); });
+                       dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, retry + 1); });
     }
 }
 
-static void display_names_schedule_refresh(bool appkit_confirmed)
+static void display_names_schedule_refresh(void)
 {
     uint64_t revision = display_names_invalidate();
-    dispatch_async(dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, appkit_confirmed, 0); });
+    dispatch_async(dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, 0); });
 }
 
 static void display_names_observe(void)
@@ -162,18 +183,22 @@ static void display_names_observe(void)
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                      object:nil queue:nil
                                                  usingBlock:^(__unused NSNotification *notification) {
-        display_names_schedule_refresh(true);
+        display_names_schedule_refresh();
     }];
-    display_names_schedule_refresh(false);
+    display_names_schedule_refresh();
 }
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static DISPLAY_EVENT_HANDLER(display_handler)
 {
-    if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag)) {
-        display_names_schedule_refresh(false);
+    if (flags & kCGDisplayBeginConfigurationFlag) {
+        display_names_invalidate();
+        return;
     }
+    // Any post-change callback can complete a pending configuration, even
+    // if only the main display or geometry changed.
+    display_names_schedule_refresh();
     if (flags & kCGDisplayAddFlag) {
         event_loop_post(&g_event_loop, DISPLAY_ADDED, (void *)(intptr_t) did, 0);
     } else if (flags & kCGDisplayRemoveFlag) {

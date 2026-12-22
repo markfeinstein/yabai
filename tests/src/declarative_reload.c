@@ -663,7 +663,15 @@ TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_
     fixture.topology_ops.display_id = declarative_topology_test_swapped_id;
     bool complete = false;
     uint64_t revision = display_names_invalidate();
-    TEST_CHECK(display_names_sample(revision, false, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
+    // Neither a partial update nor an unrelated AppKit notification proves
+    // that the names in these rows belong to the new CG occupants.
+    TEST_CHECK(display_names_sample(revision, &complete, @[a], 2, declarative_topology_test_swapped_uuid), false);
+    TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
+    uint64_t stale = revision;
+    display_handler(1, kCGDisplayBeginConfigurationFlag, NULL);
+    TEST_CHECK(display_names_revision != stale, true);
+    revision = display_names_revision;
+    TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
     TEST_CHECK(complete, false);
     TEST_CHECK(declarative_reconcile_run(&ops), false);
     TEST_CHECK(view->root, root);
@@ -673,7 +681,8 @@ TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_
     a.modernDisplayID = 2;
     b.modernDisplayID = 1;
     revision = display_names_invalidate();
-    TEST_CHECK(display_names_sample(revision, true, &complete, screens, 2, declarative_topology_test_swapped_uuid), true);
+    TEST_CHECK(display_names_sample(stale, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
+    TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_swapped_uuid), true);
     TEST_CHECK(complete, true);
     TEST_CHECK(declarative_reconcile_run(&ops), true);
     TEST_CHECK(view->root, root);
