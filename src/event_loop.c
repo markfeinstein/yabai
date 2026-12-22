@@ -4506,7 +4506,7 @@ static void event_loop_execute_final_sync(struct event_loop *event_loop)
 
 // Update only the affected tile on high-frequency geometry and ordering events.
 // Coalesce focus, inventory, Space and configuration changes into one pass after
-// the queue drains, including a final pass to remove overlays when disabled.
+// the queue drains, including a final pass to remove tint and restore opacity when disabled.
 static bool event_loop_refresh_window_dim(struct window_manager *wm, struct event event)
 {
     switch (event.type) {
@@ -4554,14 +4554,14 @@ static void *event_loop_run(void *context)
         if (!__atomic_load_n(&event_loop->is_running, __ATOMIC_ACQUIRE)) break;
 
         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-        bool had_dims = g_window_manager.inactive_window_dim > 0.0f;
+        bool had_dims = window_manager_window_dimming_enabled(&g_window_manager);
         bool refresh_dims = false;
         for (;;) {
             while (event_queue_pop(&event_loop->queue, &event)) {
                 profile_begin();
 
                 event_loop_dispatch_event(event);
-                if (g_window_manager.inactive_window_dim > 0.0f) {
+                if (window_manager_window_dimming_enabled(&g_window_manager)) {
                     had_dims = true;
                     refresh_dims |= event_loop_refresh_window_dim(&g_window_manager, event);
                 }
@@ -4578,7 +4578,7 @@ static void *event_loop_run(void *context)
             event_signal_flush();
             ts_reset();
         }
-        if (had_dims && (refresh_dims || !g_window_manager.inactive_window_dim)) {
+        if (had_dims && (refresh_dims || !window_manager_window_dimming_enabled(&g_window_manager))) {
             window_manager_refresh_window_dims(&g_window_manager);
             ts_reset();
         }

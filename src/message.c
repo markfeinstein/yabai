@@ -889,6 +889,7 @@ static bool config_float_is_generic(enum declarative_config_id id)
     return id == DECLARATIVE_CONFIG_OPACITY_DURATION ||
            id == DECLARATIVE_CONFIG_MENUBAR_OPACITY ||
            id == DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM ||
+           id == DECLARATIVE_CONFIG_INACTIVE_WINDOW_OPACITY ||
            id == DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY ||
            id == DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY ||
            id == DECLARATIVE_CONFIG_ACTIVE_WINDOW_HIGHLIGHT_RADIUS ||
@@ -902,6 +903,7 @@ static float config_float_current(enum declarative_config_id id)
     switch (id) {
     case DECLARATIVE_CONFIG_OPACITY_DURATION: return g_window_manager.window_opacity_duration;
     case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM: return g_window_manager.inactive_window_dim;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_OPACITY: return g_window_manager.inactive_window_opacity;
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: return g_window_manager.menubar_opacity;
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY: return g_window_manager.active_window_opacity;
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: return g_window_manager.normal_window_opacity;
@@ -924,6 +926,7 @@ static bool config_float_is_valid(enum declarative_config_id id, float value)
         return in_range_ii(value, 0.0f, 1.0f);
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY:
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY:
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_OPACITY:
         return in_range_ei(value, 0.0f, 1.0f);
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_HIGHLIGHT_RADIUS:
     case DECLARATIVE_CONFIG_INSERT_FEEDBACK_RADIUS:

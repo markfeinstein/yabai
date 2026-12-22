@@ -1204,6 +1204,12 @@ void window_manager_set_purify_mode(struct window_manager *wm, enum purify_mode 
     })
 }
 
+static float window_manager_inactive_opacity_factor(struct window_manager *wm)
+{
+    float opacity = wm->inactive_window_opacity;
+    return opacity > 0.0f && opacity < 1.0f ? opacity : 0.0f;
+}
+
 bool window_manager_set_opacity(struct window_manager *wm, struct window *window, float opacity)
 {
     if (opacity == 0.0f) {
@@ -1214,7 +1220,12 @@ bool window_manager_set_opacity(struct window_manager *wm, struct window *window
         }
     }
 
-    return scripting_addition_set_opacity(window->id, opacity, wm->window_opacity_duration);
+    float factor = window_manager_inactive_opacity_factor(wm) ? window->dim_opacity_factor : 0.0f;
+    float alpha = factor ? opacity * factor : opacity;
+    if (!scripting_addition_set_opacity(window->id, alpha, wm->window_opacity_duration)) return false;
+    window->opacity_target = opacity;
+    window->dim_opacity_factor = factor;
+    return true;
 }
 
 void window_manager_set_window_opacity(struct window_manager *wm, struct window *window, float opacity)
@@ -1300,8 +1311,10 @@ static bool window_manager_window_is_animating(struct window_manager *wm, uint32
 #ifdef TESTS
 static bool (*window_manager_test_show_dim)(struct window *, uint64_t, uint32_t);
 static uint32_t (*window_manager_dim_main_window)(struct application *) = application_main_window;
+static CGError (*window_manager_dim_window_is_ordered_in)(int, uint32_t, uint8_t *) = SLSWindowIsOrderedIn;
 #else
 #define window_manager_dim_main_window application_main_window
+#define window_manager_dim_window_is_ordered_in SLSWindowIsOrderedIn
 #endif
 
 static bool window_manager_show_dim(struct window *window, uint64_t sid, uint32_t color, float radius)
@@ -1309,10 +1322,8 @@ static bool window_manager_show_dim(struct window *window, uint64_t sid, uint32_
 #ifdef TESTS
     if (window_manager_test_show_dim) return window_manager_test_show_dim(window, sid, color);
 #endif
-    uint8_t ordered = 0;
     CGRect frame;
-    if (SLSWindowIsOrderedIn(g_connection, window->id, &ordered) != kCGErrorSuccess || !ordered ||
-        SLSGetWindowBounds(g_connection, window->id, &frame) != kCGErrorSuccess) return false;
+    if (SLSGetWindowBounds(g_connection, window->id, &frame) != kCGErrorSuccess) return false;
 
     frame = window_manager_active_window_highlight_resolve_frame(&window->dim, window->id, frame);
     return window_overlay_show(&window->dim, window->id, frame, window_level(window->id),
@@ -1340,10 +1351,28 @@ static bool window_manager_dim_is_active_tile(struct window_manager *wm, struct 
     return window->id == focus->dim_main_window_id;
 }
 
+bool window_manager_window_dimming_enabled(struct window_manager *wm)
+{
+    return wm->inactive_window_dim > 0.0f || window_manager_inactive_opacity_factor(wm) > 0.0f;
+}
+
+static void window_manager_set_dim_opacity(struct window_manager *wm, struct window *window, float factor)
+{
+    if (window->dim_opacity_factor == factor) return;
+
+    // Use yabai's base opacity, not an alpha that may already be dimmed or fading.
+    float base = window->opacity_target ? window->opacity_target : 1.0f;
+    float alpha = factor ? base * factor : base;
+    if (scripting_addition_set_opacity(window->id, alpha, wm->window_opacity_duration)) {
+        window->dim_opacity_factor = factor;
+    }
+}
+
 void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology)
 {
     struct view *view = window_manager_find_managed_window(wm, window);
-    if (!view || view->layout == VIEW_FLOAT || !wm->inactive_window_dim) {
+    if (!view || view->layout == VIEW_FLOAT || !window_manager_window_dimming_enabled(wm)) {
+        window_manager_set_dim_opacity(wm, window, 0.0f);
         active_window_highlight_destroy(&window->dim);
         return;
     }
@@ -1351,6 +1380,7 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
     if (mission_control_is_active() || !window->application || window->application->is_hidden ||
         (window->flags & (WINDOW_FLOAT | WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_ORDERED_OUT)) ||
         window_manager_dim_is_active_tile(wm, window) || window_manager_window_is_animating(wm, window->id)) {
+        window_manager_set_dim_opacity(wm, window, 0.0f);
         window_manager_active_window_highlight_clear_pending_frame(&window->dim);
         active_window_highlight_hide(&window->dim);
         return;
@@ -1362,10 +1392,19 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
     }
     // The managed view may lag a Space transfer. Never cover an unrelated window.
     if (!visible || !window_is_on_space(window->id, view->sid)) {
+        window_manager_set_dim_opacity(wm, window, 0.0f);
         active_window_highlight_destroy(&window->dim);
         return;
     }
 
+    uint8_t ordered = 0;
+    if (window_manager_dim_window_is_ordered_in(g_connection, window->id, &ordered) != kCGErrorSuccess || !ordered) {
+        window_manager_set_dim_opacity(wm, window, 0.0f);
+        active_window_highlight_hide(&window->dim);
+        return;
+    }
+
+    window_manager_set_dim_opacity(wm, window, window_manager_inactive_opacity_factor(wm));
     uint32_t color = (uint32_t) lroundf(wm->inactive_window_dim * 255.0f) << 24;
     if (!color || !window_manager_show_dim(window, view->sid, color, wm->active_window_highlight_radius)) {
         active_window_highlight_hide(&window->dim);
@@ -1375,7 +1414,7 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
 void window_manager_refresh_window_dims(struct window_manager *wm)
 {
     if (!wm->window.count) return;
-    CFArrayRef topology = wm->inactive_window_dim ? SLSCopyManagedDisplaySpaces(g_connection) : NULL;
+    CFArrayRef topology = window_manager_window_dimming_enabled(wm) ? SLSCopyManagedDisplaySpaces(g_connection) : NULL;
     table_for (struct window *window, wm->window, {
         window_manager_refresh_window_dim(wm, window, topology);
     })
@@ -4540,6 +4579,7 @@ void window_manager_init(struct window_manager *wm)
     wm->active_window_opacity = 1.0f;
     wm->normal_window_opacity = 1.0f;
     wm->inactive_window_dim = 0.0f;
+    wm->inactive_window_opacity = 1.0f;
     wm->window_opacity_duration = 0.0f;
     wm->window_animation_duration = 0.0f;
     wm->window_animation_easing = ease_out_circ_type;

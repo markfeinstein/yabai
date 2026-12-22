@@ -671,6 +671,17 @@ Numeric fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
+\f(CRinactive_window_opacity\fP: greater than zero and at most 1, default 1 (off);
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
 \f(CRactive_window_highlight_color\fP: unsigned mathematical integer \f(CR1...UINT32_MAX\fP;
 .RE
 .sp
@@ -1586,6 +1597,17 @@ Darken unfocused tiled windows on visible Spaces with a click\-through black ove
 Floating windows are unaffected. Dimming uses the corner radius from \f(CRactive_window_highlight_radius\fP, but does not require highlighting, window opacity, or the scripting addition.
 .br
 Example: \f(CRyabai \-m config inactive_window_dim 0.25\fP
+.RE
+.sp
+\fBinactive_window_opacity\fP [\fI<POSITIVE_UNIT_SEL>\fP]
+.RS 4
+Multiply the opacity of the same inactive tiles targeted by \f(CRinactive_window_dim\fP. Set to 1 to leave window opacity unchanged (default). For example, 0.85 reduces a fully opaque tile to 85% opacity.
+.br
+The multiplier uses the opacity yabai last set on the window, or 1 if yabai has not set one. The window\(cqs base opacity is restored when it is focused or otherwise stops qualifying. Set this option to 1 before stopping yabai to restore any tiles that are still translucent.
+.br
+Uses \f(CRwindow_opacity_duration\fP and requires the scripting addition, but does not require \f(CRwindow_opacity\fP to be enabled. Can be used with or without the dimming overlay.
+.br
+Example: \f(CRyabai \-m config inactive_window_opacity 0.85\fP
 .RE
 .sp
 \fBactive_window_highlight\fP [\fI<BOOL_SEL>\fP]

@@ -366,6 +366,13 @@ static bool inactive_window_dim_test_show(struct window *window, uint64_t sid, u
     return true;
 }
 
+static bool inactive_window_dim_test_ordered = true;
+static CGError inactive_window_dim_test_window_is_ordered_in(int cid, uint32_t wid, uint8_t *ordered)
+{
+    *ordered = inactive_window_dim_test_ordered;
+    return kCGErrorSuccess;
+}
+
 static uint32_t inactive_window_dim_test_main_window(struct application *app)
 {
     return 2;
@@ -374,6 +381,7 @@ static uint32_t inactive_window_dim_test_main_window(struct application *app)
 TEST_FUNC(inactive_window_dim_keeps_dialog_owner_bright,
 {
     TEST_OVERRIDE(window_manager_test_show_dim, inactive_window_dim_test_show);
+    TEST_OVERRIDE(window_manager_dim_window_is_ordered_in, inactive_window_dim_test_window_is_ordered_in);
     TEST_OVERRIDE(window_manager_dim_main_window, inactive_window_dim_test_main_window);
     TEST_OVERRIDE(window_test_membership_copy_spaces, inactive_window_dim_test_spaces);
     TEST_OVERRIDE(g_process_manager.front_pid, 123);
@@ -438,6 +446,7 @@ TEST_FUNC(inactive_window_dim_keeps_dialog_owner_bright,
 TEST_FUNC(inactive_window_dim_tracks_focus_visibility_and_management,
 {
     TEST_SAVE(window_manager_test_show_dim);
+    TEST_OVERRIDE(window_manager_dim_window_is_ordered_in, inactive_window_dim_test_window_is_ordered_in);
     TEST_OVERRIDE(window_test_membership_copy_spaces, inactive_window_dim_test_spaces);
     TEST_OVERRIDE(g_process_manager.front_pid, 123);
     TEST_OVERRIDE(g_window_manager.inactive_window_dim, 0.25f);
@@ -519,6 +528,99 @@ TEST_FUNC(inactive_window_dim_tracks_focus_visibility_and_management,
     TEST_RESTORE(g_mission_control_mode);
     TEST_RESTORE(window_manager_test_highlight_space_is_visible);
     TEST_RESTORE(window_manager_test_show_dim);
+});
+
+static struct {
+    unsigned calls;
+    uint32_t wid;
+    float alpha;
+    float duration;
+    bool accept;
+} inactive_window_opacity_wire;
+
+static bool inactive_window_opacity_test_transport(char *bytes, size_t length)
+{
+    if (length != 15 || !sa_message_is_valid((uint8_t *) bytes + 2, length - 2)) return false;
+    memcpy(&inactive_window_opacity_wire.wid, bytes + 3, sizeof(uint32_t));
+    memcpy(&inactive_window_opacity_wire.alpha, bytes + 7, sizeof(float));
+    memcpy(&inactive_window_opacity_wire.duration, bytes + 11, sizeof(float));
+    ++inactive_window_opacity_wire.calls;
+    return inactive_window_opacity_wire.accept;
+}
+
+TEST_FUNC(inactive_window_opacity_follows_tile_dimming_without_replacing_window_opacity,
+{
+    TEST_OVERRIDE(window_manager_test_show_dim, inactive_window_dim_test_show);
+    TEST_OVERRIDE(window_manager_dim_window_is_ordered_in, inactive_window_dim_test_window_is_ordered_in);
+    TEST_OVERRIDE(inactive_window_dim_test_ordered, true);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, inactive_window_dim_test_spaces);
+    TEST_OVERRIDE(g_process_manager.front_pid, 123);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_OVERRIDE(window_manager_test_highlight_space_is_visible, active_window_highlight_test_space_visible);
+    TEST_OVERRIDE(active_window_highlight_space_visible_result, true);
+    TEST_OVERRIDE(scripting_addition_transport, inactive_window_opacity_test_transport);
+    inactive_window_opacity_wire.calls = 0;
+    inactive_window_opacity_wire.accept = true;
+
+    struct window_manager wm = { .focused_window_id = 1, .inactive_window_opacity = 0.5f,
+                                 .window_opacity_duration = 0.25f };
+    struct application app = { .pid = 123 };
+    struct window window = { .id = 2, .application = &app };
+    struct view view = { .sid = 42, .layout = VIEW_BSP };
+    pthread_mutex_init(&wm.window_animations_lock, NULL);
+    table_init(&wm.window, 4, hash_wm, compare_wm);
+    table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+    table_add(&wm.window, &window.id, &window);
+    table_add(&wm.managed_window, &window.id, &view);
+
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.wid, window.id);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.5f);
+    TEST_CHECK(window_manager_set_opacity(&wm, &window, 0.8f), true);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.4f);
+    TEST_CHECK(inactive_window_opacity_wire.duration, wm.window_opacity_duration);
+    TEST_CHECK(window.dim.target_wid, 0U);
+    wm.inactive_window_dim = 0.25f;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0x40000000U);
+    TEST_CHECK(inactive_window_opacity_wire.calls, 2U);
+
+    TEST_CHECK(window_manager_set_opacity(&wm, &window, 0.6f), true);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
+    wm.focused_window_id = window.id;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
+
+    wm.focused_window_id = 1;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
+    view.layout = VIEW_FLOAT;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
+    view.layout = VIEW_BSP;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
+
+    inactive_window_dim_test_ordered = false;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
+    inactive_window_dim_test_ordered = true;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
+
+    wm.inactive_window_opacity = 1.0f;
+    inactive_window_opacity_wire.accept = false;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    unsigned calls = inactive_window_opacity_wire.calls;
+    inactive_window_opacity_wire.accept = true;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(inactive_window_opacity_wire.calls, calls + 1);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
+    TEST_CHECK(window.dim.color, 0x40000000U);
+
+    table_free(&wm.window);
+    table_free(&wm.managed_window);
+    pthread_mutex_destroy(&wm.window_animations_lock);
 });
 
 TEST_FUNC(active_window_highlight_fast_path_reuses_space_visibility_until_topology_event,

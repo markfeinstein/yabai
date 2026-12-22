@@ -22,6 +22,7 @@ check_contract() {
     require_source "*active_window_opacity* ['<POSITIVE_UNIT_SEL>']::"
     require_source "*normal_window_opacity* ['<POSITIVE_UNIT_SEL>']::"
     require_source "*inactive_window_dim* ['<UNIT_SEL>']::"
+    require_source "*inactive_window_opacity* ['<POSITIVE_UNIT_SEL>']::"
     require_source "*active_window_highlight* ['<BOOL_SEL>']::"
     require_source "*active_window_highlight_color* ['0xAARRGGBB']::"
     require_source "*active_window_highlight_radius* ['float']::"
@@ -51,6 +52,7 @@ check_contract() {
     require_man '\fBactive_window_opacity\fP [\fI<POSITIVE_UNIT_SEL>\fP]'
     require_man '\fBnormal_window_opacity\fP [\fI<POSITIVE_UNIT_SEL>\fP]'
     require_man '\fBinactive_window_dim\fP [\fI<UNIT_SEL>\fP]'
+    require_man '\fBinactive_window_opacity\fP [\fI<POSITIVE_UNIT_SEL>\fP]'
     require_man '\fBactive_window_highlight\fP [\fI<BOOL_SEL>\fP]'
     require_man '\fBactive_window_highlight_color\fP [\fI0xAARRGGBB\fP]'
     require_man '\fBactive_window_highlight_radius\fP [\fIfloat\fP]'

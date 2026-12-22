@@ -157,6 +157,7 @@ static bool declarative_install_window_manager_init(struct window_manager *wm)
     wm->active_window_opacity = 1.0f;
     wm->normal_window_opacity = 1.0f;
     wm->inactive_window_dim = 0.0f;
+    wm->inactive_window_opacity = 1.0f;
     wm->window_animation_easing = ease_out_circ_type;
     wm->enable_active_window_highlight = false;
     wm->active_window_highlight_color = rgba_color_from_hex(ACTIVE_WINDOW_HIGHLIGHT_COLOR_DEFAULT);
@@ -299,6 +300,7 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     case DECLARATIVE_CONFIG_MENUBAR_STYLE: bundle->menu_settings.style = value->enumeration; break;
     case DECLARATIVE_CONFIG_MENUBAR_SPACE_FILTER: bundle->menu_settings.space_filter = value->enumeration; break;
     case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM: wm->inactive_window_dim = value->real; break;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_OPACITY: wm->inactive_window_opacity = value->real; break;
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: wm->menubar_opacity = value->real; break;
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY: wm->active_window_opacity = value->real; break;
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: wm->normal_window_opacity = value->real; break;
@@ -521,6 +523,7 @@ static void declarative_install_move_window_manager(struct window_manager *desti
     destination->active_window_opacity = source->active_window_opacity;
     destination->normal_window_opacity = source->normal_window_opacity;
     destination->inactive_window_dim = source->inactive_window_dim;
+    destination->inactive_window_opacity = source->inactive_window_opacity;
     destination->window_opacity_duration = source->window_opacity_duration;
     destination->window_animation_duration = source->window_animation_duration;
     destination->window_animation_easing = source->window_animation_easing;
@@ -776,6 +779,7 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     g_window_manager.active_window_opacity = wm->active_window_opacity;
     g_window_manager.normal_window_opacity = wm->normal_window_opacity;
     g_window_manager.inactive_window_dim = wm->inactive_window_dim;
+    g_window_manager.inactive_window_opacity = wm->inactive_window_opacity;
     g_window_manager.window_opacity_duration = wm->window_opacity_duration;
     g_window_manager.window_animation_duration = wm->window_animation_duration;
     g_window_manager.window_animation_easing = wm->window_animation_easing;

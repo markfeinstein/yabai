@@ -1,5 +1,5 @@
 TEST_FUNC(declarative_inventory_is_canonical,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 58);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 59);
     TEST_CHECK(DECLARATIVE_RULE_FIELD_COUNT, 18);
     for (int i = 0; i < DECLARATIVE_CONFIG_COUNT; ++i) {
         const char *name = declarative_config_descriptors[i].name;
@@ -70,6 +70,8 @@ TEST_FUNC(declarative_json_numeric_domain_table_matches_documented_contract,
     struct numeric_case { const char *key; const char *value; bool valid; } config_cases[] = {
         { "inactive_window_dim", "0", true }, { "inactive_window_dim", "1", true },
         { "inactive_window_dim", "-0.1", false }, { "inactive_window_dim", "1.01", false },
+        { "inactive_window_opacity", "0.75", true }, { "inactive_window_opacity", "1", true },
+        { "inactive_window_opacity", "0", false }, { "inactive_window_opacity", "1.01", false },
         { "menubar_opacity", "0", true }, { "menubar_opacity", "1", true },
         { "menubar_opacity", "1.01", false }, { "menubar_opacity", "1e999", false },
         { "active_window_opacity", "0", false }, { "active_window_opacity", "1", true },

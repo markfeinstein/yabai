@@ -9,6 +9,7 @@ preserved separately in [UPSTREAM_CHANGELOG.md](UPSTREAM_CHANGELOG.md).
 ## [Unreleased]
 
 ### Added
+- Set `inactive_window_opacity` to make unfocused tiles translucent, with or without the existing dimming overlay.
 - Update Home Manager stable and nightly artifact pins automatically after signed and notarized publication, including checksum and identity verification, normalized Nix hashing, downgrade protection, race-safe publication, and nightly feedback-loop prevention.
 - Schedule a Pacific-time nightly with two recovery attempts that creates and dispatches a signed build only when `main` has changed, while suppressing duplicate runs and safely retrying an unpublished immutable nightly tag.
 - Let the Home Manager module ensure a minimum global count of ordinary Spaces, creating missing Spaces after service startup and reloading settings so native rule targets can bind.

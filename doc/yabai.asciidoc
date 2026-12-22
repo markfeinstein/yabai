@@ -212,6 +212,7 @@ Numeric fields are:
 * `menubar_opacity`: `0...1`;
 * `active_window_opacity`, `normal_window_opacity`: greater than zero and at most 1;
 * `inactive_window_dim`: `0...1`, default 0 (off);
+* `inactive_window_opacity`: greater than zero and at most 1, default 1 (off);
 * `active_window_highlight_color`: unsigned mathematical integer `1...UINT32_MAX`;
 * `active_window_highlight_radius`: finite display points greater than or equal to zero, default 9;
 * `active_window_highlight_width`: finite display points greater than zero, default 4; rendering clamps it to half the focused window's shorter dimension;
@@ -718,6 +719,12 @@ Global Settings
     Darken unfocused tiled windows on visible Spaces with a click-through black overlay. Set to 0 to disable dimming, 0.25 for a light tint, or 1 for solid black. (default: 0) +
     Floating windows are unaffected. Dimming uses the corner radius from `active_window_highlight_radius`, but does not require highlighting, window opacity, or the scripting addition. +
     Example: `yabai -m config inactive_window_dim 0.25`
+
+*inactive_window_opacity* ['<POSITIVE_UNIT_SEL>']::
+    Multiply the opacity of the same inactive tiles targeted by `inactive_window_dim`. Set to 1 to leave window opacity unchanged (default). For example, 0.85 reduces a fully opaque tile to 85% opacity. +
+    The multiplier uses the opacity yabai last set on the window, or 1 if yabai has not set one. The window's base opacity is restored when it is focused or otherwise stops qualifying. Set this option to 1 before stopping yabai to restore any tiles that are still translucent. +
+    Uses `window_opacity_duration` and requires the scripting addition, but does not require `window_opacity` to be enabled. Can be used with or without the dimming overlay. +
+    Example: `yabai -m config inactive_window_opacity 0.85`
 
 *active_window_highlight* ['<BOOL_SEL>']::
     Draw a click-through outline around the focused eligible window using a private WindowServer overlay; the scripting addition is not required. +

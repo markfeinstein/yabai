@@ -130,6 +130,7 @@ struct window_manager
     float active_window_opacity;
     float normal_window_opacity;
     float inactive_window_dim;
+    float inactive_window_opacity;
     float window_opacity_duration;
     float window_animation_duration;
     int window_animation_easing;
@@ -234,6 +235,7 @@ void window_manager_set_menubar_opacity(struct window_manager *wm, float opacity
 void window_manager_set_active_window_opacity(struct window_manager *wm, float opacity);
 void window_manager_set_normal_window_opacity(struct window_manager *wm, float opacity);
 void window_manager_set_active_window_highlight_enabled(struct window_manager *wm, bool enabled);
+bool window_manager_window_dimming_enabled(struct window_manager *wm);
 void window_manager_refresh_window_dims(struct window_manager *wm);
 void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology);
 void window_manager_refresh_active_window_highlight(struct window_manager *wm);

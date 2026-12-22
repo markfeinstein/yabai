@@ -44,6 +44,7 @@
 
     // Darken unfocused tiles without the scripting addition. Try 0.25; 0 disables it.
     "inactive_window_dim": 0.0,
+    "inactive_window_opacity": 1.0,
 
     // Active-window highlighting uses a click-through WindowServer overlay and
     // does not require the scripting addition.
