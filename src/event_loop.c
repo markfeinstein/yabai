@@ -2711,10 +2711,11 @@ static bool event_loop_space_creation_needs_remap(uint64_t sid)
     bool identified = uuid && CFStringGetLength(uuid);
     /* A newly observed SID with no UUID is not proof of a new Space.
      * Let the two-sample repair establish it, including UUID-less Spaces. */
-    const struct declarative_space_identity *identity = known ? &known->declarative_identity : NULL;
     bool needs_remap;
     if (!identified) {
-        needs_remap = !declarative_space_identity_valid(identity) || identity->has_uuid || identity->sid != sid;
+        const struct declarative_space_identity *identity = known ? &known->declarative_identity : NULL;
+        needs_remap = !identity || !declarative_space_identity_valid(identity) ||
+                      identity->has_uuid || identity->sid != sid;
     } else {
         needs_remap = event_loop_space_uuid_exists_at_another_sid(sid, uuid) ||
             (known && known->uuid && CFStringGetLength(known->uuid) && !CFEqual(known->uuid, uuid));
