@@ -17,12 +17,13 @@ bool display_copy_localized_name_if_current(uint32_t did, CFStringRef uuid, CFSt
 {
     *name = NULL;
     pthread_mutex_lock(&display_names_lock);
-    bool current = !display_names_pending;
-    if (current && did && uuid && display_names) {
-        CFArrayRef entry = CFDictionaryGetValue(display_names, (void *)(uintptr_t) did);
-        if (entry && CFStringCompare(CFArrayGetValueAtIndex(entry, 0), uuid, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
-            *name = CFRetain(CFArrayGetValueAtIndex(entry, 1));
-        }
+    CFArrayRef entry = !display_names_pending && did && uuid && display_names
+        ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
+    bool current = entry && CFStringCompare(CFArrayGetValueAtIndex(entry, 0), uuid,
+                                            kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+    if (current) {
+        CFStringRef sampled_name = CFArrayGetValueAtIndex(entry, 1);
+        if (CFStringGetLength(sampled_name)) *name = CFRetain(sampled_name);
     }
     pthread_mutex_unlock(&display_names_lock);
     return current;
@@ -32,7 +33,7 @@ bool display_copy_localized_name_if_current(uint32_t did, CFStringRef uuid, CFSt
 static bool display_names_replace(CFMutableDictionaryRef names, uint64_t revision)
 {
     pthread_mutex_lock(&display_names_lock);
-    bool current = revision == display_names_revision;
+    bool current = names && revision == display_names_revision;
     if (current) {
         CFMutableDictionaryRef retired = display_names;
         display_names = names;
@@ -44,54 +45,75 @@ static bool display_names_replace(CFMutableDictionaryRef names, uint64_t revisio
     return current;
 }
 
-static bool display_names_refresh(void)
+static bool display_names_revision_is_current(uint64_t revision)
 {
-    if (![NSThread isMainThread]) return false;
     pthread_mutex_lock(&display_names_lock);
-    uint64_t revision = display_names_revision;
+    bool current = revision == display_names_revision;
     pthread_mutex_unlock(&display_names_lock);
+    return current;
+}
+
+static bool display_names_refresh(uint64_t revision, bool *complete)
+{
+    *complete = false;
+    if (![NSThread isMainThread] || !display_names_revision_is_current(revision)) return false;
     CFMutableDictionaryRef names = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
-    if (names) {
-        for (NSScreen *screen in [NSScreen screens]) {
-            uint32_t did = workspace_screen_display_id(screen);
-            NSString *name = [screen localizedName];
-            if (!did || !name.length) continue;
-            CFStringRef uuid = display_uuid(did);
-            if (!uuid) continue;
-            CFStringRef copy = CFStringCreateCopy(NULL, (CFStringRef) name);
-            const void *values[] = { uuid, copy };
-            CFArrayRef entry = copy ? CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks) : NULL;
-            if (entry) {
-                CFDictionarySetValue(names, (void *)(uintptr_t) did, entry);
-                CFRelease(entry);
-            }
-            if (copy) CFRelease(copy);
-            CFRelease(uuid);
+    if (!names) return false;
+    for (NSScreen *screen in [NSScreen screens]) {
+        uint32_t did = workspace_screen_display_id(screen);
+        if (!did || !CGDisplayIsActive(did)) continue;
+        CFStringRef uuid = display_uuid(did);
+        if (!uuid) continue;
+        NSString *name = [screen localizedName];
+        /* An empty value marks an observed display with no localized name. */
+        CFStringRef copy = name.length ? CFStringCreateCopy(NULL, (CFStringRef) name) : CFRetain(CFSTR(""));
+        const void *values[] = { uuid, copy };
+        CFArrayRef entry = copy ? CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks) : NULL;
+        if (copy) CFRelease(copy);
+        CFRelease(uuid);
+        if (!entry) {
+            CFRelease(names);
+            return false;
         }
+        CFDictionarySetValue(names, (void *)(uintptr_t) did, entry);
+        CFRelease(entry);
     }
+    int expected = display_manager_active_display_count();
+    *complete = expected > 0 && CFDictionaryGetCount(names) == expected;
     return display_names_replace(names, revision);
+}
+
+static uint64_t display_names_invalidate(void)
+{
+    pthread_mutex_lock(&display_names_lock);
+    uint64_t revision = ++display_names_revision;
+    display_names_pending = true;
+    pthread_mutex_unlock(&display_names_lock);
+    return revision;
 }
 
 void display_names_initialize(void)
 {
     /* Seed names on the main thread before the bootstrap worker can need them. */
-    display_names_refresh();
+    bool complete;
+    display_names_refresh(display_names_invalidate(), &complete);
 }
 
-static void display_names_invalidate(void)
+static void display_names_refresh_and_reconcile(uint64_t revision, unsigned retry)
 {
-    pthread_mutex_lock(&display_names_lock);
-    ++display_names_revision;
-    display_names_pending = true;
-    pthread_mutex_unlock(&display_names_lock);
+    bool complete;
+    if (display_names_refresh(revision, &complete)) declarative_configuration_request_display_reconcile();
+    if (!complete && retry < 3 && display_names_revision_is_current(revision)) {
+        /* AppKit can lag CG. Retry a bounded number of times per reconfiguration. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, INT64_C(50) * NSEC_PER_MSEC << retry),
+                       dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, retry + 1); });
+    }
 }
 
 static void display_names_schedule_refresh(void)
 {
-    display_names_invalidate();
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (display_names_refresh()) declarative_configuration_request_display_reconcile();
-    });
+    uint64_t revision = display_names_invalidate();
+    dispatch_async(dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, 0); });
 }
 
 static void display_names_observe(void)

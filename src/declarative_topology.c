@@ -234,7 +234,8 @@ static enum declarative_topology_result declarative_topology_parse_observation(
         }
         if (ops->copy_display_name_if_current) {
             CFStringRef name = NULL;
-            if (!ops->copy_display_name_if_current(display->did, managed_uuid, &name, ops->context)) {
+            if (!ops->copy_display_name_if_current(display->did, managed_uuid, &name, ops->context) &&
+                !ops->allow_unsampled_display_names) {
                 result = DECLARATIVE_TOPOLOGY_SETTLING;
                 goto out;
             }
@@ -556,7 +557,8 @@ enum declarative_topology_result declarative_topology_capture_system_result(
         .space_kind = declarative_topology_system_space_kind,
         .context = (void *) bounds_config,
         .display_facts = bounds_config->capture_display_facts ? declarative_topology_system_display_facts : NULL,
-        .copy_display_name_if_current = bounds_config->capture_display_facts ? declarative_topology_system_display_name : NULL
+        .copy_display_name_if_current = bounds_config->capture_display_names ? declarative_topology_system_display_name : NULL,
+        .allow_unsampled_display_names = bounds_config->allow_unsampled_display_names
     };
     return declarative_topology_capture_result(&ops, out);
 }

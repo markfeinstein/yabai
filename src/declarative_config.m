@@ -1950,6 +1950,14 @@ bool declarative_config_has_last_space_selector(const struct declarative_config_
     return false;
 }
 
+bool declarative_config_needs_display_names(const struct declarative_config_model *model)
+{
+    for (size_t i = 0; model && i < model->display_count; ++i) {
+        if (model->displays[i].name) return true;
+    }
+    return false;
+}
+
 bool declarative_config_needs_topology_confirmation(const struct declarative_config_model *model)
 {
     return model && (model->display_count || declarative_config_has_last_space_selector(model));

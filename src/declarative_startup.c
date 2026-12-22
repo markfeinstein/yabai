@@ -173,7 +173,8 @@ static struct declarative_topology_bounds_config declarative_startup_topology_bo
 {
     struct declarative_topology_bounds_config result = {
         .external_bar_mode = EXTERNAL_BAR_OFF,
-        .capture_display_facts = model && model->display_count != 0
+        .capture_display_facts = model && model->display_count != 0,
+        .capture_display_names = declarative_config_needs_display_names(model)
     };
     if (model && model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].present) {
         const struct declarative_external_bar *external_bar =
@@ -194,6 +195,15 @@ bool declarative_startup_prepare_runtime(struct declarative_startup_state *state
     if (!event_loop_is_worker_thread(&g_event_loop)) return false;
 
     struct declarative_topology_bounds_config bounds_config = declarative_startup_topology_bounds_config(state->model);
+    /* No existing trees can be lost at bootstrap. Use available names and
+     * let the observer reconcile missing names after the main queue starts. */
+    bounds_config.allow_unsampled_display_names = true;
+    struct declarative_topology_capture_ops startup_ops;
+    if (ops) {
+        startup_ops = *ops;
+        startup_ops.allow_unsampled_display_names = true;
+        ops = &startup_ops;
+    }
 
     struct declarative_topology topology = {0};
     struct declarative_detached_view_table views = {0};

@@ -56,6 +56,8 @@ struct declarative_topology_bounds_config
     int external_bar_top_padding;
     int external_bar_bottom_padding;
     bool capture_display_facts;
+    bool capture_display_names;
+    bool allow_unsampled_display_names;
 };
 
 enum declarative_topology_result
@@ -79,8 +81,9 @@ struct declarative_topology_capture_ops
     bool (*space_kind)(uint64_t sid, int *kind, void *context);
     void *context;
     struct declarative_display_facts (*display_facts)(uint32_t did, void *context);
-    /* False means pending; true returns a retained name or NULL if absent. */
+    /* False means unsampled; true returns a retained name or NULL if absent. */
     bool (*copy_display_name_if_current)(uint32_t did, CFStringRef uuid, CFStringRef *name, void *context);
+    bool allow_unsampled_display_names;
 };
 
 struct declarative_detached_view_table

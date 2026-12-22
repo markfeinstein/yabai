@@ -1139,7 +1139,8 @@ static struct declarative_topology_bounds_config declarative_live_topology_bound
         .external_bar_mode = g_display_manager.mode,
         .external_bar_top_padding = g_display_manager.top_padding,
         .external_bar_bottom_padding = g_display_manager.bottom_padding,
-        .capture_display_facts = declarative_installed.model && declarative_installed.model->display_count != 0
+        .capture_display_facts = declarative_installed.model && declarative_installed.model->display_count != 0,
+        .capture_display_names = declarative_config_needs_display_names(declarative_installed.model)
     };
 }
 

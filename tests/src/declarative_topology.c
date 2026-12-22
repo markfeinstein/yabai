@@ -993,6 +993,23 @@ TEST_FUNC(declarative_topology_candidate_bounds_wrapper_preserves_platform_const
     display_bounds_test_ops = (struct display_bounds_platform_ops) {0};
 });
 
+TEST_FUNC(declarative_topology_requires_appkit_names_only_for_name_selectors,
+{
+    TEST_SAVE(declarative_installed.model);
+    struct declarative_display_policy display = { .uuid = "display-a", .main = DECLARATIVE_DISPLAY_YES };
+    struct declarative_config_model model = { .displays = &display, .display_count = 1 };
+    declarative_installed.model = &model;
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_facts, true);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_facts, true);
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_names, false);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_names, false);
+    display.name = "Panel A";
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_names, true);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_names, true);
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).allow_unsampled_display_names, false);
+    TEST_CHECK(declarative_live_topology_bounds_config().allow_unsampled_display_names, false);
+});
+
 TEST_FUNC(declarative_topology_candidate_external_bar_bounds_match_view_constraints,
 {
     struct declarative_config_model model = {0};
@@ -1247,6 +1264,10 @@ TEST_FUNC(declarative_topology_bootstrap_reads_preseeded_display_names_without_m
     declarative_topology_test_fixture_init(&fixture, false);
     struct declarative_topology_capture_ops ops = declarative_topology_test_ops(&fixture);
     ops.copy_display_name_if_current = declarative_topology_system_display_name;
+    struct declarative_topology live = {0};
+    TEST_CHECK(declarative_topology_capture_result(&ops, &live), DECLARATIVE_TOPOLOGY_SETTLING);
+    declarative_topology_destroy(&live);
+    fixture.observation = 0;
     struct declarative_startup_state state = { .present = true };
     struct declarative_space_defaults defaults = declarative_startup_view_defaults(NULL);
     bool ready = declarative_topology_test_prepare_on_worker(&state, &defaults, &ops, NULL);

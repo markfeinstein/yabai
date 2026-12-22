@@ -43,11 +43,19 @@ TEST_FUNC(display_identity_treats_null_and_nonmatching_ids_as_unresolved,
 static CFMutableDictionaryRef display_name_test_snapshot(uint32_t did, CFStringRef uuid, CFStringRef name)
 {
     CFMutableDictionaryRef snapshot = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
-    const void *values[] = { uuid, name };
+    const void *values[] = { uuid, name ? name : CFSTR("") };
     CFArrayRef entry = CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks);
     CFDictionarySetValue(snapshot, (void *)(uintptr_t) did, entry);
     CFRelease(entry);
     return snapshot;
+}
+
+static void display_name_test_add(CFMutableDictionaryRef snapshot, uint32_t did, CFStringRef uuid, CFStringRef name)
+{
+    CFMutableDictionaryRef entry = display_name_test_snapshot(did, uuid, name);
+    const void *key = (void *)(uintptr_t) did;
+    CFDictionarySetValue(snapshot, key, CFDictionaryGetValue(entry, key));
+    CFRelease(entry);
 }
 
 TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
@@ -61,10 +69,10 @@ TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
     TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("display-a"), &name), true);
     TEST_CHECK(name && CFEqual(name, CFSTR("Panel A")), true);
     if (name) CFRelease(name);
-    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), true);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), false);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
-    TEST_CHECK(display_copy_localized_name_if_current(43, CFSTR("DISPLAY-A"), &name), true);
+    TEST_CHECK(display_copy_localized_name_if_current(43, CFSTR("DISPLAY-A"), &name), false);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
 
@@ -73,9 +81,13 @@ TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
     TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-A"), &name), false);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
-    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-B"), CFSTR("Panel B")), revision + 1), true);
+    TEST_CHECK(display_names_replace(NULL, revision + 1), false);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-A"), &name), false);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-B"), NULL), revision + 1), true);
     TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), true);
-    TEST_CHECK(name && CFEqual(name, CFSTR("Panel B")), true);
+    TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
     if (display_names) CFRelease(display_names);
 });

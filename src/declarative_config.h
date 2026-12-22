@@ -159,6 +159,7 @@ bool declarative_config_parse_file(const char *path, struct declarative_config_m
 bool declarative_config_parse_bytes(const uint8_t *bytes, size_t length, const char *public_path, struct declarative_config_model **model, struct declarative_error *error);
 void declarative_config_destroy(struct declarative_config_model *model);
 bool declarative_config_has_last_space_selector(const struct declarative_config_model *model);
+bool declarative_config_needs_display_names(const struct declarative_config_model *model);
 bool declarative_config_needs_topology_confirmation(const struct declarative_config_model *model);
 bool declarative_config_needs_live_space_topology(const struct declarative_config_model *model);
 

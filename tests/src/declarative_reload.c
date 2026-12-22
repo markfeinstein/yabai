@@ -612,6 +612,11 @@ TEST_FUNC(declarative_display_policies_recompute_after_space_moves_and_reload,
     declarative_reload_test_teardown(&fixture, &saved);
 })
 
+static uint32_t declarative_topology_test_renumber_a(CFStringRef uuid, void *context)
+{
+    return CFEqual(uuid, CFSTR("display-a")) ? 3 : 2;
+}
+
 TEST_FUNC(declarative_reconcile_pending_display_name_preserves_bsp_tree_and_managed_map,
 {
     struct declarative_reload_fixture fixture = {
@@ -627,7 +632,9 @@ TEST_FUNC(declarative_reconcile_pending_display_name_preserves_bsp_tree_and_mana
     TEST_SAVE(display_names_revision);
     TEST_SAVE(display_names_pending);
     uint64_t revision = display_names_revision;
-    TEST_CHECK(display_names_replace(display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A")), revision), true);
+    CFMutableDictionaryRef initial_names = display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A"));
+    display_name_test_add(initial_names, 2, CFSTR("display-b"), NULL);
+    TEST_CHECK(display_names_replace(initial_names, revision), true);
     fixture.topology_ops.copy_display_name_if_current = declarative_topology_system_display_name;
     declarative_reload_set_inventory(&fixture, 2);
     struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
@@ -650,20 +657,43 @@ TEST_FUNC(declarative_reconcile_pending_display_name_preserves_bsp_tree_and_mana
     TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[0]), view);
     TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[1]), view);
 
-    TEST_CHECK(display_names_replace(display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A")), revision + 1), true);
+    TEST_CHECK(display_names_replace(NULL, revision + 1), false);
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed_buckets);
+
+    /* CG has settled on the new DID, while AppKit still lists the old DID. */
+    for (size_t i = 0; i < 2; ++i) {
+        fixture.topology.active_displays[i][0] = 3;
+        fixture.topology.active_did[i] = 3;
+    }
+    fixture.topology_ops.display_id = declarative_topology_test_renumber_a;
+    CFMutableDictionaryRef late_names = display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A"));
+    display_name_test_add(late_names, 2, CFSTR("display-b"), NULL);
+    TEST_CHECK(display_names_replace(late_names, revision + 1), true);
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed_buckets);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[1]), view);
+
+    CFMutableDictionaryRef current_names = display_name_test_snapshot(3, CFSTR("display-a"), CFSTR("Panel A"));
+    display_name_test_add(current_names, 2, CFSTR("display-b"), NULL);
+    TEST_CHECK(display_names_replace(current_names, revision + 1), true);
     TEST_CHECK(declarative_reconcile_run(&ops), true);
     TEST_CHECK(view->layout, VIEW_BSP);
     TEST_CHECK(view->root, root);
     TEST_CHECK(g_window_manager.managed_window.count, 2);
 
-    /* A completed snapshot really lacking a name must retain fallback semantics. */
+    /* A sampled display really lacking a name must retain fallback semantics. */
     display_names_invalidate();
-    CFMutableDictionaryRef empty = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
-    TEST_CHECK(empty != NULL, true);
-    TEST_CHECK(display_names_replace(empty, revision + 2), true);
+    CFMutableDictionaryRef absent_names = display_name_test_snapshot(3, CFSTR("display-a"), NULL);
+    display_name_test_add(absent_names, 2, CFSTR("display-b"), NULL);
+    TEST_CHECK(display_names_replace(absent_names, revision + 2), true);
     TEST_CHECK(declarative_reconcile_run(&ops), true);
     TEST_CHECK(view->layout, VIEW_FLOAT);
     TEST_CHECK(g_window_manager.managed_window.count, 0);
+    if (display_names) CFRelease(display_names);
     declarative_reload_test_teardown(&fixture, &saved);
 });
 
