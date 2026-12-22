@@ -561,6 +561,56 @@ out:
     return result && declarative_space_test_outstanding_allocations() == 0;
 }
 
+TEST_FUNC(declarative_bsp_fit_preserves_scaffold_primaries_and_stacks_nonprimary_overflow,
+{
+    struct application applications[] = { { .name = "Mail" }, { .name = "Calendar" }, { .name = "Other" } };
+    struct window_node root = { .area = { .w = 1200, .h = 800 } };
+    uint64_t sid = 200;
+    struct view view = { .sid = sid, .uuid = CFSTR("space-2"), .layout = VIEW_BSP,
+                         .split_ratio = 0.5f, .root = &root };
+    struct table views = {0}, managed = {0};
+    table_init(&views, 8, hash_wm, compare_wm); table_init(&managed, 8, hash_wm, compare_wm);
+    table_add(&views, &sid, &view);
+    struct declarative_space_target target = { &view, sid, 2, "space-2", true };
+    struct declarative_space_topology_entry topology = { sid, 2, "space-2", true };
+    struct declarative_space_table_contract vc = { hash_wm, compare_wm, sizeof(uint64_t) };
+    struct declarative_space_table_contract mc = { hash_wm, compare_wm, sizeof(uint32_t) };
+    struct declarative_space_test_capture capture = { .sids = { sid }, .counts = { 3 }, .wids = { { 1, 2, 3 } } };
+    for (size_t i = 0; i < array_count(applications); ++i) capture.windows[i + 1].application = &applications[i];
+    struct declarative_space_capture_ops ops = { declarative_space_test_query, declarative_space_test_find,
+                                                  declarative_space_test_eligible, &capture };
+    struct declarative_space_policy policy = { .by_index = true, .index = 2, .scaffold_count = 2,
+        .scaffold = { { .pattern = "^Mail$" }, { .pattern = "^Calendar$" } } };
+    struct declarative_config_model native = { .spaces = &policy, .space_count = 1, .config = {
+        [DECLARATIVE_CONFIG_LAYOUT] = { .present = true, .enumeration = VIEW_BSP },
+        [DECLARATIVE_CONFIG_AUTO_BALANCE] = { .present = true, .u32 = SPLIT_NONE },
+        [DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH] = { .present = true, .integer = 620 },
+        [DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT] = { .present = true, .integer = 600 },
+        [DECLARATIVE_CONFIG_SPLIT_OVERFLOW] = { .present = true, .enumeration = SPLIT_OVERFLOW_STACK }
+    } };
+    struct declarative_space_defaults defaults = declarative_startup_view_defaults(&native);
+    struct declarative_space_preparation preparation;
+    bool prepared = declarative_space_prepare(&target, 1, &topology, 1, &views, &vc, &managed, &mc,
+                                              &native, NULL, &defaults, DECLARATIVE_SPACE_PRESERVE_RUNTIME,
+                                              &ops, &preparation);
+    TEST_CHECK(prepared, true);
+    if (prepared) {
+        struct declarative_space_prepared_target *change = &preparation.targets[0];
+        struct window_node *final = change->final_root;
+        TEST_CHECK(change->final_scaffold_primary[0], 1u);
+        TEST_CHECK(change->final_scaffold_primary[1], 2u);
+        TEST_CHECK(final->split, SPLIT_Y);
+        TEST_CHECK(final->left && final->left->window_count == 2, true);
+        TEST_CHECK(final->left ? final->left->window_list[0] : 0u, 1u);
+        TEST_CHECK(final->left ? final->left->window_order[0] : 0u, 3u);
+        TEST_CHECK(final->right ? final->right->window_list[0] : 0u, 2u);
+        declarative_space_preparation_destroy(&preparation);
+    }
+    TEST_CHECK(view.root == &root && !root.left && !root.window_count, true);
+    TEST_CHECK(declarative_space_test_outstanding_allocations(), 0UL);
+    table_free(&views); table_free(&managed);
+});
+
 TEST_FUNC(declarative_mode_policy_order_scaffold_inheritance_clear_and_stable_hash,
 {
     struct window_node root = {0};

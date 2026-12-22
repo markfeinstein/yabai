@@ -397,6 +397,11 @@ TEST_FUNC(declarative_startup_install_publishes_owned_generation_atomically,
     };
     snprintf(startup.path, sizeof(startup.path), "%s", "/tmp/install.jsonc");
     TEST_CHECK(startup.model != NULL, true);
+    if (startup.model) {
+        startup.model->config[DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH] = (struct declarative_value) { .present = true, .integer = 620 };
+        startup.model->config[DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT] = (struct declarative_value) { .present = true, .integer = 440 };
+        startup.model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW] = (struct declarative_value) { .present = true, .enumeration = SPLIT_OVERFLOW_STACK };
+    }
     struct declarative_install_test_context context = { .startup = &startup, .ops = &ops };
     declarative_install_test_mutex_init_calls = 0;
     declarative_install_test_mutex_destroy_calls = 0;
@@ -420,6 +425,9 @@ TEST_FUNC(declarative_startup_install_publishes_owned_generation_atomically,
     TEST_CHECK(g_space_manager.single_window_max_width, 1800);
     TEST_CHECK(g_space_manager.single_window_min_width, 1200);
     TEST_CHECK(g_space_manager.single_window_width_ratio, 0.9f);
+    TEST_CHECK(g_space_manager.minimum_tile_width, 620);
+    TEST_CHECK(g_space_manager.minimum_tile_height, 440);
+    TEST_CHECK(g_space_manager.split_overflow, SPLIT_OVERFLOW_STACK);
     uint64_t policy_sid = 12;
     struct view *policy_view = table_find(&g_space_manager.view, &policy_sid);
     TEST_CHECK(policy_view != NULL, true);

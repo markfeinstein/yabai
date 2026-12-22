@@ -1149,6 +1149,9 @@ static struct declarative_space_defaults declarative_reconcile_view_defaults(voi
     defaults.split_ratio = g_space_manager.split_ratio;
     defaults.window_placement = g_space_manager.window_placement;
     defaults.window_insertion_point = g_space_manager.window_insertion_point;
+    defaults.split_overflow = g_space_manager.split_overflow;
+    defaults.minimum_tile_width = g_space_manager.minimum_tile_width;
+    defaults.minimum_tile_height = g_space_manager.minimum_tile_height;
     defaults.window_zoom_persist = g_space_manager.window_zoom_persist;
     defaults.focused_window_id = g_window_manager.focused_window_id;
 

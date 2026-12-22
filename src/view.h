@@ -203,6 +203,14 @@ struct window_node
     bool has_window_areas;
 };
 
+enum split_overflow
+{
+    SPLIT_OVERFLOW_SPLIT,
+    SPLIT_OVERFLOW_STACK
+};
+
+static const char *split_overflow_str[] = { "split", "stack" };
+
 enum view_type
 {
     VIEW_DEFAULT,

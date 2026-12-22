@@ -191,7 +191,6 @@ Enum fields are:
 * `window_focus_fallback`: `off`, `recent`;
 * `window_placement`: `first_child`, `second_child`;
 * `window_insertion_point`: `focused`, `first`, `last`;
-* `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
 * `split_overflow`: global `split` (default) or `stack`;
 * `window_shadow`: `off`, `float`, `on`;
 * `menubar`: `off`, `on`;
@@ -224,6 +223,7 @@ Numeric fields are:
 * `single_window_max_width`: mathematical integer `0...INT_MAX`, default 0 (no ceiling);
 * `single_window_min_width`: mathematical integer `0...INT_MAX`, default 0 (no floor);
 * `single_window_width_ratio`: finite float greater than zero and at most 1, default 1;
+* `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
 * `split_ratio`: `0.1...0.9`.
 
 `external_bar` is an exact object. All three fields are required: `mode` is `off`, `main` or `all`, while `top_padding` and `bottom_padding` are mathematical integers in `INT_MIN...INT_MAX`.
@@ -631,6 +631,18 @@ Global Settings
 
 *window_insertion_point* ['focused|first|last']::
     Specify where new managed windows will be inserted.
+
+*minimum_tile_width* ['<nonnegative integer number>']::
+    Set the global minimum tile width in logical points for automatic BSP insertion when `split_overflow` is `stack`. The default `0` adds no configured width floor.
+
+*minimum_tile_height* ['<nonnegative integer number>']::
+    Set the global minimum tile height in logical points for automatic BSP insertion when `split_overflow` is `stack`. The default `0` adds no configured height floor.
+
+*split_overflow* ['split|stack']::
+    'split' (default): Preserve the normal BSP insertion, ignoring the tile minima. +
+    'stack': Try the preferred leaf and split orientation, then the other orientation, then both orientations at each remaining leaf in tree order. If no split fits, pick a stack with room; prefer a tile that fits all members, then the one with the smallest combined width and height shortfall. Ties or missing geometry favor the preferred leaf, then tree order. If all stacks have reached their 32-window limit, use the normal split. +
+    Fit uses the full padded tiling area (before any single-window width limit), the effective gap, split ratio and auto-balance. A cached WindowServer iterator minimum observed within the last five seconds can raise a configured floor only if its limits are consistent and its current size agrees with Accessibility and the cached frame in the same coordinates. Otherwise only the configured floors apply; yabai does not probe or resize windows to discover their minimums. Both floors can be `0` without disabling fit. +
+    Minima are best effort and apply only when adding windows automatically, not when resizing existing tiles or changing layout. Changing these settings does not retile existing windows. Explicit insertion directions, warps, scaffold primary placement, and non-BSP layouts do not take this path.
 
 *window_zoom_persist* ['<BOOL_SEL>']::
     Windows will keep their zoom-state through layout changes.

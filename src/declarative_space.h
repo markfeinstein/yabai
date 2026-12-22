@@ -55,6 +55,9 @@ struct declarative_space_defaults
     float split_ratio;
     enum window_node_child window_placement;
     enum window_insertion_point window_insertion_point;
+    enum split_overflow split_overflow;
+    int minimum_tile_width;
+    int minimum_tile_height;
     uint32_t focused_window_id;
     bool window_zoom_persist;
 };

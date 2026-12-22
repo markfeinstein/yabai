@@ -3,14 +3,6 @@
 
 struct window_manager;
 
-enum split_overflow
-{
-    SPLIT_OVERFLOW_SPLIT,
-    SPLIT_OVERFLOW_STACK
-};
-
-static const char *split_overflow_str[] = { "split", "stack" };
-
 struct space_label
 {
     uint64_t sid;

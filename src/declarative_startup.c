@@ -154,6 +154,8 @@ struct declarative_space_defaults declarative_startup_view_defaults(const struct
     NATIVE_INT(ACCORDION_PADDING, accordion_padding);
     NATIVE_INT(SINGLE_WINDOW_MAX_WIDTH, single_window_max_width);
     NATIVE_INT(SINGLE_WINDOW_MIN_WIDTH, single_window_min_width);
+    NATIVE_INT(MINIMUM_TILE_WIDTH, minimum_tile_width);
+    NATIVE_INT(MINIMUM_TILE_HEIGHT, minimum_tile_height);
 #undef NATIVE_INT
     if (model->config[DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO].present) defaults.single_window_width_ratio = model->config[DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO].real;
     if (model->config[DECLARATIVE_CONFIG_LAYOUT].present) defaults.layout = model->config[DECLARATIVE_CONFIG_LAYOUT].enumeration;
@@ -162,6 +164,7 @@ struct declarative_space_defaults declarative_startup_view_defaults(const struct
     if (model->config[DECLARATIVE_CONFIG_SPLIT_RATIO].present) defaults.split_ratio = model->config[DECLARATIVE_CONFIG_SPLIT_RATIO].real;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_PLACEMENT].present) defaults.window_placement = model->config[DECLARATIVE_CONFIG_WINDOW_PLACEMENT].enumeration;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_INSERT_POINT].present) defaults.window_insertion_point = model->config[DECLARATIVE_CONFIG_WINDOW_INSERT_POINT].enumeration;
+    if (model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW].present) defaults.split_overflow = model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW].enumeration;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST].present) defaults.window_zoom_persist = model->config[DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST].boolean;
     return defaults;
 }

@@ -1250,6 +1250,7 @@ struct declarative_space_edit_context
     size_t heap_capacity;
     struct window_node *first;
     struct window_node *last;
+    const struct view_bsp_fit_options *fit;
 };
 
 static bool declarative_space_leaf_precedes(const struct declarative_space_leaf_heap_entry *a,
@@ -1336,7 +1337,8 @@ static void declarative_space_split_areas(struct window_node *node, int gap)
 
 static bool declarative_space_bsp_add(struct window_node *root, struct window_node *leaf,
                                       uint32_t wid, enum window_node_split view_split, int gap,
-                                      const struct declarative_space_defaults *defaults)
+                                      const struct declarative_space_defaults *defaults,
+                                      enum window_node_split fit_split)
 {
     if (!root->window_count && !root->left) {
         root->window_list[0] = root->window_order[0] = wid;
@@ -1351,7 +1353,7 @@ static bool declarative_space_bsp_add(struct window_node *root, struct window_no
     if (!right) { declarative_space_free(left); return false; }
 
     enum window_node_child child = leaf->child != CHILD_NONE ? leaf->child : defaults->window_placement;
-    enum window_node_split split = leaf->split;
+    enum window_node_split split = fit_split != SPLIT_NONE ? fit_split : leaf->split;
     if (split == SPLIT_NONE) split = view_split;
     if (split == SPLIT_NONE) split = defaults->split_type;
     if (split == SPLIT_AUTO || split == SPLIT_NONE) split = leaf->area.w >= leaf->area.h ? SPLIT_Y : SPLIT_X;
@@ -1420,6 +1422,16 @@ static struct declarative_space_balance_node declarative_space_balance(struct wi
     return total;
 }
 
+static void declarative_space_update_bsp_fit_areas(struct window_node *node, int gap, float split_ratio)
+{
+    if (!node->left) return;
+    /* The live BSP update also replaces balance ratios outside [0.1, 0.9]. */
+    if (!in_range_ii(node->ratio, 0.1f, 0.9f)) node->ratio = split_ratio;
+    declarative_space_split_areas(node, gap);
+    declarative_space_update_bsp_fit_areas(node->left, gap, split_ratio);
+    declarative_space_update_bsp_fit_areas(node->right, gap, split_ratio);
+}
+
 static bool declarative_space_bsp_add_indexed(struct window_node *root,
                                                struct declarative_space_prepared_target *target,
                                                struct declarative_space_edit_context *context,
@@ -1431,13 +1443,30 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     struct declarative_space_tree_index_entry *added_entry = declarative_space_tree_find(target, wid);
     if (!added_entry || added_entry->node) return false;
     if (!root->window_count && !root->left) {
-        if (!declarative_space_bsp_add(root, NULL, wid, view_split, gap, defaults)) return false;
+        if (!declarative_space_bsp_add(root, NULL, wid, view_split, gap, defaults, SPLIT_NONE)) return false;
         added_entry->node = root;
         context->first = context->last = root;
         return declarative_space_heap_push(context, root, 0);
     }
     struct window_node *leaf = declarative_space_select_leaf(context, target, insertion_point, defaults);
     if (!leaf) return false;
+    const struct view_bsp_fit_options *fit = context->fit;
+    struct view_bsp_fit_choice choice = {0};
+    if (fit && !leaf->insert_dir) {
+        const struct window *window = fit->find_window(fit->context, wid);
+        if (!window) return false;
+        choice = view_bsp_fit_choose(root, leaf, window, fit);
+        if (choice.leaf) leaf = choice.leaf;
+        if (choice.stack) {
+            if (!declarative_space_stack_add(leaf, wid)) return false;
+            added_entry->node = leaf;
+            if (view_bsp_fit_has_area(fit->root_area)) {
+                root->area = fit->root_area;
+                declarative_space_update_bsp_fit_areas(root, gap, defaults->split_ratio);
+            }
+            return true;
+        }
+    }
     size_t depth = 0;
     for (struct window_node *at = leaf; at->parent; at = at->parent) {
         DECLARATIVE_SPACE_INDEX_OPERATION();
@@ -1445,7 +1474,7 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     }
     bool was_first = context->first == leaf, was_last = context->last == leaf;
     enum window_node_child child = leaf->child != CHILD_NONE ? leaf->child : defaults->window_placement;
-    if (!declarative_space_bsp_add(root, leaf, wid, view_split, gap, defaults)) return false;
+    if (!declarative_space_bsp_add(root, leaf, wid, view_split, gap, defaults, choice.split)) return false;
     struct window_node *old = child == CHILD_SECOND ? leaf->left : leaf->right;
     struct window_node *added = child == CHILD_SECOND ? leaf->right : leaf->left;
     for (int i = 0; i < old->window_count; ++i) {
@@ -1456,8 +1485,11 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     added_entry->node = added;
     if (was_first) context->first = leaf->left;
     if (was_last) context->last = leaf->right;
-    if (auto_balance != SPLIT_NONE) {
-        (void) declarative_space_balance(root, auto_balance);
+    if (auto_balance != SPLIT_NONE) (void) declarative_space_balance(root, auto_balance);
+    if (choice.split != SPLIT_NONE) {
+        root->area = fit->root_area;
+        declarative_space_update_bsp_fit_areas(root, gap, defaults->split_ratio);
+    } else if (auto_balance != SPLIT_NONE) {
         declarative_space_update_areas(root, gap);
     }
     return declarative_space_heap_push(context, leaf->left, depth + 1) &&
@@ -1630,6 +1662,46 @@ static int declarative_space_target_gap(const struct declarative_space_prepared_
          ? target->effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer : 0;
 }
 
+static const struct window *declarative_space_bsp_fit_find_window(void *context, uint32_t wid)
+{
+    const struct declarative_space_final_owner *owner = declarative_space_final_owner_find(context, wid);
+    return owner ? owner->window : NULL;
+}
+
+static struct view_bsp_fit_options declarative_space_bsp_fit_options(
+    struct declarative_space_preparation *preparation, const struct declarative_space_prepared_target *target,
+    const struct declarative_space_defaults *defaults)
+{
+    struct view_bsp_fit_options options = {
+        .minimum = CGSizeMake(defaults->minimum_tile_width, defaults->minimum_tile_height),
+        .split_type = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE].value.integer,
+        .placement = defaults->window_placement,
+        .split_ratio = defaults->split_ratio,
+        .auto_balance = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32,
+        .gap = declarative_space_target_gap(target),
+        .now = window_constraints_now(),
+        .find_window = declarative_space_bsp_fit_find_window,
+        .context = preparation
+    };
+    if (options.split_type == SPLIT_NONE) options.split_type = defaults->split_type;
+    if (!target->target.display) {
+        if (!view_single_window_width_is_active(target->target.view)) options.root_area = target->target.view->root->area;
+    } else {
+        const struct declarative_runtime_cell *fields = target->effective.fields;
+        CGRect bounds = target->target.display->bounds;
+        if (!view_bsp_fit_has_area(area_from_cgrect(bounds))) return options;
+        if (target->view_before.flags & VIEW_ENABLE_PADDING) {
+            options.root_area = view_padded_area(bounds, fields[DECLARATIVE_RUNTIME_SPACE_LEFT_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_RIGHT_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_BOTTOM_PADDING].value.integer);
+        } else {
+            options.root_area = view_padded_area(bounds, 0, 0, 0, 0);
+        }
+    }
+    return options;
+}
+
 static const struct declarative_space_policy *declarative_space_scaffold_policy(
     const struct declarative_space_policy *policies, size_t policy_count,
     const struct declarative_space_target *target)
@@ -1769,7 +1841,8 @@ bsp_fail:
     return false;
 }
 
-static bool declarative_space_make_scaffold_root(struct declarative_space_prepared_target *target,
+static bool declarative_space_make_scaffold_root(struct declarative_space_preparation *preparation,
+                                                  struct declarative_space_prepared_target *target,
                                                   const struct declarative_space_defaults *defaults)
 {
     struct declarative_space_defaults effective_defaults = *defaults;
@@ -1811,6 +1884,11 @@ static bool declarative_space_make_scaffold_root(struct declarative_space_prepar
             struct window_node *parent = declarative_space_tree_find(target, primary[i])->node->parent;
             if (parent) parent->child = CHILD_NONE;
         }
+    }
+    struct view_bsp_fit_options fit;
+    if (!target->layout_changed && defaults->split_overflow == SPLIT_OVERFLOW_STACK) {
+        fit = declarative_space_bsp_fit_options(preparation, target, defaults);
+        context.fit = &fit;
     }
     for (size_t i = 0; i < target->final_count; ++i) {
         uint32_t wid = target->final_wids[i];
@@ -1868,6 +1946,11 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
     if (layout == VIEW_BSP && !declarative_space_index_leaves(root, 0, &context)) {
         declarative_space_free(context.heap);
         return false;
+    }
+    struct view_bsp_fit_options fit;
+    if (layout == VIEW_BSP && defaults->split_overflow == SPLIT_OVERFLOW_STACK) {
+        fit = declarative_space_bsp_fit_options(preparation, target, defaults);
+        context.fit = &fit;
     }
     for (size_t i = 0; i < target->final_count; ++i) {
         uint32_t wid = target->final_wids[i];
@@ -1956,7 +2039,7 @@ static bool declarative_space_build_final_roots(struct declarative_space_prepara
             continue;
         }
         if (layout == VIEW_BSP && target->final_scaffold_fingerprint && target->scaffold_changed) {
-            if (!declarative_space_make_scaffold_root(target, defaults)) return false;
+            if (!declarative_space_make_scaffold_root(preparation, target, defaults)) return false;
         } else if (!target->layout_changed && layout != VIEW_FLOAT) {
             if (!declarative_space_reconcile_same_layout(preparation, target, layout, defaults)) return false;
         } else if (!declarative_space_make_converted_root(preparation, target, layout, defaults)) return false;
@@ -2176,7 +2259,8 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
     if ((mode != DECLARATIVE_SPACE_PRESERVE_RUNTIME && mode != DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD) ||
         !defaults || defaults->layout < VIEW_BSP || defaults->layout > VIEW_ACCORDION_VERTICAL ||
         defaults->accordion_padding < 0 || defaults->single_window_max_width < 0 ||
-        defaults->single_window_min_width < 0 ||
+        defaults->single_window_min_width < 0 || defaults->minimum_tile_width < 0 || defaults->minimum_tile_height < 0 ||
+        (defaults->split_overflow != SPLIT_OVERFLOW_SPLIT && defaults->split_overflow != SPLIT_OVERFLOW_STACK) ||
         !(defaults->single_window_width_ratio > 0.0f && defaults->single_window_width_ratio <= 1.0f) ||
         !isfinite(defaults->single_window_width_ratio) ||
         defaults->split_type < SPLIT_NONE || defaults->split_type > SPLIT_AUTO ||

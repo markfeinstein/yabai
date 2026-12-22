@@ -287,7 +287,12 @@ static char *declarative_test_run_config(const char *command, const char *value)
 
 TEST_FUNC(declarative_bsp_fit_runtime_set_query_and_invalid_values,
 {
-    struct space_manager saved = g_space_manager;
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
+    TEST_SAVE(g_declarative_runtime_state);
+    g_space_manager.minimum_tile_width = g_space_manager.minimum_tile_height = 0;
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_SPLIT;
     const char *keys[] = { "minimum_tile_width", "minimum_tile_height", "split_overflow" };
     const char *defaults[] = { "0\n", "0\n", "split\n" };
     const char *values[] = { "640", "480", "stack" };
@@ -307,7 +312,6 @@ TEST_FUNC(declarative_bsp_fit_runtime_set_query_and_invalid_values,
         TEST_CHECK(strcmp(out, expected[i]), 0);
         free(out);
     }
-    g_space_manager = saved;
 });
 
 static char *declarative_test_run_space_layout_surface(bool config_surface)
@@ -427,6 +431,9 @@ TEST_FUNC(declarative_runtime_preparation_covers_all_settings_without_live_mutat
 
 TEST_FUNC(declarative_command_matrix_covers_all_settings_query_invalid_and_mutation_paths,
     TEST_CHECK(sizeof(declarative_command_cases) / sizeof(declarative_command_cases[0]), DECLARATIVE_CONFIG_COUNT);
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
     TEST_SAVE(g_window_manager.disable_management);
     TEST_SAVE(g_window_manager.disable_window_sublayer_auto);
     struct declarative_animation_permission_ops permissions = { declarative_test_permission_yes, declarative_test_permission_yes, declarative_test_permission_request };
@@ -898,6 +905,9 @@ TEST_FUNC(declarative_scoped_missing_view_fails_before_query_preflight_or_batch_
 
 TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
     TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 56);
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
     bool initialized_application_table = false;
     if (!g_window_manager.application.buckets) {
         table_init(&g_window_manager.application, 23, hash_wm, compare_wm);

@@ -1406,7 +1406,10 @@ static struct area view_bsp_root_area(struct view *view)
     if (view_test_platform_ops.bsp_root_area) return view_test_platform_ops.bsp_root_area(view, view_test_platform_ops.context);
 #endif
     uint32_t did = space_display_id(view->sid);
-    return did ? view_layout_area(view, display_bounds_constrained(did, false)) : (struct area) {0};
+    if (!did) return (struct area) {0};
+    CGRect bounds = display_bounds_constrained(did, false);
+    if (!view_bsp_fit_has_area(area_from_cgrect(bounds))) return (struct area) {0};
+    return view_layout_area(view, bounds);
 }
 
 static const struct window *view_bsp_fit_find_window(void *context, uint32_t wid)
