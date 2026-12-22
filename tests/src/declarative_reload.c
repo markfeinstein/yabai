@@ -2286,7 +2286,8 @@ TEST_FUNC(declarative_display_repair_converges_after_detach_reparents_uuid_backe
     TEST_OVERRIDE(declarative_display_repair_detached, false);
     TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 1, strdup("detached-display")), true);
     TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 2, strdup("surviving-display")), true);
-    g_display_manager.last_display_id = 2;
+    TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 2, 21, 2), true);
+    TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 1, 11, 1), true);
     g_space_manager.last_space_id = 12;
 
     declarative_reload_test_set_message_ops(&ops);
@@ -2347,6 +2348,97 @@ TEST_FUNC(declarative_display_repair_converges_after_detach_reparents_uuid_backe
     buf_free(g_display_manager.labels);
     declarative_reload_test_teardown(&fixture, &saved);
     TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
+});
+
+static CFUUIDRef declarative_display_recent_live_uuid(uint32_t did)
+{
+    if (declarative_display_repair_detached && did == 2) {
+        return CFUUIDCreateFromString(NULL, CFSTR(DISPLAY_REPAIR_NEW_UUID));
+    }
+    return declarative_display_repair_label_uuid(did);
+}
+
+static uint32_t declarative_display_recent_did(CFStringRef uuid, void *context)
+{
+    return CFEqual(uuid, CFSTR(DISPLAY_REPAIR_NEW_UUID)) ? 2 : declarative_display_repair_did(uuid, context);
+}
+
+static uint32_t declarative_display_recent_selector(void)
+{
+    char argument[] = "recent\0";
+    char *cursor = argument;
+    return parse_display_selector(NULL, &cursor, g_display_manager.current_display_id, false).did;
+}
+
+TEST_FUNC(declarative_display_recovery_preserves_legacy_recent_selector_by_uuid,
+{
+    TEST_SAVE(g_event_loop);
+    TEST_SAVE(g_display_manager);
+    TEST_SAVE(g_space_manager);
+    TEST_SAVE(g_window_manager);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, declarative_display_recent_live_uuid);
+    TEST_OVERRIDE(declarative_display_repair_detached, false);
+    TEST_OVERRIDE(event_loop_topology_capture_test, declarative_uuid_repair_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, declarative_uuid_repair_skip_postcommit);
+    struct declarative_topology_fixture fixture;
+    declarative_topology_test_fixture_init(&fixture, false);
+    declarative_display_repair_set_topology(&fixture, false);
+    struct declarative_topology_capture_ops ops = declarative_topology_test_ops(&fixture);
+    ops.display_id = declarative_display_recent_did;
+    TEST_OVERRIDE(declarative_uuid_repair_fixture, &ops);
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .copy_space_uuid = declarative_topology_test_space_uuid,
+        .space_is_user = topology_fixture_view_user,
+        .update_windows = topology_fixture_skip_view_update,
+        .context = &fixture
+    }));
+    g_event_loop = (struct event_loop) {0};
+    g_display_manager = (struct display_manager) { .current_display_id = 1, .last_display_id = 1 };
+    g_space_manager = (struct space_manager) { .layout = VIEW_FLOAT, .current_space_id = 11, .last_space_id = 11 };
+    g_window_manager = (struct window_manager) {0};
+    table_init(&g_space_manager.view, 23, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
+    struct view *first = space_manager_find_view(&g_space_manager, 11);
+    struct view *second = space_manager_find_view(&g_space_manager, 12);
+    struct view *third = space_manager_find_view(&g_space_manager, 21);
+    TEST_CHECK(first && second && third, true);
+    if (third) TEST_CHECK(declarative_space_identity_valid(&third->declarative_identity), false);
+
+    TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 2, 21, 2), true);
+    TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 1, 11, 1), true);
+    TEST_CHECK(declarative_display_recent_selector(), 2U);
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), true);
+    TEST_CHECK(g_display_manager.current_display_id, 1U);
+    TEST_CHECK(declarative_display_recent_selector(), 2U);
+
+    /* The recent display survives as DID 3; a different active display reuses 2. */
+    declarative_display_repair_set_topology(&fixture, true);
+    declarative_display_repair_detached = true;
+    for (size_t i = 0; i < 2; ++i) {
+        fixture.active_displays[i][0] = fixture.active_did[i] = 2;
+    }
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), true);
+    TEST_CHECK(g_display_manager.current_display_id, 2U);
+    TEST_CHECK(declarative_display_recent_selector(), 3U);
+
+    /* Once the recent physical display detaches, use the confirmed active ID. */
+    for (size_t i = 0; i < 2; ++i) {
+        CFRelease(fixture.displays[i]);
+        CFRelease(fixture.topology[i]);
+        const void *only[] = { CFSTR(DISPLAY_REPAIR_NEW_UUID) };
+        fixture.displays[i] = CFArrayCreate(NULL, only, array_count(only), &kCFTypeArrayCallBacks);
+        fixture.topology[i] = declarative_topology_test_single_topology(CFSTR(DISPLAY_REPAIR_NEW_UUID), &(uint64_t) { 12 }, 1);
+        fixture.active_display_count[i] = 1;
+    }
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), true);
+    TEST_CHECK(declarative_display_recent_selector(), 2U);
+
+    table_for (struct view *view, g_space_manager.view, { view_destroy(view); legacy_allocation_free(view); })
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    declarative_topology_test_fixture_destroy(&fixture);
+    TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
 });
 
 #undef DISPLAY_REPAIR_DETACHED_UUID

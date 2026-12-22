@@ -2822,7 +2822,9 @@ static bool event_loop_commit_display_change(struct display_manager *dm, struct 
     if (!new_display_id || !new_space_id || new_display_id != space_display_id) return false;
 
     dm->last_display_id = dm->current_display_id;
+    memcpy(dm->last_display_uuid, dm->current_display_uuid, sizeof(dm->last_display_uuid));
     dm->current_display_id = new_display_id;
+    display_manager_read_uuid_string(new_display_id, dm->current_display_uuid);
     sm->last_space_id = sm->current_space_id;
     sm->current_space_id = new_space_id;
     return true;
@@ -4165,8 +4167,12 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
                                                                                g_display_manager.labels[i].uuid);
     }
 
-    const char *last_display_uuid = event_loop_topology_previous_display_uuid(g_display_manager.last_display_id);
+    const char *last_display_uuid = g_display_manager.last_display_uuid;
+    if (!last_display_uuid[0]) {
+        last_display_uuid = event_loop_topology_previous_display_uuid(g_display_manager.last_display_id);
+    }
     plan->mapped_last_did = declarative_topology_display_id_for_uuid(&plan->topology, last_display_uuid);
+    /* Without a surviving identity, do not trust a recycled numeric ID. */
     if (!plan->mapped_last_did) plan->mapped_last_did = plan->active_did;
     plan->mapped_last_sid = plan->active_sid;
     for (int i = 0; i < plan->space_count; ++i) {
@@ -4268,8 +4274,9 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
             buf_del(g_display_manager.labels, i);
         }
     }
-    g_display_manager.last_display_id = plan.mapped_last_did;
-    g_display_manager.current_display_id = plan.active_did;
+    display_manager_set_focus_state(&g_display_manager,
+        plan.active_did, declarative_topology_display_uuid_for_id(&plan.topology, plan.active_did),
+        plan.mapped_last_did, declarative_topology_display_uuid_for_id(&plan.topology, plan.mapped_last_did));
     g_space_manager.last_space_id = plan.mapped_last_sid;
     g_space_manager.current_space_id = plan.active_sid;
     table_free(&old_views);

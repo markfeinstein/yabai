@@ -447,11 +447,10 @@ static bool declarative_startup_bundle_prepare(struct declarative_startup_state 
     if (!declarative_install_window_manager_init(&bundle->window_manager)) return false;
     bundle->window_manager_initialized = true;
     declarative_install_space_defaults(&bundle->space_manager);
-    bundle->display_manager = (struct display_manager) {
-        .current_display_id = startup->topology.active_did,
-        .last_display_id = startup->topology.active_did,
-        .order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT
-    };
+    bundle->display_manager = (struct display_manager) { .order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT };
+    uint32_t active_did = startup->topology.active_did;
+    const char *active_uuid = declarative_topology_display_uuid_for_id(&startup->topology, active_did);
+    display_manager_set_focus_state(&bundle->display_manager, active_did, active_uuid, active_did, active_uuid);
     bundle->space_manager.current_space_id = startup->topology.active_sid;
     bundle->space_manager.last_space_id = startup->topology.active_sid;
     bundle->space_manager.did_begin = true;

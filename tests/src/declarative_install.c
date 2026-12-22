@@ -322,6 +322,8 @@ TEST_FUNC(declarative_startup_install_retains_unavailable_rules_and_dormant_poli
     TEST_CHECK(effects.sid, 0ULL);
     TEST_CHECK(rule_effects_check_flag(&effects, RULE_FOLLOW_SPACE), false);
     TEST_CHECK(fixture.observation, 4);
+    TEST_CHECK_STRING(g_display_manager.current_display_uuid, "display-a");
+    TEST_CHECK_STRING(g_display_manager.last_display_uuid, "display-a");
     uint64_t current_sids[] = { 11, 12, 22 };
     for (size_t i = 0; i < array_count(current_sids); ++i) {
         struct view *view = table_find(&g_space_manager.view, &current_sids[i]);

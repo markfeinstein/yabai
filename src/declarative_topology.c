@@ -387,6 +387,14 @@ uint32_t declarative_topology_display_id_for_uuid(const struct declarative_topol
     return did;
 }
 
+const char *declarative_topology_display_uuid_for_id(const struct declarative_topology *topology, uint32_t did)
+{
+    for (size_t i = 0; i < topology->display_count; ++i) {
+        if (topology->displays[i].did == did) return topology->displays[i].uuid;
+    }
+    return NULL;
+}
+
 /* Captured topology is in global Mission Control order, not geometry order. */
 const struct declarative_space_identity *declarative_topology_last_desktop(const struct declarative_topology *topology)
 {

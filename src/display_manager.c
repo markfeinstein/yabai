@@ -20,20 +20,35 @@ bool display_manager_query_displays(FILE *rsp, uint64_t flags)
     return true;
 }
 
-static bool display_manager_read_uuid_string(uint32_t did, char *value, CFIndex capacity)
+bool display_manager_read_uuid_string(uint32_t did, char value[DISPLAY_UUID_STRING_CAPACITY])
 {
-    if (!did) return false;
-    CFStringRef uuid = display_uuid(did);
+    value[0] = '\0';
+    CFStringRef uuid = did ? display_uuid(did) : NULL;
     if (!uuid) return false;
-    bool copied = CFStringGetCString(uuid, value, capacity, kCFStringEncodingUTF8);
+    bool copied = CFStringGetCString(uuid, value, DISPLAY_UUID_STRING_CAPACITY, kCFStringEncodingUTF8);
     CFRelease(uuid);
-    return copied && value[0];
+    if (!copied) value[0] = '\0';
+    return value[0] != '\0';
+}
+
+static void display_manager_copy_uuid_string(char dest[DISPLAY_UUID_STRING_CAPACITY], const char *source)
+{
+    if (!source || strlcpy(dest, source, DISPLAY_UUID_STRING_CAPACITY) >= DISPLAY_UUID_STRING_CAPACITY) dest[0] = '\0';
+}
+
+void display_manager_set_focus_state(struct display_manager *dm, uint32_t current_did, const char *current_uuid,
+                                     uint32_t last_did, const char *last_uuid)
+{
+    dm->current_display_id = current_did;
+    dm->last_display_id = last_did;
+    display_manager_copy_uuid_string(dm->current_display_uuid, current_uuid);
+    display_manager_copy_uuid_string(dm->last_display_uuid, last_uuid);
 }
 
 static bool display_manager_label_is_current(const struct display_label *label)
 {
-    char uuid[sizeof(label->uuid)];
-    return display_manager_read_uuid_string(label->did, uuid, sizeof(uuid)) && string_equals(label->uuid, uuid);
+    char uuid[DISPLAY_UUID_STRING_CAPACITY];
+    return display_manager_read_uuid_string(label->did, uuid) && string_equals(label->uuid, uuid);
 }
 
 bool display_manager_labels_need_remap(const struct display_manager *dm, uint32_t removed_did)
@@ -93,7 +108,7 @@ bool display_manager_set_label_for_display(struct display_manager *dm, uint32_t 
     /* A numeric display ID can be reused after detach. Do not bind an
      * imperative label if its physical display cannot be identified. */
     struct display_label replacement = { .did = did, .label = label };
-    if (!display_manager_read_uuid_string(did, replacement.uuid, sizeof(replacement.uuid))) return false;
+    if (!display_manager_read_uuid_string(did, replacement.uuid)) return false;
 
     bool replaces_existing = false;
     for (int i = 0; i < buf_len(dm->labels); ++i) {
@@ -541,8 +556,10 @@ bool display_manager_observe(void)
 
 bool display_manager_begin(struct display_manager *dm)
 {
-    dm->current_display_id = display_manager_active_display_id();
-    dm->last_display_id = dm->current_display_id;
+    uint32_t did = display_manager_active_display_id();
+    char uuid[DISPLAY_UUID_STRING_CAPACITY];
+    display_manager_read_uuid_string(did, uuid);
+    display_manager_set_focus_state(dm, did, uuid, did, uuid);
     dm->order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT;
     dm->mode = EXTERNAL_BAR_OFF;
     dm->top_padding = 0;

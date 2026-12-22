@@ -3246,9 +3246,19 @@ TEST_FUNC(window_minimize_events_resolve_stable_ids,
     table_free(&g_window_manager.window_lost_focused_event);
 });
 
+static CFUUIDRef display_change_test_copy_uuid(uint32_t did)
+{
+    return did == 3 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000003")) : NULL;
+}
+
 TEST_FUNC(display_change_rejects_invalid_pairs_before_commit,
 {
-    struct display_manager dm = { .last_display_id = 1, .current_display_id = 2 };
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_change_test_copy_uuid);
+    struct display_manager dm = {
+        .last_display_id = 1, .current_display_id = 2,
+        .last_display_uuid = "00000000-0000-0000-0000-000000000001",
+        .current_display_uuid = "00000000-0000-0000-0000-000000000002"
+    };
     struct space_manager sm = { .last_space_id = 10, .current_space_id = 20 };
 
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 0, 30, 0), false);
@@ -3256,12 +3266,16 @@ TEST_FUNC(display_change_rejects_invalid_pairs_before_commit,
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 3, 30, 4), false);
     TEST_CHECK(dm.last_display_id, 1U);
     TEST_CHECK(dm.current_display_id, 2U);
+    TEST_CHECK(strcmp(dm.last_display_uuid, "00000000-0000-0000-0000-000000000001"), 0);
+    TEST_CHECK(strcmp(dm.current_display_uuid, "00000000-0000-0000-0000-000000000002"), 0);
     TEST_CHECK(sm.last_space_id, 10ULL);
     TEST_CHECK(sm.current_space_id, 20ULL);
 
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 3, 30, 3), true);
     TEST_CHECK(dm.last_display_id, 2U);
     TEST_CHECK(dm.current_display_id, 3U);
+    TEST_CHECK(strcmp(dm.last_display_uuid, "00000000-0000-0000-0000-000000000002"), 0);
+    TEST_CHECK(strcmp(dm.current_display_uuid, "00000000-0000-0000-0000-000000000003"), 0);
     TEST_CHECK(sm.last_space_id, 20ULL);
     TEST_CHECK(sm.current_space_id, 30ULL);
 });
