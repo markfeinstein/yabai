@@ -78,6 +78,55 @@ TEST_FUNC(hotkey_config_supports_layout_keys_extended_names_and_modifiers,
     hotkey_test_layout_keycode_for_character = NULL;
 })
 
+TEST_FUNC(hotkey_config_validates_exact_application_action_targets,
+{
+    const char *types[] = {"focus_or_launch", "focus_or_hide", "cycle", "summon", "new_window"};
+    struct { const char *fields; const char *error_field; enum declarative_error_stage stage; } targets[] = {
+        {",\"bundle_id\":\"com.example.App-2\"", NULL},
+        {"", "bundle_id"},
+        {",\"bundle_id\":42", "bundle_id"},
+        {",\"bundle_id\":\"\"", "bundle_id"},
+        {",\"bundle_id\":\"com.example.*\"", "bundle_id"},
+        {",\"bundle_id\":\"com.example.App\\u0000.Other\"", "bundle_id", DECLARATIVE_ERROR_JSONC},
+        {",\"bundle_id\":\"com.example.App \"", "bundle_id"},
+        {",\"bundle_id\":\".-\"", "bundle_id"},
+        {",\"bundle_id\":\"/Applications/Example.app\"", "bundle_id"},
+        {",\"bundle_id\":\"com.example.App\",\"arguments\":[\"ignored\"]", "<unknown>"},
+        {",\"bundle_id\":\"com.example.App\",\"name\":\"App\"", "<unknown>"}
+    };
+    for (size_t i = 0; i < array_count(types); ++i) {
+        for (size_t j = 0; j < array_count(targets); ++j) {
+            char json[512];
+            snprintf(json, sizeof(json),
+                     "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{"
+                     "\"disposition\":\"consume\",\"action\":{\"type\":\"%s\"%s}}]}]}}", types[i], targets[j].fields);
+            struct declarative_config_model *model = NULL;
+            struct declarative_error error = {0};
+            const char *field = targets[j].error_field;
+            TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json),
+                                                      "app-actions.jsonc", &model, &error), !field);
+            if (field) {
+                char path[128];
+                snprintf(path, sizeof(path), "$.keyboard.bindings[0].cases[0].action.%s", field);
+                TEST_CHECK(strcmp(error.json_path, path), 0);
+                TEST_CHECK(error.stage, targets[j].stage ? targets[j].stage : DECLARATIVE_ERROR_SCHEMA);
+                TEST_CHECK(model == NULL, true);
+            }
+            if (model) {
+                const struct hotkey_action *action = model->keyboard.bindings[0].cases[0].actions;
+                struct hotkey_action comparison = *action;
+                TEST_CHECK(declarative_reload_action_equal(action, &comparison), true);
+                comparison.data.application.bundle_id[0] = 'C';
+                TEST_CHECK(declarative_reload_action_equal(action, &comparison), false);
+                comparison = *action;
+                comparison.data.application.action = (comparison.data.application.action + 1) % HOTKEY_APPLICATION_ACTION_COUNT;
+                TEST_CHECK(declarative_reload_action_equal(action, &comparison), false);
+                declarative_config_destroy(model);
+            }
+        }
+    }
+})
+
 TEST_FUNC(hotkey_config_rejects_versions_conflicts_conditions_actions_and_modes,
 {
     struct path_case { const char *json; const char *path; } cases[] = {

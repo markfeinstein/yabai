@@ -13,6 +13,7 @@
 #define HOTKEY_MAX_ACTIONS 16u
 #define HOTKEY_MAX_SERVICE_LABEL_BYTES 127u
 #define HOTKEY_MAX_COMMAND_BYTES 1024u
+#define HOTKEY_MAX_BUNDLE_ID_BYTES 255u
 
 #define HOTKEY_TRANSITION_NONE    (-2)
 #define HOTKEY_TRANSITION_DEFAULT (-1)
@@ -77,8 +78,32 @@ enum hotkey_action_type
     HOTKEY_ACTION_RELOAD_CONFIGURATION,
     HOTKEY_ACTION_RESTART_SERVICE,
     HOTKEY_ACTION_YABAI_COMMAND,
-    HOTKEY_ACTION_SYNTHESIZE_KEY
+    HOTKEY_ACTION_SYNTHESIZE_KEY,
+    HOTKEY_ACTION_APPLICATION
 };
+
+enum hotkey_application_action
+{
+    HOTKEY_APPLICATION_FOCUS_OR_LAUNCH,
+    HOTKEY_APPLICATION_FOCUS_OR_HIDE,
+    HOTKEY_APPLICATION_CYCLE,
+    HOTKEY_APPLICATION_SUMMON,
+    HOTKEY_APPLICATION_NEW_WINDOW,
+    HOTKEY_APPLICATION_ACTION_COUNT
+};
+
+static inline const char *hotkey_application_action_name(enum hotkey_application_action action)
+{
+    switch (action) {
+    case HOTKEY_APPLICATION_FOCUS_OR_LAUNCH: return "focus_or_launch";
+    case HOTKEY_APPLICATION_FOCUS_OR_HIDE: return "focus_or_hide";
+    case HOTKEY_APPLICATION_CYCLE: return "cycle";
+    case HOTKEY_APPLICATION_SUMMON: return "summon";
+    case HOTKEY_APPLICATION_NEW_WINDOW: return "new_window";
+    case HOTKEY_APPLICATION_ACTION_COUNT: break;
+    }
+    return NULL;
+}
 
 enum hotkey_adaptive_resize
 {
@@ -127,6 +152,10 @@ struct hotkey_action
         struct { char label[HOTKEY_MAX_SERVICE_LABEL_BYTES + 1]; } restart_service;
         struct { uint16_t length; char bytes[HOTKEY_MAX_COMMAND_BYTES]; } yabai_command;
         struct hotkey_keystroke synthesize_key;
+        struct {
+            enum hotkey_application_action action;
+            char bundle_id[HOTKEY_MAX_BUNDLE_ID_BYTES + 1];
+        } application;
     } data;
 };
 

@@ -207,6 +207,8 @@ static bool hotkey_robust_focus_window_direction(enum hotkey_direction direction
     return hotkey_await_focus(best);
 }
 
+#include "hotkey_application.m"
+
 static bool hotkey_warp_window_direction(enum hotkey_direction direction)
 {
     struct window *window = window_manager_focused_window(&g_window_manager);
@@ -493,6 +495,8 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         return hotkey_execute_yabai_command(action);
     case HOTKEY_ACTION_SYNTHESIZE_KEY:
         return hotkey_post_synthetic_keystroke(action->data.synthesize_key);
+    case HOTKEY_ACTION_APPLICATION:
+        return hotkey_execute_application_action(action->data.application.action, action->data.application.bundle_id);
     }
     return false;
 }

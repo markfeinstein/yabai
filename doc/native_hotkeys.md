@@ -225,6 +225,11 @@ Supported primitives and workflows are:
 | `restart_service` | `label` | Spawn `/bin/launchctl kickstart -k gui/UID/LABEL`; launchd owns replacement. |
 | `yabai_command` | `arguments` | Execute any ordinary yabai message in process, without a client subprocess; arguments start with the domain. |
 | `synthesize_key` | key/keycode and modifiers | Post a tagged synthetic chord to the active GUI session. |
+| `focus_or_launch` | `bundle_id` | Focus a running app or queue an asynchronous launch. |
+| `focus_or_hide` | `bundle_id` | Hide the app if it is frontmost; otherwise focus it if running. |
+| `cycle` | `bundle_id` | Focus the next eligible window of a running app. |
+| `summon` | `bundle_id` | Focus an eligible existing window on the active Desktop, moving it there if necessary. |
+| `new_window` | `bundle_id` | Ask an already-running app to make a window via a native Apple event. |
 
 Directions are `west`, `south`, `north`, and `east`. Adaptive resize directions
 also include `shrink` and `grow`. Resize handles are `top`, `bottom`, `left`,
@@ -255,6 +260,67 @@ The frontmost bundle identifier and display name are refreshed from
 No arbitrary typed key data or unrelated keyboard activity is logged.
 
 ## Higher-level behavior
+
+### Application actions
+
+These actions take only `type` and `bundle_id`. The identifier is required,
+case-sensitive, and must contain 1–255 ASCII letters, digits, hyphens, or
+periods, including at least one letter or digit. Display names, paths, glob
+patterns, and command arguments are not accepted. For example:
+
+```jsonc
+"action": { "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }
+```
+
+If multiple processes have that exact identifier, yabai targets the frontmost
+matching process, or the lowest matching PID when none is frontmost. To focus a
+window, yabai prefers an eligible window on the active Space, then one on a
+visible Space on another display, then one on another Space. Within each group,
+it prefers the app's last AX-focused window, then yabai's previously focused
+window, then the lowest window ID. Candidates must be tracked and eligible
+under the normal window rules, with known Space membership. Window selection
+skips minimized, ordered-out, and scratchpad windows. Focusing a window is
+verified against actual Accessibility focus; an unconfirmed focus fails and
+does not launch another instance. Native fullscreen windows can be focused
+and cycled normally when macOS permits it; these actions do not toggle
+fullscreen or explicitly switch Spaces.
+
+- `focus_or_launch` launches only if the app is not running. For a hidden app,
+  or one with no eligible window, the two focus actions instead unhide (if
+  needed) and activate the running app, verifying its PID became frontmost.
+  They do not explicitly deminimize, reopen, or create windows.
+- `focus_or_hide` sends a hide request only to the currently frontmost matching
+  app. If the app is not running, the action fails without launching it.
+- `cycle` starts with the usual focus preference if there is no eligible
+  focused window of the target app. Otherwise it visits eligible windows in
+  ascending window-ID order with wraparound, regardless of Space. A single
+  eligible window focuses normally and stays focused on subsequent presses.
+- `summon` uses the same preference among summonable windows. Its destination
+  is the active user Desktop. If the window is already there it only focuses
+  it. Otherwise the window must belong to one user Desktop and not be sticky
+  or in native fullscreen. The normal Space move path preserves tiling and
+  rule settings; yabai reads back actual destination membership before raising
+  the window. A failed or unverified move stops the action without focusing
+  the window or attempting a second move. Summon does not override rules on
+  newly created windows or change any Space settings.
+- `cycle` and `summon` fail without side effects if the app is not running, is
+  hidden, or has no eligible window.
+- `new_window` sends only the standard Apple-event “make window” request to
+  the matching running process. New window creation is app-dependent; success
+  means the app acknowledged the request, not that a window is already
+  visible. No launch, reopen, focus, or synthetic shortcut is used as a
+  fallback. An unsupported request, denied or missing macOS Automation
+  permission, or a missing reply fails without prompting or retrying. The
+  bounded reply wait runs on the action worker, never the main or tap thread.
+
+Launches use macOS's async application-open API and do not request a new
+instance. Repeated requests for the same bundle ID while a launch is pending
+are coalesced. Success in an action sequence means the launch was queued (or
+already pending); subsequent actions do not wait for the app, a window, or
+focus. The completion owns its identifier independently of the current
+keymap and releases pending-launch state even when macOS reports an error.
+Use `"repeat": false` for app toggles or window creation to avoid repeated
+requests when a key is held.
 
 ### Robust focus
 
@@ -348,6 +414,8 @@ Automated tests cover:
 - synchronous mode entry/exit, capture-unbound behavior, and synthetic-event
   recursion avoidance;
 - ordered action execution and stop-on-failure semantics;
+- application action validation, reload ownership, inspector descriptions,
+  focus and Space verification, and native requests using mocks;
 - complete repository core tests and Apple Silicon debug compilation.
 
 Real macOS acceptance should use the signed application bundle, with skhd

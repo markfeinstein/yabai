@@ -207,6 +207,28 @@ static bool hotkey_service_label_valid(NSString *label)
     return true;
 }
 
+static bool hotkey_copy_action_bundle_id(id value, char out[HOTKEY_MAX_BUNDLE_ID_BYTES + 1])
+{
+    if (![value isKindOfClass:[NSString class]]) return false;
+    const char *text = [value UTF8String];
+    size_t length = text ? strlen(text) : 0;
+    if (!length || length > HOTKEY_MAX_BUNDLE_ID_BYTES ||
+        length != [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return false;
+
+    bool has_alphanumeric = false;
+    for (size_t i = 0; i < length; ++i) {
+        char c = text[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            has_alphanumeric = true;
+        } else if (c != '.' && c != '-') {
+            return false;
+        }
+    }
+    if (!has_alphanumeric) return false;
+    memcpy(out, text, length + 1);
+    return true;
+}
+
 static bool convert_hotkey_action(struct model_builder *b, id object, struct hotkey_action *out, const char *base)
 {
     if (![object isKindOfClass:[NSDictionary class]])
@@ -378,6 +400,18 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
         out->type = HOTKEY_ACTION_SYNTHESIZE_KEY;
         if (!convert_hotkey_keycode(b, action, base, &out->data.synthesize_key, false)) return false;
     } else {
+        for (int i = 0; i < HOTKEY_APPLICATION_ACTION_COUNT; ++i) {
+            if (![type isEqualToString:@(hotkey_application_action_name(i))]) continue;
+            const char *keys[] = {"type", "bundle_id"};
+            if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
+            json_path_format(path, sizeof(path), "%s.bundle_id", base);
+            if (!hotkey_copy_action_bundle_id(action[@"bundle_id"], out->data.application.bundle_id)) {
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid application action bundle identifier");
+            }
+            out->type = HOTKEY_ACTION_APPLICATION;
+            out->data.application.action = i;
+            return true;
+        }
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "unknown keyboard action");
     }
     return true;

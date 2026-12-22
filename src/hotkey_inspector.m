@@ -175,6 +175,11 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
     case HOTKEY_ACTION_SYNTHESIZE_KEY:
         return @{@"type": @"synthesize_key", @"keycode": @(action->data.synthesize_key.keycode),
                  @"modifiers": hotkey_inspector_modifiers(action->data.synthesize_key.modifiers)};
+    case HOTKEY_ACTION_APPLICATION: {
+        const char *type = hotkey_application_action_name(action->data.application.action);
+        if (type) return @{@"type": @(type), @"bundle_id": @(action->data.application.bundle_id)};
+        break;
+    }
     }
     return @{@"type": @"unknown"};
 }

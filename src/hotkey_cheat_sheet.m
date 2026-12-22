@@ -67,7 +67,7 @@ static NSString *hotkey_cheat_sheet_action(NSDictionary *action, NSString *(^key
 
     NSString *type = [action[@"type"] stringByReplacingOccurrencesOfString:@"_" withString:@" "];
     NSMutableArray *parts = [NSMutableArray arrayWithObject:type];
-    for (NSString *parameter in @[@"direction", @"layout", @"index", @"handle", @"dx", @"dy", @"delta", @"degrees", @"label"]) {
+    for (NSString *parameter in @[@"direction", @"layout", @"index", @"handle", @"dx", @"dy", @"delta", @"degrees", @"label", @"bundle_id"]) {
         if (action[parameter]) [parts addObject:[action[parameter] description]];
     }
     if ([action[@"robust"] boolValue]) [parts addObject:@"(robust)"];

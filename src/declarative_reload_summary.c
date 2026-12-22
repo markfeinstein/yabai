@@ -181,6 +181,9 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
     case HOTKEY_ACTION_SYNTHESIZE_KEY:
         return declarative_reload_keystroke_equal(a->data.synthesize_key,
                                                   b->data.synthesize_key);
+    case HOTKEY_ACTION_APPLICATION:
+        return a->data.application.action == b->data.application.action &&
+               strcmp(a->data.application.bundle_id, b->data.application.bundle_id) == 0;
     case HOTKEY_ACTION_TOGGLE_FLOATING:
     case HOTKEY_ACTION_TOGGLE_ZOOM_FULLSCREEN:
     case HOTKEY_ACTION_BALANCE_SPACE:
