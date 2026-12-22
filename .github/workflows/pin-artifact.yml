@@ -17,7 +17,7 @@ concurrency:
 jobs:
   pin:
     name: Pin ${{ inputs.tag }}
-    runs-on: xcode-27
+    runs-on: ${{ github.run_attempt == '2' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 45
     permissions:
       contents: write

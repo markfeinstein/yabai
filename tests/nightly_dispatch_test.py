@@ -74,6 +74,104 @@ class NightlyDispatchTests(unittest.TestCase):
         self.assertIsNone(self.run_dispatch(active=True))
 
 
+class RunnerRecoveryTests(unittest.TestCase):
+    # Jobs and annotations shaped like Actions attempt 3 of run 51081371743.
+    def replay(self, stage="sign", attempt=1, patch=None, annotation=True, stale=False,
+               first_build="cancelled", extra_job=None, ref=None):
+        release = stage != "pin"
+        workflow = "release.yml" if release else "pin-artifact.yml"
+        primary = {"id": 157811817260, "status": "completed", "conclusion": "cancelled",
+                   "name": {"build": "Build unsigned application", "sign": "Sign, notarize, and publish application",
+                            "pin": "Pin " + TAG}[stage],
+                   "labels": ["macos-26" if attempt == 2 else "xcode-27"],
+                   "runner_id": 0, "runner_name": "", "steps": [],
+                   "check_run_url": "https://api.github.com/repos/markfeinstein/yabai/check-runs/157811817260"}
+        primary.update(patch or {})
+        unassigned = {"annotation_level": "failure",
+                      "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+        run = {"status": "completed", "run_attempt": attempt + int(stale), "conclusion": "failure"}
+        jobs = [primary]
+        if stage == "sign":
+            jobs.append({"name": "Build unsigned application", "conclusion": "success"})
+        if extra_job:
+            jobs.append(extra_job)
+        script = (WORKFLOW.parent / "runner-recovery.yml").read_text(encoding="utf-8")
+        script = textwrap.dedent(script.split("        run: |\n", 1)[1])
+        mock = r'''
+            gh() {
+                case "$*" in
+                    "api repos/markfeinstein/yabai/actions/runs/42/attempts/$ATTEMPT/jobs?per_page=100")
+                        printf '%s\n' "$JOBS" ;;
+                    'api repos/markfeinstein/yabai/actions/runs/42/attempts/1/jobs?per_page=100')
+                        printf '%s\n' "$FIRST" ;;
+                    'api repos/markfeinstein/yabai/check-runs/157811817260/annotations')
+                        printf '%s\n' "$ANNOTATIONS" ;;
+                    'api repos/markfeinstein/yabai/actions/runs/42')
+                        printf '%s\n' "$RUN" ;;
+                    'api --method POST repos/markfeinstein/yabai/actions/jobs/157811817260/rerun')
+                        echo retry >> "$CAPTURE" ;;
+                    *) echo "unexpected request: $*" >&2; exit 1 ;;
+                esac
+            }
+            sleep() { :; }
+        '''
+        with tempfile.TemporaryDirectory(prefix="runner-recovery-") as temp:
+            capture = Path(temp) / "requests"
+            result = subprocess.run(["bash", "-c", mock + script], timeout=5, text=True, capture_output=True,
+                                    env=dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY="markfeinstein/yabai",
+                                             RUN_ID="42", ATTEMPT=str(attempt), RUN=json.dumps(run),
+                                             WORKFLOW=".github/workflows/" + workflow,
+                                             SOURCE_REF=ref or (TAG if release else "main"), DEFAULT_BRANCH="main",
+                                             JOBS=json.dumps({"jobs": jobs}), CAPTURE=str(capture),
+                                             FIRST=json.dumps({"jobs": [{"name": "Build unsigned application",
+                                                                        "conclusion": first_build}]}),
+                                             ANNOTATIONS=json.dumps([unassigned] if annotation else [])))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return capture.read_text().splitlines() if capture.exists() else []
+
+    def test_retry_only_the_unassigned_job(self):
+        for stage in ["build", "sign", "pin"]:
+            with self.subTest(stage=stage):
+                self.assertEqual(self.replay(stage), ["retry"])
+        self.assertEqual(self.replay("sign", attempt=2), ["retry"])
+
+    def test_refuse_replay_and_bound_attempts(self):
+        for patch in ({"runner_id": 42}, {"runner_name": "hosted"}, {"steps": [{"name": "Sign"}]},
+                      {"conclusion": "failure"}, {"name": "Another job"}, {"labels": ["self-hosted"]}):
+            with self.subTest(patch=patch):
+                self.assertEqual(self.replay(patch=patch), [])
+        self.assertEqual(self.replay(annotation=False), [])
+        self.assertEqual(self.replay(stale=True), [])
+        self.assertEqual(self.replay("build", attempt=2), [])
+        self.assertEqual(self.replay("pin", attempt=2), [])
+        self.assertEqual(self.replay("sign", attempt=3), [])
+        self.assertEqual(self.replay("sign", attempt=2, first_build="success"), [])
+        self.assertEqual(self.replay(extra_job={"conclusion": "failure"}), [])
+        self.assertEqual(self.replay(ref="main"), [])
+        self.assertEqual(self.replay("pin", ref="feature"), [])
+
+    def test_signing_rerun_checks_publication_before_touching_the_artifact(self):
+        workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        signing = workflow.split("\n  sign:\n", 1)[1].split("      - name: Download unsigned application", 1)[0]
+        self.assertIn("REQUIRE_UNPUBLISHED: 'true'", signing)
+        self.assertIn("run: *check-release", signing)
+        guard = textwrap.dedent(workflow.split("run: &check-release |\n", 1)[1].split("\n\n", 1)[0])
+        mock = r'''
+            gh() {
+                printf 'HTTP/2.0 %s\n' "$STATUS"
+                test "$STATUS" = 200
+            }
+        '''
+        for status, expected in [(200, 1), (404, 0), (503, 1)]:
+            with self.subTest(status=status):
+                result = subprocess.run(["bash", "-c", mock + guard], timeout=5, capture_output=True,
+                                        env=dict(PATH=os.environ["PATH"], REQUIRE_UNPUBLISHED="true",
+                                                 STATUS=str(status), GITHUB_REPOSITORY="markfeinstein/yabai",
+                                                 GITHUB_OUTPUT=os.devnull, GITHUB_STEP_SUMMARY=os.devnull,
+                                                 RELEASE_TAG=TAG))
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+
 class ReleaseAutomationTests(unittest.TestCase):
     def release_step(self, name):
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")

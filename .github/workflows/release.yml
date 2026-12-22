@@ -34,7 +34,7 @@ jobs:
     steps:
       - name: Check for existing GitHub release
         id: release
-        run: |
+        run: &check-release |
           set -euo pipefail
           : "${RELEASE_TAG:?missing release tag}"
           response=$(mktemp)
@@ -42,9 +42,13 @@ jobs:
           if gh api --include \
             "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
             > "$response" 2>&1; then
+            if [[ "${REQUIRE_UNPUBLISHED:-false}" == true ]]; then
+              echo "Release $RELEASE_TAG already exists; refusing to sign again. Retry pin-artifact.yml if needed." >&2
+              exit 1
+            fi
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             echo "Release \`$RELEASE_TAG\` is already published; build and signing jobs will be skipped." >> "$GITHUB_STEP_SUMMARY"
-          elif grep -Eq '^HTTP/[0-9.]+ 404 ' "$response"; then
+          elif grep -Eq '^HTTP/[0-9.]+ 404([[:space:]]|$)' "$response"; then
             echo "already_published=false" >> "$GITHUB_OUTPUT"
             echo "Release \`$RELEASE_TAG\` is not published; continuing with the protected release." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -53,34 +57,25 @@ jobs:
             exit 1
           fi
 
-  # Hosted macOS 26 arm64 jobs can remain queued until GitHub cancels them,
-  # which marks the whole workflow failed even when a fallback passes. Build
-  # on the available macOS 27 arm64 image; the 26.0 deployment target keeps
-  # the binary compatible with macOS 26.
-  build-macos-26:
-    name: Build unsigned application (macOS 27 primary)
+  # runner-recovery.yml can retry one unassigned job per stage. A third
+  # attempt is possible only when both build and signing needed recovery.
+  build:
+    name: Build unsigned application
     needs: check-release
-    if: ${{ needs.check-release.outputs.already_published != 'true' }}
-    runs-on: xcode-27
-    continue-on-error: true
+    if: ${{ needs.check-release.outputs.already_published == 'false' }}
+    runs-on: ${{ github.run_attempt == '2' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-    outputs: &build-outputs
-      started: ${{ steps.runner.outputs.started }}
-      passed: ${{ steps.result.outputs.passed }}
+    outputs:
       release_tag: ${{ steps.version.outputs.release_tag }}
       channel: ${{ steps.version.outputs.channel }}
       base_version: ${{ steps.version.outputs.base_version }}
       build_version: ${{ steps.version.outputs.build_version }}
       bundle_version: ${{ steps.version.outputs.bundle_version }}
-    steps: &build-steps
-      - name: Record runner acquisition
-        id: runner
-        run: echo "started=true" >> "$GITHUB_OUTPUT"
-
+    steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,73 +214,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Record success
-        id: result
-        run: echo "passed=true" >> "$GITHUB_OUTPUT"
-
-  build-macos-27:
-    name: Build unsigned application (macOS 27 retry)
-    needs:
-      - check-release
-      - build-macos-26
-    if: ${{ !cancelled() && needs.check-release.outputs.already_published != 'true' && needs.build-macos-26.outputs.started != 'true' }}
-    # Preview GitHub-hosted macOS 27 arm64 image; see .github/actionlint.yaml.
-    runs-on: xcode-27
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-    outputs: *build-outputs
-    steps: *build-steps
-
-  build:
-    name: Select unsigned application build
-    needs:
-      - check-release
-      - build-macos-26
-      - build-macos-27
-    if: ${{ !cancelled() && needs.check-release.outputs.already_published != 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      release_tag: ${{ steps.select.outputs.release_tag }}
-      channel: ${{ steps.select.outputs.channel }}
-      base_version: ${{ steps.select.outputs.base_version }}
-      build_version: ${{ steps.select.outputs.build_version }}
-      bundle_version: ${{ steps.select.outputs.bundle_version }}
-    steps:
-      - name: Require one passing build
-        id: select
-        env:
-          PRIMARY: ${{ toJSON(needs.build-macos-26.outputs) }}
-          FALLBACK: ${{ toJSON(needs.build-macos-27.outputs) }}
-        run: |
-          set -euo pipefail
-          if [ "$(jq -r '.started // ""' <<<"$PRIMARY")" = true ]; then
-            selected=$PRIMARY
-            label="macOS 27 primary"
-          else
-            selected=$FALLBACK
-            label="macOS 27 retry (primary runner unavailable)"
-          fi
-          if [ "$(jq -r '.passed // ""' <<<"$selected")" != true ]; then
-            echo "The $label build did not pass." >&2
-            exit 1
-          fi
-          for key in release_tag channel base_version build_version bundle_version; do
-            value=$(jq -r --arg key "$key" '.[$key] // ""' <<<"$selected")
-            test -n "$value"
-            echo "$key=$value" >> "$GITHUB_OUTPUT"
-          done
-          echo "Using the unsigned application built on $label." >> "$GITHUB_STEP_SUMMARY"
-
   sign:
     name: Sign, notarize, and publish application
     needs: build
-    # The unused runner job may be skipped even when build selected a valid artifact.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
-    runs-on: xcode-27
+    runs-on: ${{ github.run_attempt == '2' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 70
     environment:
       name: ${{ needs.build.outputs.channel == 'nightly' && 'nightly-signing' || 'release-signing' }}
@@ -303,6 +235,14 @@ jobs:
       BUILD_VERSION: ${{ needs.build.outputs.build_version }}
       BUNDLE_VERSION: ${{ needs.build.outputs.bundle_version }}
     steps:
+      # Job-only reruns do not repeat check-release. Stop before using the
+      # artifact or submitting anything to Apple if publication already won.
+      - name: Check release again before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUIRE_UNPUBLISHED: 'true'
+        run: *check-release
+
       - name: Download unsigned application
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -698,10 +638,7 @@ jobs:
 
   pin-artifact:
     name: Dispatch Home Manager artifact pin
-    needs:
-      - build
-      - sign
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sign.result == 'success' }}
+    needs: [build, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

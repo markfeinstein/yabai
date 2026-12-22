@@ -1,0 +1,101 @@
+name: Recover unassigned release runners
+
+on:
+  workflow_run:
+    workflows: [signed-release, pin-home-manager-artifact]
+    types: [completed]
+
+permissions: {}
+
+# A cancelled job can leave an entire run red even if a sibling succeeds.
+# Rerun that job and its dependents instead, preserving upstream artifacts.
+concurrency:
+  group: runner-recovery-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'failure' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+          github.event.workflow_run.run_attempt <= 2 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # Never check out or execute the triggering revision, or read its artifacts.
+      - name: Retry only a confirmed hosted-runner allocation failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.path }}
+          SOURCE_REF: ${{ github.event.workflow_run.head_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          skip() { echo "No automatic retry: $1"; exit 0; }
+          case "$WORKFLOW" in
+            .github/workflows/release.yml)
+              [[ "$SOURCE_REF" =~ ^(nightly-[0-9]{8}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || skip 'not a release tag'
+              ;;
+            .github/workflows/pin-artifact.yml)
+              [[ "$SOURCE_REF" == "$DEFAULT_BRANCH" ]] || skip 'pin not on default branch'
+              ;;
+            *) skip 'unexpected workflow' ;;
+          esac
+
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          case "$ATTEMPT" in
+            1) label=xcode-27 ;;
+            2) label=macos-26 ;;
+            *) skip 'attempt limit reached' ;;
+          esac
+          jobs=$(gh api "$run/attempts/$ATTEMPT/jobs?per_page=100")
+          job=$(jq -c --arg label "$label" '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | select(length == 1) | first
+            | select(.status == "completed" and .conclusion == "cancelled" and
+                     .labels == [$label] and .runner_id == 0 and .runner_name == "" and .steps == [])
+          ' <<<"$jobs")
+          [[ -n "$job" ]] || skip 'no unique unassigned job'
+          name=$(jq -er .name <<<"$job")
+          if [[ "$WORKFLOW" == .github/workflows/release.yml ]]; then
+            # Excludes older tag workflows that already have their own retry jobs.
+            jq -e 'any(.jobs[]; .name == "Build unsigned application")' <<<"$jobs" >/dev/null || skip 'legacy release'
+            case "$name" in
+              'Build unsigned application') [[ "$ATTEMPT" == 1 ]] || skip 'build already retried' ;;
+              'Sign, notarize, and publish application')
+                if [[ "$ATTEMPT" == 2 ]]; then
+                  first=$(gh api "$run/attempts/1/jobs?per_page=100")
+                  jq -e 'any(.jobs[]; .name == "Build unsigned application" and .conclusion == "cancelled")' \
+                    <<<"$first" >/dev/null || skip 'signing already retried'
+                fi ;;
+              *) skip 'not a release stage' ;;
+            esac
+          else
+            [[ "$ATTEMPT" == 1 && "$name" =~ ^Pin\ (nightly-[0-9]{8}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || skip 'not an initial pin'
+          fi
+
+          job_id=$(jq -er '.id | numbers' <<<"$job")
+          check_id=$(jq -er '.check_run_url | capture("/check-runs/(?<id>[0-9]+)$").id' <<<"$job")
+          # Annotations can lag completion. Retry only the read, never the POST.
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$check_id/annotations" | jq -e '
+              any(.[]; .annotation_level == "failure" and
+                       .message == "The job was not acquired by Runner of type hosted even after multiple attempts")
+            ' >/dev/null; then
+              current=$(gh api "$run")
+              jq -e --argjson attempt "$ATTEMPT" '
+                .run_attempt == $attempt and .status == "completed" and .conclusion == "failure"
+              ' <<<"$current" >/dev/null || skip 'stale completion event'
+              echo "Retrying unassigned job $job_id in run $RUN_ID after attempt $ATTEMPT."
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/rerun"
+              exit 0
+            fi
+          done
+          skip 'no hosted-runner allocation failure annotation'
