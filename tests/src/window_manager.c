@@ -1703,8 +1703,9 @@ static void transfer_test_observe_node_flush(struct window_node *node, void *con
 TEST_FUNC(single_root_transfer_capacity_is_atomic_and_max_minus_one_commits,
 {
     const enum view_type layouts[] = {
-        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL
+        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL, VIEW_COLUMNS, VIEW_ROWS
     };
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
     struct table saved_managed = g_window_manager.managed_window;
     enum purify_mode saved_purify = g_window_manager.purify_mode;
     uint64_t saved_generation = declarative_installed.generation;
@@ -1740,9 +1741,12 @@ TEST_FUNC(single_root_transfer_capacity_is_atomic_and_max_minus_one_commits,
         };
         for (int i = 0; i < NODE_MAX_WINDOW_COUNT; ++i) {
             dst_root.window_list[i] = (uint32_t) (1000 + layout_index * 100 + i);
-            dst_root.window_order[i] = dst_root.window_list[NODE_MAX_WINDOW_COUNT - 1 - i];
+            dst_root.window_order[i] = dst_root.window_list[i];
             dst_root.window_area[i] = (struct area) { i, i + 1, i + 2, i + 3 };
         }
+        /* Keep the focus order distinct from slot order at both capacities. */
+        dst_root.window_order[0] = dst_root.window_list[1];
+        dst_root.window_order[1] = dst_root.window_list[0];
         struct view src = { .sid = 101 + layout_index, .layout = VIEW_BSP, .root = &src_root,
                             .insertion_point = window.id, .window_gap = 7 };
         struct view dst = { .sid = 201 + layout_index, .layout = layouts[layout_index], .root = &dst_root,
@@ -1788,18 +1792,29 @@ TEST_FUNC(single_root_transfer_capacity_is_atomic_and_max_minus_one_commits,
         TEST_CHECK(view_find_window_node(&src, window.id) == NULL, true);
         TEST_CHECK(view_find_window_node(&dst, window.id), &dst_root);
         TEST_CHECK(dst_root.window_count, NODE_MAX_WINDOW_COUNT);
-        TEST_CHECK(dst_root.window_list[NODE_MAX_WINDOW_COUNT - 1], window.id);
-        TEST_CHECK(dst_root.window_order[0], window.id);
-        TEST_CHECK(memcmp(dst_root.window_list, dst_before.window_list,
-                          sizeof(uint32_t) * (NODE_MAX_WINDOW_COUNT - 1)), 0);
+        if (view_layout_is_tracks(dst.layout)) {
+            TEST_CHECK(dst_root.window_list[NODE_MAX_WINDOW_COUNT - 1], window.id);
+            TEST_CHECK(memcmp(dst_root.window_list, dst_before.window_list,
+                              sizeof(uint32_t) * (NODE_MAX_WINDOW_COUNT - 1)), 0);
+            TEST_CHECK(dst_root.window_order[NODE_MAX_WINDOW_COUNT - 1], window.id);
+            TEST_CHECK(memcmp(dst_root.window_order, dst_before.window_order,
+                              sizeof(uint32_t) * (NODE_MAX_WINDOW_COUNT - 1)), 0);
+        } else {
+            /* Stack and accordion insert after the focused second slot. */
+            TEST_CHECK(dst_root.window_order[0], window.id);
+            TEST_CHECK(dst_root.window_list[2], window.id);
+            TEST_CHECK(memcmp(dst_root.window_list, dst_before.window_list, sizeof(uint32_t) * 2), 0);
+            TEST_CHECK(memcmp(dst_root.window_list + 3, dst_before.window_list + 2,
+                              sizeof(uint32_t) * (NODE_MAX_WINDOW_COUNT - 3)), 0);
+        }
         TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), &dst);
         TEST_CHECK(transfer_test_layer_calls, 1);
         TEST_CHECK(transfer_test_layer_wid, window.id);
         TEST_CHECK(transfer_test_layer_value, LAYER_BELOW);
-        int accordion = view_layout_is_accordion(dst.layout) ? 1 : 0;
-        TEST_CHECK(transfer_test_update_calls, 1 + accordion);
-        TEST_CHECK(transfer_test_flush_calls, visible ? 1 + accordion : 0);
-        TEST_CHECK(transfer_test_node_flush_calls, visible && !accordion ? 1 : 0);
+        int per_window_frames = dst.layout == VIEW_STACK ? 0 : 1;
+        TEST_CHECK(transfer_test_update_calls, 1 + per_window_frames);
+        TEST_CHECK(transfer_test_flush_calls, visible ? 1 + per_window_frames : 0);
+        TEST_CHECK(transfer_test_node_flush_calls, visible && !per_window_frames ? 1 : 0);
         TEST_CHECK(transfer_test_src_flush_calls, visible ? 1 : 0);
         TEST_CHECK(transfer_test_dst_flush_calls, visible ? 1 : 0);
         TEST_CHECK(view_is_dirty(&src), !visible);
