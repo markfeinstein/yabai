@@ -2531,6 +2531,8 @@ static uint32_t declarative_display_recent_did(CFStringRef uuid, void *context)
     return CFEqual(uuid, CFSTR(DISPLAY_REPAIR_NEW_UUID)) ? 2 : declarative_display_repair_did(uuid, context);
 }
 
+static uint32_t declarative_display_recent_active(void) { return 2; }
+
 static uint32_t declarative_display_recent_selector(void)
 {
     char argument[] = "recent\0";
@@ -2574,6 +2576,12 @@ TEST_FUNC(declarative_display_recovery_preserves_legacy_recent_selector_by_uuid,
     if (third) TEST_CHECK(declarative_space_identity_valid(&third->declarative_identity), false);
 
     TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 2, 21, 2), true);
+    /* Replace the physical occupant of DID 2, then focus DID 1 before
+     * recovery. The recent selector must follow the replacement. */
+    TEST_OVERRIDE(event_loop_test_active_display_id, declarative_display_recent_active);
+    display_manager_copy_uuid_string(g_display_manager.current_display_uuid, DISPLAY_REPAIR_DETACHED_UUID);
+    EVENT_HANDLER_DISPLAY_CHANGED(NULL, 0);
+    TEST_CHECK(strcmp(g_display_manager.current_display_uuid, DISPLAY_REPAIR_SURVIVING_UUID), 0);
     TEST_CHECK(event_loop_commit_display_change(&g_display_manager, &g_space_manager, 1, 11, 1), true);
     TEST_CHECK(declarative_display_recent_selector(), 2U);
     TEST_CHECK(event_loop_recover_topology(&g_event_loop), true);

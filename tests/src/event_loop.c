@@ -3248,6 +3248,7 @@ TEST_FUNC(window_minimize_events_resolve_stable_ids,
 
 static CFUUIDRef display_change_test_copy_uuid(uint32_t did)
 {
+    if (did == 7) return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000007"));
     return did == 3 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000003")) : NULL;
 }
 
@@ -3306,8 +3307,11 @@ TEST_FUNC(duplicate_display_change_does_not_reserve_topology_recovery,
     uint32_t saved_topology_resync_pending = g_event_loop.topology_resync_pending;
     sem_t *saved_semaphore = g_event_loop.semaphore;
 
+    TEST_SAVE(g_display_manager);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_change_test_copy_uuid);
     event_loop_test_active_display_id = display_change_test_active_display_id;
     g_display_manager.current_display_id = 7;
+    TEST_CHECK(display_manager_read_uuid_string(7, g_display_manager.current_display_uuid), true);
     g_event_loop.topology_resync_pending = 0;
     g_event_loop.semaphore = NULL;
 

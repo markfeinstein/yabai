@@ -2861,11 +2861,15 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 #else
     uint32_t new_did = display_manager_active_display_id();
 #endif
-    /* Active-display notifications can accompany Space changes without a
-     * display transition. Only a valid repeated ID is an inert duplicate. */
     if (new_did && g_display_manager.current_display_id == new_did) {
-        debug("%s: newly activated display %d was already active (%d); ignoring duplicate event..\n",
-              __FUNCTION__, g_display_manager.current_display_id, new_did);
+        char uuid[DISPLAY_UUID_STRING_CAPACITY];
+        if (display_manager_read_uuid_string(new_did, uuid) &&
+            !strcasecmp(uuid, g_display_manager.current_display_uuid)) return;
+
+        /* Another focus change can arrive before topology repair. Don't let
+         * it carry the previous occupant's identity into display recent. */
+        strlcpy(g_display_manager.current_display_uuid, uuid, sizeof(g_display_manager.current_display_uuid));
+        event_loop_topology_lifecycle_failed();
         return;
     }
 
