@@ -908,6 +908,8 @@ static void ordered_bsp_update(struct view *view, void *context)
 
 static void ordered_bsp_frames(struct window_capture *captures, int count) { ++ordered_bsp_test.frame_batches; }
 static void ordered_bsp_highlight(struct window_manager *wm) {}
+static int ordered_bsp_focus_signals;
+static void ordered_bsp_focus_signal(struct window *window) { ++ordered_bsp_focus_signals; }
 static void ordered_bsp_frame_highlight(struct window_manager *wm, uint32_t wid, const CGRect *frame) {}
 static CFArrayRef ordered_bsp_application_windows(struct application *application) { return NULL; }
 
@@ -1169,6 +1171,60 @@ TEST_FUNC(mocked_upstream_window_reconcile_bsp_missed_order_out,
     ordered_bsp_test.ordered_in = 1;
     TEST_CHECK(ordered_bsp_reconcile(true), true);
     TEST_ORDERED_BSP_STATE(false, true);
+
+    // A tab orders out, its sibling is now AX-focused, but no WINDOW_FOCUSED arrives.
+    TEST_OVERRIDE(window_manager_test_focused_window, &peer);
+    TEST_OVERRIDE(event_loop_window_focus_push_signal, ordered_bsp_focus_signal);
+    TEST_OVERRIDE(ordered_bsp_focus_signals, 0);
+    g_window_manager.focused_window_id = target.id;
+    ordered_bsp_test.peer_query_status = kCGErrorSuccess;
+    ordered_bsp_test.token = 0;
+    ordered_bsp_test.ordered_in = 0;
+    EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
+    TEST_CHECK(ordered_bsp_dispatch(false), true);
+    TEST_CHECK(g_window_manager.focused_window_id, peer.id);
+    TEST_CHECK(g_window_manager.last_window_id, target.id);
+    TEST_CHECK(ordered_bsp_focus_signals, 1);
+    TEST_ORDERED_BSP_STATE(true, false);
+    // Unknown visibility or an unrelated front application must not manufacture focus.
+    g_window_manager.focused_window_id = target.id;
+    ordered_bsp_test.peer_query_status = kCGErrorFailure;
+    TEST_CHECK(ordered_bsp_reconcile(false), true);
+    TEST_CHECK(g_window_manager.focused_window_id, target.id);
+    ordered_bsp_test.peer_query_status = kCGErrorSuccess;
+    struct application other = { .name = "other" };
+    peer.application = &other;
+    TEST_CHECK(ordered_bsp_reconcile(false), true);
+    TEST_CHECK(g_window_manager.focused_window_id, target.id);
+    peer.application = &application;
+    g_window_manager.focused_window_id = peer.id;
+    ordered_bsp_test.ordered_in = 1;
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_CHECK(ordered_bsp_focus_signals, 1);
+    TEST_ORDERED_BSP_STATE(false, true);
+
+    // Creating a tab can remove its predecessor from the view before 816 arrives.
+    TEST_OVERRIDE(g_space_manager.current_space_id, TEST_ORDERED_SID);
+    g_window_manager.focused_window_id = target.id;
+    ordered_bsp_test.ordered_in = 0;
+    window_manager_window_did_order_out(&g_window_manager, &target, true);
+    window_clear_flag(&target, WINDOW_ORDERED_OUT);
+    ordered_bsp_test.token = 0;
+    EVENT_HANDLER_SLS_WINDOW_IS_INVISIBLE(event_wid, 0);
+    TEST_CHECK(ordered_bsp_dispatch(false), true);
+    TEST_CHECK(g_window_manager.focused_window_id, peer.id);
+    TEST_CHECK(ordered_bsp_focus_signals, 2);
+    ordered_bsp_test.ordered_in = 1;
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_ORDERED_BSP_STATE(false, true);
+
+    // Closing the selected tab clears its identity before the sibling returns.
+    TEST_OVERRIDE(g_process_manager.front_pid, 82);
+    application.pid = 82;
+    g_window_manager.focused_window_id = 0;
+    TEST_CHECK(ordered_bsp_reconcile(true), true);
+    TEST_CHECK(g_window_manager.focused_window_id, peer.id);
+    TEST_CHECK(ordered_bsp_focus_signals, 3);
 
     // The delivered 816 transition is unchanged, and unknown 815s cannot undo it.
     ordered_bsp_test.ordered_in = 0;

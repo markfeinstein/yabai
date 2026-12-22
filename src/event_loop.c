@@ -676,15 +676,8 @@ static void window_reconcile_fire(uint64_t sid, uint64_t token, uint64_t generat
     (void) event_loop_try_post_generation(&g_event_loop, generation, WINDOW_RECONCILE, context, 0);
 }
 
-static void window_reconcile_schedule(struct window *window)
+static void window_reconcile_schedule_space(uint64_t sid)
 {
-#ifdef TESTS
-    uint64_t sid = event_loop_test_window_reconcile_space
-                 ? event_loop_test_window_reconcile_space(window->id)
-                 : window_space(window->id);
-#else
-    uint64_t sid = window_space(window->id);
-#endif
     if (!sid) return;
 
     uint64_t token = window_reconcile_next_token();
@@ -700,6 +693,18 @@ static void window_reconcile_schedule(struct window *window)
                    dispatch_get_main_queue(), ^{
         window_reconcile_fire(sid, token, generation);
     });
+}
+
+static void window_reconcile_schedule(struct window *window)
+{
+#ifdef TESTS
+    uint64_t sid = event_loop_test_window_reconcile_space
+                 ? event_loop_test_window_reconcile_space(window->id)
+                 : window_space(window->id);
+#else
+    uint64_t sid = window_space(window->id);
+#endif
+    window_reconcile_schedule_space(sid);
 }
 
 static bool window_reconcile_window_needs_schedule(struct window *window)
@@ -880,6 +885,8 @@ static bool window_reconcile_order_out_windows(struct view *view, const uint32_t
     return changed;
 }
 
+static void window_reconcile_ordered_out_focus(struct view *view);
+
 static EVENT_HANDLER(WINDOW_RECONCILE)
 {
     (void) param1;
@@ -927,6 +934,7 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
         if (view_layout_is_tracks(view->layout)) view_update(view);
         view_flush(view);
     }
+    window_reconcile_ordered_out_focus(view);
     if (restored || focused_ordered_out) {
 #ifdef TESTS
         if (event_loop_test_window_reconcile_refresh_highlight) {
@@ -2026,6 +2034,10 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
     managed_window_correction_clear(window);
 
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    if (window->id == g_window_manager.focused_window_id && window->application &&
+        window->application->pid == g_process_manager.front_pid) {
+        window_reconcile_schedule_space(view ? view->sid : g_space_manager.current_space_id);
+    }
     if (view) {
         space_manager_untile_window(view, window);
         window_manager_remove_managed_window(&g_window_manager, window->id);
@@ -2085,6 +2097,31 @@ static void (*event_loop_window_focus_menu_dirty)(void) = event_loop_window_focu
 #define event_loop_window_focus_push_signal event_loop_window_focus_signal
 #define event_loop_window_focus_menu_dirty event_loop_window_focus_mark_menu_dirty
 #endif
+
+// A native tab can order out without an AX focus notification for its replacement.
+// Read actual focus after inventory settles; never infer tab identity or raise a window.
+static void window_reconcile_ordered_out_focus(struct view *view)
+{
+    uint32_t cached = g_window_manager.focused_window_id;
+    struct window *old = cached ? window_manager_find_window(&g_window_manager, cached) : NULL;
+    if (cached && (!old || !window_check_flag(old, WINDOW_ORDERED_OUT))) return;
+    if ((!cached && !g_process_manager.front_pid) || mission_control_is_active()) return;
+
+    struct window *live = window_manager_focused_window(&g_window_manager);
+    if (!live || !live->application || live->application->is_hidden ||
+        (old ? live->application != old->application : live->application->pid != g_process_manager.front_pid) ||
+        window_check_flag(live, WINDOW_ORDERED_OUT | WINDOW_MINIMIZE | WINDOW_FULLSCREEN) ||
+        window_manager_find_managed_window(&g_window_manager, live) != view) return;
+
+    uint8_t ordered = 0;
+    if (window_reconcile_query_ordered_in(live->id, &ordered) != kCGErrorSuccess || !ordered ||
+        !window_reconcile_window_on_space(view->sid, live) || !window_reconcile_space_visible(view->sid) ||
+        !__sync_bool_compare_and_swap(&live->id_ptr, &live->id, &live->id)) return;
+
+    event_loop_window_focus_did_receive(live);
+    event_loop_window_focus_push_signal(live);
+    event_loop_window_focus_menu_dirty();
+}
 
 static EVENT_HANDLER(WINDOW_FOCUSED)
 {
@@ -2563,6 +2600,12 @@ static EVENT_HANDLER(SLS_WINDOW_IS_INVISIBLE)
     if (ordered_result != kCGErrorSuccess) return;
     if (ordered_in) return;
 
+    // Tab creation can untile the old window before its order-out arrives.
+    // The current Space is only a scheduling hint; verify the live tile above.
+    if (wid == g_window_manager.focused_window_id) {
+        struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+        window_reconcile_schedule_space(view ? view->sid : g_space_manager.current_space_id);
+    }
     window_manager_window_did_order_out(&g_window_manager, window, true);
     if (wid == g_window_manager.focused_window_id) {
         window_manager_refresh_active_window_highlight(&g_window_manager);
