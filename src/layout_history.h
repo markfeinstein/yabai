@@ -66,6 +66,8 @@ static void layout_history_record(struct window_manager *wm, struct view *view,
 static void layout_history_clear_space(uint64_t sid);
 static void layout_history_window_retired(uint32_t wid);
 static void layout_history_space_retired(uint64_t sid, CFStringRef known_uuid);
+static bool layout_history_defer_retirement(struct view *view);
+static void layout_history_confirm_retirements(const struct declarative_topology *topology);
 static enum layout_history_result layout_history_step(uint64_t sid, bool redo);
 static bool layout_history_name_is_valid(const char *name, size_t length);
 static enum layout_history_result layout_history_take_snapshot(uint64_t sid, const char *name);

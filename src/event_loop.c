@@ -2763,20 +2763,14 @@ static EVENT_HANDLER(SLS_SPACE_DESTROYED)
     if (view) {
         debug("%s: %lld\n", __FUNCTION__, sid);
         bool repair_pending = __atomic_load_n(&g_event_loop.topology_resync_pending, __ATOMIC_ACQUIRE) != 0;
+        bool has_snapshots = layout_history_defer_retirement(view);
+        layout_history_clear_space(sid);
         if (view->uuid && CFStringGetLength(view->uuid) &&
-            (repair_pending || event_loop_space_uuid_exists_at_another_sid(sid, view->uuid))) {
+            (has_snapshots || repair_pending || event_loop_space_uuid_exists_at_another_sid(sid, view->uuid))) {
             /* Old-SID destruction can follow new-SID creation in the same
              * batch. Let the UUID-validated plan decide whether to retire it. */
             event_loop_reserve_topology_resync(&g_event_loop);
         } else {
-            /* Only an explicit destruction retires snapshots. A disappearing
-             * parent display can take a Desktop offline until reconnect. */
-            const struct declarative_space_identity *identity = &view->declarative_identity;
-            char parent[DISPLAY_UUID_STRING_CAPACITY];
-            bool detached = identity->parent_display_uuid[0] &&
-                (!display_manager_read_uuid_string(identity->parent_did, parent) ||
-                 strcasecmp(parent, identity->parent_display_uuid));
-            layout_history_space_retired(sid, detached ? NULL : view->uuid);
             space_manager_remove_label_for_space(&g_space_manager, sid);
             table_remove(&g_space_manager.view, &sid);
             view_destroy(view);
@@ -4343,6 +4337,7 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
     g_space_manager.current_space_id = plan.active_sid;
     table_free(&old_views);
     table_free(&old_managed);
+    layout_history_confirm_retirements(&plan.topology);
 
     for (int i = 0; i < plan.stale_count; ++i) {
         struct view *view = plan.stale_views[i];

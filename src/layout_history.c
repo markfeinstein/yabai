@@ -20,7 +20,8 @@ struct layout_history_snapshot
 {
     char name[LAYOUT_HISTORY_NAME_LIMIT + 1];
     struct layout_history_image *image;
-    bool retired;
+    char parent_uuid[DISPLAY_UUID_STRING_CAPACITY];
+    bool pending_retirement, retired;
 };
 
 /* Event-loop-owned, including calls through the in-process hotkey path. */
@@ -356,6 +357,43 @@ static void layout_history_space_retired(uint64_t sid, CFStringRef known_uuid)
     }
 }
 
+/* SLS can report destruction of the old SID before it reports a replacement
+ * SID for the same Desktop. Keep candidates until a topology commit. */
+static bool layout_history_defer_retirement(struct view *view)
+{
+    char uuid[LAYOUT_HISTORY_UUID_CAPACITY];
+    if (!layout_history_copy_uuid(view->uuid, uuid)) return false;
+    bool found = false;
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (!snapshot->image || snapshot->retired || strcmp(snapshot->image->uuid, uuid)) continue;
+        if (view->declarative_identity.parent_display_uuid[0]) {
+            display_manager_copy_uuid_string(snapshot->parent_uuid, view->declarative_identity.parent_display_uuid);
+        }
+        snapshot->pending_retirement = true;
+        found = true;
+    }
+    return found;
+}
+
+static void layout_history_confirm_retirements(const struct declarative_topology *topology)
+{
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (!snapshot->pending_retirement) continue;
+        snapshot->pending_retirement = false;
+        if (!declarative_topology_display_id_for_uuid(topology, snapshot->parent_uuid)) continue;
+        bool survived = false;
+        for (size_t j = 0; j < topology->space_count; ++j) {
+            if (!strcmp(topology->spaces[j].uuid, snapshot->image->uuid)) {
+                survived = true;
+                break;
+            }
+        }
+        if (!survived) snapshot->retired = true;
+    }
+}
+
 static enum layout_history_result layout_history_verify_space(uint64_t sid, const char *uuid)
 {
     if (mission_control_is_active() || g_mouse_state.current_action != MOUSE_MODE_NONE ||
@@ -589,7 +627,17 @@ static enum layout_history_result layout_history_take_snapshot(uint64_t sid, con
     *image = current;
     legacy_allocation_free(slot->image);
     slot->image = image;
-    slot->retired = false;
+    slot->retired = slot->pending_retirement = false;
+    display_manager_copy_uuid_string(slot->parent_uuid, view->declarative_identity.parent_display_uuid);
+    /* Legacy views need not have gone through declarative publication. */
+    if (!slot->parent_uuid[0]) {
+        CFStringRef parent = SLSCopyManagedDisplayForSpace(g_connection, sid);
+        if (parent) {
+            if (!CFStringGetCString(parent, slot->parent_uuid, sizeof(slot->parent_uuid), kCFStringEncodingUTF8))
+                slot->parent_uuid[0] = '\0';
+            CFRelease(parent);
+        }
+    }
     memcpy(slot->name, name, strlen(name) + 1);
     return LAYOUT_HISTORY_OK;
 }

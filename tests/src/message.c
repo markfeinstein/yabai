@@ -195,7 +195,13 @@ static bool message_test_layout_set_stack(void *manager, void *target, int layou
     return true;
 }
 
+static CFStringRef message_test_layout_parent(int cid, uint64_t sid)
+{
+    return CFRetain(CFSTR("00000000-0000-0000-0000-000000000007"));
+}
+
 #define MESSAGE_TEST_LAYOUT_FIXTURE \
+    TEST_OVERRIDE(test_space_platform.copy_space_display, message_test_layout_parent); \
     struct message_test_layout fixture __attribute__((cleanup(message_test_layout_destroy))) = {0}; \
     bool initialized = message_test_layout_init(&fixture); \
     TEST_CHECK(initialized, true); \
@@ -918,9 +924,15 @@ TEST_FUNC(message_layout_history_desktop_destruction_reclaims_only_deleted_space
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;
     TEST_OVERRIDE(g_event_loop, ((struct event_loop) {0}));
-    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
+    TEST_OVERRIDE(g_display_manager, ((struct display_manager) { .current_display_id = 7 }));
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_fixture_postcommit);
     TEST_OVERRIDE(g_space_manager.labels, NULL);
     TEST_OVERRIDE(g_signal_event[SIGNAL_SPACE_DESTROYED], NULL);
+    table_remove(&g_space_manager.view, &fixture.view.sid);
+    for (unsigned i = 0; i < array_count(fixture.windows); ++i) {
+        table_remove(&g_window_manager.managed_window, &fixture.windows[i].id);
+    }
     struct view *deleted = topology_fixture_view(98);
     struct view *detached = topology_fixture_view(99);
     struct view *remapped = topology_fixture_view(10);
@@ -935,21 +947,32 @@ TEST_FUNC(message_layout_history_desktop_destruction_reclaims_only_deleted_space
         snprintf(name, sizeof(name), "empty-%u", i);
         TEST_CHECK(layout_history_take_snapshot(98, name), LAYOUT_HISTORY_OK);
     }
-    TEST_CHECK(layout_history_take_snapshot(fixture.view.sid, "new"), LAYOUT_HISTORY_LIMIT);
-    detached->declarative_identity.parent_did = 8; // The saved display UUID is no longer present at this ID.
-    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 99, 0);
-    TEST_CHECK(layout_history_take_snapshot(fixture.view.sid, "new"), LAYOUT_HISTORY_LIMIT);
-    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 98, 0);
-    TEST_CHECK(layout_history_take_snapshot(fixture.view.sid, "new"), LAYOUT_HISTORY_OK);
-    g_event_loop.topology_resync_pending = 1;
+    TEST_CHECK(layout_history_take_snapshot(10, "new"), LAYOUT_HISTORY_LIMIT);
+    detached->declarative_identity.parent_did = 8;
+    strlcpy(detached->declarative_identity.parent_display_uuid, "detached-display",
+            sizeof(detached->declarative_identity.parent_display_uuid));
+    detached->declarative_identity.fingerprint = declarative_space_identity_fingerprint(&detached->declarative_identity);
+    // Destruction can arrive before creation of 20 with the same UUID as 10.
     EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 10, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(layout_history_find_snapshot("space-A", "saved")->retired, false);
+    g_event_loop.topology_resync_pending = 1;
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 99, 0);
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 98, 0);
+    TEST_OVERRIDE(topology_fixture_fail_capture, true);
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+    TEST_CHECK(layout_history_snapshot_slot(), NULL);
+    topology_fixture_fail_capture = false;
+    TEST_CHECK(event_loop_consume_topology_resync(&g_event_loop), true);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), remapped);
     TEST_CHECK(layout_history_find_snapshot("space-A", "saved")->retired, false);
     TEST_CHECK(layout_history_find_snapshot("space-B", "saved")->retired, false);
-    if (space_manager_lookup_view(&g_space_manager, 10) == remapped) {
-        table_remove(&g_space_manager.view, &remapped->sid);
-        view_destroy(remapped);
-        legacy_allocation_free(remapped);
-    }
+    TEST_CHECK(layout_history_find_snapshot("space-D", "saved")->retired, true);
+    TEST_CHECK(layout_history_take_snapshot(20, "new"), LAYOUT_HISTORY_OK);
+    table_for (struct view *owned, g_space_manager.view, {
+        view_destroy(owned);
+        legacy_allocation_free(owned);
+    })
 });
 
 #undef MESSAGE_TEST_LAYOUT_FIXTURE
