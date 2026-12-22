@@ -392,7 +392,7 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
 Weighted columns and rows
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-`columns` tiles left to right; `rows` tiles top to bottom. Both use the selected Space's padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. Dropping a managed window on another in the same Space swaps their slots.
+`columns` tiles left to right; `rows` tiles top to bottom. Both use the selected Space's padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. To swap slots, use `mouse_modifier` with a button configured for `move` to drag one managed window onto another in the same Space. An ordinary title-bar drag does not swap slots.
 
 By default, each managed window gets an equal track. Set global `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
 

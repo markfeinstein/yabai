@@ -8,7 +8,9 @@ yabai -m space 2 --undo
 
 Undo and redo take no arguments. They use the active Space unless you add a Space selector before the command. None of the history commands switch Spaces or focus windows.
 
-History records eligible layout edits while the same windows remain managed on that Space: BSP rotate, mirror, balance, equalize, split, insertion, ratio, managed resize and zoom; supported same-Space swap, warp and stack; and slot swaps from dropping a window onto another in `columns` or `rows`. Changes between tiled modes through `space --layout` and native layout hotkeys are reversible when neither membership nor scaffold ownership changes. Undoing such a change also restores the prior per-Space layout override or returns the Space to its inherited layout.
+History records eligible layout edits while the same windows remain managed on that Space: BSP rotate, mirror, balance, equalize, split, insertion, ratio, managed resize and zoom; supported same-Space swap, warp and stack; and mouse-driven slot swaps in `columns` or `rows`. To swap slots, use `mouse_modifier` with a button configured for `move` to drag one managed window onto another in the same Space. An ordinary title-bar drag does not swap slots.
+
+Changes between tiled modes through `space --layout` and native layout hotkeys are reversible when neither membership nor scaffold ownership changes. Undoing such a change also restores the prior per-Space layout override or returns the Space to its inherited layout.
 
 Adding or removing a managed window clears that Space's journal, even if the same set of windows later returns. Undo and redo don't reverse cross-Space moves, floating or retiling, native fullscreen, configuration edits, or mouse resize drags. History also refuses to cross an identity change, a conflicting layout policy change, or an unrecorded change to the arrangement. A new recorded edit drops redo on that Space.
 

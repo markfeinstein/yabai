@@ -1067,7 +1067,7 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
 .if n .RE
 .SS "Weighted columns and rows"
 .sp
-\f(CRcolumns\fP tiles left to right; \f(CRrows\fP tiles top to bottom. Both use the selected Space\(cqs padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. Dropping a managed window on another in the same Space swaps their slots.
+\f(CRcolumns\fP tiles left to right; \f(CRrows\fP tiles top to bottom. Both use the selected Space\(cqs padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. To swap slots, use \f(CRmouse_modifier\fP with a button configured for \f(CRmove\fP to drag one managed window onto another in the same Space. An ordinary title\-bar drag does not swap slots.
 .sp
 By default, each managed window gets an equal track. Set global \f(CRtrack_limit\fP to a positive integer to stack overflow windows on the final track. A limit of \f(CR1\fP stacks all managed windows; \f(CR0\fP applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. \f(CRstack.*\fP window selectors address only members of that stack.
 .sp
