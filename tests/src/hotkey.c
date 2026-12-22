@@ -1110,10 +1110,10 @@ static struct hotkey_app_test_state {
     unsigned activations, hides, unhides;
     unsigned launch_count;
     void (^launch_completion)(NSRunningApplication *, NSError *);
-    OSStatus send_status;
+    OSStatus send_status, permission_status;
     SInt32 event_error;
-    bool event_is_make_window;
-    unsigned event_count;
+    bool event_is_make_window, invalid_permission_check;
+    unsigned event_count, permission_count;
 } hotkey_app_test;
 
 @interface HotkeyTestRunningApplication : NSObject
@@ -1196,6 +1196,20 @@ static void hotkey_app_test_open(NSURL *url, void (^completion)(NSRunningApplica
     hotkey_app_test.launch_completion = [completion copy];
 }
 
+static OSStatus hotkey_app_test_check_automation(const AEAddressDesc *target, AEEventClass event_class,
+                                                 AEEventID event_id, Boolean ask_user_if_needed)
+{
+    ++hotkey_app_test.permission_count;
+    pid_t pid = 0;
+    if (ask_user_if_needed || event_class != kAECoreSuite || event_id != kAECreateElement ||
+        target->descriptorType != typeKernelProcessID || AEGetDescDataSize(target) != sizeof(pid) ||
+        AEGetDescData(target, &pid, sizeof(pid)) != noErr || pid != hotkey_app_test_running.processIdentifier) {
+        hotkey_app_test.invalid_permission_check = true;
+        return paramErr;
+    }
+    return hotkey_app_test.permission_status;
+}
+
 static OSStatus hotkey_app_test_send(const AppleEvent *event, AppleEvent *reply, AESendMode mode, long timeout_ticks)
 {
     ++hotkey_app_test.event_count;
@@ -1208,7 +1222,7 @@ static OSStatus hotkey_app_test_send(const AppleEvent *event, AppleEvent *reply,
         AEGetAttributePtr(event, keyEventIDAttr, typeType, NULL, &event_id, sizeof(event_id), NULL) == noErr &&
         AEGetParamPtr(event, keyAEObjectClass, typeType, NULL, &object_class, sizeof(object_class), NULL) == noErr &&
         pid == hotkey_app_test_running.processIdentifier && event_class == kAECoreSuite && event_id == kAECreateElement &&
-        object_class == cWindow && (mode & kAEDoNotPromptForUserConsent) && (mode & kAEWaitReply) && timeout_ticks > 0;
+        object_class == cWindow && mode == (kAEWaitReply | kAEDoNotPromptForUserConsent) && timeout_ticks == 30;
     if (hotkey_app_test.send_status != noErr) return hotkey_app_test.send_status;
     AEAddressDesc address = {0};
     (void)AECreateDesc(typeKernelProcessID, &pid, sizeof(pid), &address);
@@ -1366,6 +1380,7 @@ TEST_FUNC(hotkey_application_launch_coalesces_until_native_completion_and_new_wi
     TEST_OVERRIDE(hotkey_application_launch_url, hotkey_app_test_launch_url);
     TEST_OVERRIDE(hotkey_application_open, hotkey_app_test_open);
     TEST_OVERRIDE(hotkey_application_send_event, hotkey_app_test_send);
+    TEST_OVERRIDE(hotkey_application_check_automation, hotkey_app_test_check_automation);
     TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
     TEST_OVERRIDE(g_window_manager.application, (struct table){0});
     const char *bundle = "com.example.Target";
@@ -1390,6 +1405,18 @@ TEST_FUNC(hotkey_application_launch_coalesces_until_native_completion_and_new_wi
     TEST_CHECK(hotkey_app_test.activations, 1U);
     TEST_CHECK(hotkey_app_test.launch_count, 2U);
 
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, "com.example.target"), false);
+    TEST_CHECK(hotkey_app_test.permission_count, 0U);
+    TEST_CHECK(hotkey_app_test.event_count, 0U);
+    const OSStatus unavailable_permissions[] = { errAEEventWouldRequireUserConsent, errAEEventNotPermitted, procNotFound };
+    for (size_t i = 0; i < array_count(unavailable_permissions); ++i) {
+        hotkey_app_test.permission_status = unavailable_permissions[i];
+        TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
+    }
+    TEST_CHECK(hotkey_app_test.permission_count, 3U);
+    TEST_CHECK(hotkey_app_test.event_count, 0U);
+
+    hotkey_app_test.permission_status = noErr;
     TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), true);
     TEST_CHECK(hotkey_app_test.event_is_make_window, true);
     hotkey_app_test.event_error = errAEEventNotHandled;
@@ -1398,7 +1425,10 @@ TEST_FUNC(hotkey_application_launch_coalesces_until_native_completion_and_new_wi
     hotkey_app_test.send_status = errAEEventWouldRequireUserConsent;
     TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
     TEST_CHECK(hotkey_app_test.event_count, 3U);
+    TEST_CHECK(hotkey_app_test.permission_count, 6U);
+    TEST_CHECK(hotkey_app_test.invalid_permission_check, false);
     TEST_CHECK(hotkey_app_test.launch_count, 2U);
+    TEST_CHECK(hotkey_app_test.activations, 1U);
 })
 
 TEST_FUNC(hotkey_occupied_space_selection_requires_a_real_target_and_wraps,

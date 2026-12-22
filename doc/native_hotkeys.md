@@ -310,9 +310,10 @@ fullscreen or explicitly switch Spaces.
   the matching running process. New window creation is app-dependent; success
   means the app acknowledged the request, not that a window is already
   visible. No launch, reopen, focus, or synthetic shortcut is used as a
-  fallback. An unsupported request, denied or missing macOS Automation
-  permission, or a missing reply fails without prompting or retrying. The
-  bounded reply wait runs on the action worker, never the main or tap thread.
+  fallback. If macOS does not confirm Automation permission, yabai sends no
+  event. A denied or unsupported request or a missing reply fails without
+  prompting or retrying. The bounded reply wait runs on the action worker,
+  never the main or tap thread.
 
 Launches use macOS's async application-open API and do not request a new
 instance. Repeated requests for the same bundle ID while a launch is pending
@@ -381,6 +382,20 @@ field is focused; `yabai --doctor` reports its current state.
 current daemon never attempts to exec its own successor. launchd's single job
 instance plus yabai's existing lock file prevents duplicate daemons.
 
+### Automation for new-window shortcuts
+
+Automation is separate from Accessibility. The signed Yabai app can request
+Automation access, but its signature does not grant it. If the target is
+already listed under Yabai in System Settings → Privacy & Security →
+Automation, enable it there separately from using the hotkey. The grant
+applies to this signed Yabai identity and the selected target app; granting
+access to Terminal or another helper does not grant it to Yabai.
+
+If the target is not listed and access is not already granted by managed
+policy, initial authorization needs a separate, explicit request from the
+signed Yabai app. Yabai does not currently offer that request; pressing the
+hotkey will neither show a consent dialog nor send the window request.
+
 ## Migration from skhd and shell helpers
 
 1. Merge `examples/native-hotkeys.jsonc`'s `keyboard` object into the deployed
@@ -432,6 +447,11 @@ stopped, and verify:
 8. reload failure preserves the old keymap and successful reload resets mode;
 9. launchd restart restores the tap without creating a duplicate process;
 10. synthetic Cmd-H remapping does not recurse.
+
+For `new_window`, use an already-running app that handles “make window.”
+Verify that the signed Yabai app can send the request with an existing grant,
+and that with access denied or not yet granted, no window opens and no
+Automation dialog appears.
 
 On a signed, running test installation, also open the cheat sheet from a
 terminal and from a `yabai_command` binding. Check that its rows agree with

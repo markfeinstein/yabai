@@ -36,6 +36,8 @@ static NSArray *(*hotkey_running_applications_for_bundle)(NSString *) = hotkey_r
 static pid_t (*hotkey_application_front_pid)(void) = hotkey_read_front_pid;
 static NSURL *(*hotkey_application_launch_url)(NSString *) = hotkey_find_application_launch_url;
 static void (*hotkey_application_open)(NSURL *, void (^)(NSRunningApplication *, NSError *)) = hotkey_open_application_at_url;
+static OSStatus (*hotkey_application_check_automation)(const AEAddressDesc *, AEEventClass, AEEventID, Boolean) =
+    AEDeterminePermissionToAutomateTarget;
 static OSStatus (*hotkey_application_send_event)(const AppleEvent *, AppleEvent *, AESendMode, long) = AESendMessage;
 static uint64_t (*hotkey_application_active_space)(void) = space_manager_active_space;
 static uint64_t *(*hotkey_application_window_spaces)(uint32_t, int *, bool *) = window_space_list_with_status;
@@ -49,6 +51,7 @@ static bool (*hotkey_application_move_window)(struct space_manager *, struct win
 #define hotkey_application_front_pid hotkey_read_front_pid
 #define hotkey_application_launch_url hotkey_find_application_launch_url
 #define hotkey_application_open hotkey_open_application_at_url
+#define hotkey_application_check_automation AEDeterminePermissionToAutomateTarget
 #define hotkey_application_send_event AESendMessage
 #define hotkey_application_active_space space_manager_active_space
 #define hotkey_application_window_spaces window_space_list_with_status
@@ -119,13 +122,15 @@ static bool hotkey_request_new_window(pid_t pid)
     SInt32 application_error = 0;
     Size error_size = 0;
     bool accepted = false;
-    if (AECreateDesc(typeKernelProcessID, &pid, sizeof(pid), &target) != noErr ||
-        AECreateAppleEvent(kAECoreSuite, kAECreateElement, &target, kAutoGenerateReturnID,
+    if (AECreateDesc(typeKernelProcessID, &pid, sizeof(pid), &target) != noErr) goto done;
+    // A hotkey may use an existing Automation grant but never asks for one.
+    if (hotkey_application_check_automation(&target, kAECoreSuite, kAECreateElement, false) != noErr) goto done;
+    if (AECreateAppleEvent(kAECoreSuite, kAECreateElement, &target, kAutoGenerateReturnID,
                            kAnyTransactionID, &event) != noErr ||
         AEPutParamPtr(&event, keyAEObjectClass, typeType, &object_class, sizeof(object_class)) != noErr) goto done;
 
-    // A reply is needed to distinguish an unsupported request from delivery.
-    // Wait at most 30 ticks (0.5 seconds) on the action worker, never on the event tap or main thread.
+    // Permission can change after the check, so the send must also suppress consent prompts.
+    // Wait at most 30 ticks (0.5 seconds) for a reply on the action worker, not the tap or main thread.
     if (hotkey_application_send_event(&event, &reply, kAEWaitReply | kAEDoNotPromptForUserConsent, 30) == noErr &&
         reply.descriptorType == typeAppleEvent) {
         OSStatus status = AEGetParamPtr(&reply, keyErrorNumber, typeSInt32, NULL, &application_error,
