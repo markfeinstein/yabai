@@ -2859,6 +2859,13 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_DISPLAY | MENU_BAR_DIRTY_FOCUS | MENU_BAR_DIRTY_SPACE);
 }
 
+static void event_loop_check_display_labels(uint32_t removed_did)
+{
+    if (display_manager_labels_need_remap(&g_display_manager, removed_did)) {
+        event_loop_reserve_topology_resync(&g_event_loop);
+    }
+}
+
 static EVENT_HANDLER(DISPLAY_ADDED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
@@ -2868,28 +2875,34 @@ static EVENT_HANDLER(DISPLAY_ADDED)
         event_loop_topology_lifecycle_failed();
         return;
     }
+    event_loop_check_display_labels(0);
     window_manager_invalidate_window_constraints(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_ADDED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
 }
 
+static bool event_loop_refresh_after_display_removal(void)
+{
+    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
+                                                        display_manager_main_display_id());
+}
+
+#ifdef TESTS
+static bool (*event_loop_display_removal_inventory)(void) = event_loop_refresh_after_display_removal;
+#else
+#define event_loop_display_removal_inventory event_loop_refresh_after_display_removal
+#endif
+
 static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    if (!window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
-                                                       display_manager_main_display_id())) {
+    if (!event_loop_display_removal_inventory()) {
         event_loop_topology_lifecycle_failed();
         return;
     }
-    /* The old ID may have been retired while its UUID is still attached. */
-    for (int i = 0; i < buf_len(g_display_manager.labels); ++i) {
-        if (g_display_manager.labels[i].did == did) {
-            event_loop_reserve_topology_resync(&g_event_loop);
-            break;
-        }
-    }
+    event_loop_check_display_labels(did);
     window_manager_invalidate_window_constraints(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_REMOVED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
@@ -2904,6 +2917,7 @@ static EVENT_HANDLER(DISPLAY_MOVED)
     space_manager_mark_spaces_invalid(&g_space_manager);
     window_manager_invalidate_window_constraints(&g_window_manager);
     window_manager_refresh_active_window_highlight(&g_window_manager);
+    event_loop_check_display_labels(0);
     event_signal_push(SIGNAL_DISPLAY_MOVED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
@@ -2919,6 +2933,7 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
     space_manager_mark_spaces_invalid_for_display(&g_space_manager, did);
     window_manager_invalidate_window_constraints(&g_window_manager);
     window_manager_refresh_active_window_highlight(&g_window_manager);
+    event_loop_check_display_labels(0);
     event_signal_push(SIGNAL_DISPLAY_RESIZED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
@@ -3727,7 +3742,10 @@ static EVENT_HANDLER(MENU_BAR_ACTION)
 static EVENT_HANDLER(CONFIGURATION_RECONCILE)
 {
     (void) param1;
-    (void) declarative_configuration_reconcile_event((uint64_t) (uintptr_t) context);
+    uint64_t reservation = (uint64_t) (uintptr_t) context;
+    /* A zero token is a display notification, including under legacy config. */
+    if (!reservation) event_loop_check_display_labels(0);
+    (void) declarative_configuration_reconcile_event(reservation);
 }
 
 struct event_loop_sync

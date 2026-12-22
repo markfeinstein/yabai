@@ -1349,6 +1349,63 @@ TEST_FUNC(event_loop_topology_double_capture_uuidless_stability_failures_and_own
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), outstanding_before);
 });
 
+static bool topology_fixture_label_display_renumbered;
+
+static CFUUIDRef topology_fixture_surviving_display_uuid(uint32_t did)
+{
+    return did == (topology_fixture_label_display_renumbered ? 7U : 8U)
+        ? topology_fixture_label_uuid(7) : NULL;
+}
+
+static bool topology_fixture_display_removal_succeeds(void) { return true; }
+
+TEST_FUNC(event_loop_reconfiguration_repairs_surviving_display_label_after_renumbering, {
+    TEST_SAVE(g_space_manager);
+    TEST_SAVE(g_window_manager);
+    TEST_SAVE(g_display_manager);
+    TEST_SAVE(g_event_loop);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(event_loop_display_removal_inventory, topology_fixture_display_removal_succeeds);
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_fixture_postcommit);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_surviving_display_uuid);
+    TEST_OVERRIDE(topology_fixture_label_display_renumbered, false);
+    g_space_manager = (struct space_manager) { .layout = VIEW_FLOAT, .current_space_id = 20, .last_space_id = 30 };
+    g_window_manager = (struct window_manager) {0};
+    g_display_manager = (struct display_manager) { .current_display_id = 8, .last_display_id = 8 };
+    g_event_loop = (struct event_loop) {0};
+    table_init(&g_space_manager.view, 23, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
+    struct view *first = topology_fixture_view(20), *second = topology_fixture_view(30);
+    table_add(&g_space_manager.view, &first->sid, first);
+    table_add(&g_space_manager.view, &second->sid, second);
+    for (int screen_notification = 0; screen_notification < 2; ++screen_notification) {
+        topology_fixture_label_display_renumbered = false;
+        TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 8, strdup("surviving")), true);
+        TEST_CHECK(display_manager_get_display_for_label(&g_display_manager, "surviving") != NULL, true);
+
+        /* A detaches unlabeled; B gets a new DID with both SIDs unchanged. */
+        topology_fixture_label_display_renumbered = true;
+        TEST_CHECK(display_manager_get_display_for_label(&g_display_manager, "surviving"), NULL);
+        if (screen_notification) EVENT_HANDLER_CONFIGURATION_RECONCILE(NULL, 0);
+        else EVENT_HANDLER_DISPLAY_REMOVED((void *)(uintptr_t) 9, 0);
+        TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+        TEST_CHECK(event_loop_consume_topology_resync(&g_event_loop), true);
+        struct display_label *label = display_manager_get_display_for_label(&g_display_manager, "surviving");
+        TEST_CHECK(label && label->did == 7, true);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), first);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 30), second);
+    }
+    EVENT_HANDLER_CONFIGURATION_RECONCILE(NULL, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 0U);
+
+    table_for (struct view *view, g_space_manager.view, { view_destroy(view); legacy_allocation_free(view); })
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    for (int i = 0; i < buf_len(g_display_manager.labels); ++i) free(g_display_manager.labels[i].label);
+    buf_free(g_display_manager.labels);
+});
+
 static void topology_fixture_skip_view_update(struct view *view, void *context) {}
 
 TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_lifecycle_view, {

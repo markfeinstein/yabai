@@ -36,6 +36,15 @@ static bool display_manager_label_is_current(const struct display_label *label)
     return display_manager_read_uuid_string(label->did, uuid, sizeof(uuid)) && string_equals(label->uuid, uuid);
 }
 
+bool display_manager_labels_need_remap(const struct display_manager *dm, uint32_t removed_did)
+{
+    for (int i = 0; i < buf_len(dm->labels); ++i) {
+        const struct display_label *label = &dm->labels[i];
+        if (label->did == removed_did || !display_manager_label_is_current(label)) return true;
+    }
+    return false;
+}
+
 struct display_label *display_manager_get_label_for_display(struct display_manager *dm, uint32_t did)
 {
     for (int i = 0; i < buf_len(dm->labels); ++i) {

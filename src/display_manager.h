@@ -54,6 +54,7 @@ struct display_manager
     struct display_label *labels;
 };
 
+bool display_manager_labels_need_remap(const struct display_manager *dm, uint32_t removed_did);
 struct display_label *display_manager_get_label_for_display(struct display_manager *dm, uint32_t did);
 struct display_label *display_manager_get_display_for_label(struct display_manager *dm, char *label);
 bool display_manager_remove_label_for_display(struct display_manager *dm, uint32_t did);

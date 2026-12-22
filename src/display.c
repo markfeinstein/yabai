@@ -102,8 +102,12 @@ void display_names_initialize(void)
 static void display_names_refresh_and_reconcile(uint64_t revision, unsigned retry)
 {
     bool complete;
-    if (display_names_refresh(revision, &complete)) declarative_configuration_request_display_reconcile();
-    if (!complete && retry < 3 && display_names_revision_is_current(revision)) {
+    bool published = display_names_refresh(revision, &complete);
+    if (!display_names_revision_is_current(revision)) return;
+    /* Reconfiguration also invalidates numeric label bindings, even if the
+     * name refresh failed or the running configuration does not use names. */
+    if (published || !retry) declarative_configuration_request_display_reconcile();
+    if (!complete && retry < 3) {
         /* AppKit can lag CG. Retry a bounded number of times per reconfiguration. */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, INT64_C(50) * NSEC_PER_MSEC << retry),
                        dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, retry + 1); });
