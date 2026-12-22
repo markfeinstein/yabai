@@ -80,6 +80,63 @@ TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
     if (display_names) CFRelease(display_names);
 });
 
+static bool display_label_test_id_reused;
+
+static CFUUIDRef display_label_test_uuid(uint32_t did)
+{
+    if (did == 41 && display_label_test_id_reused) {
+        return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000044"));
+    }
+    return did == 41 || did == 43 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000041")) : NULL;
+}
+
+TEST_FUNC(display_label_assignment_requires_uuid_and_replaces_same_physical_display,
+{
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_label_test_uuid);
+    TEST_OVERRIDE(display_label_test_id_reused, false);
+    TEST_SAVE(g_test_buffer_realloc_fail);
+    struct display_manager dm = {0};
+    char *first = strdup("first");
+    g_test_buffer_realloc_fail = true;
+    TEST_CHECK(display_manager_set_label_for_display(&dm, 41, first), false);
+    TEST_CHECK(dm.labels == NULL, true);
+    g_test_buffer_realloc_fail = false;
+    bool bound = display_manager_set_label_for_display(&dm, 41, first);
+    TEST_CHECK(bound, true);
+    if (!bound) { free(first); return false; }
+
+    char *unidentified = strdup("first");
+    bound = display_manager_set_label_for_display(&dm, 42, unidentified);
+    TEST_CHECK(bound, false);
+    if (!bound) free(unidentified);
+    struct display_label *label = display_manager_get_label_for_display(&dm, 41);
+    TEST_CHECK(label && strcmp(label->label, "first") == 0, true);
+
+    display_label_test_id_reused = true;
+    TEST_CHECK(display_manager_get_display_for_label(&dm, "first"), NULL);
+    TEST_CHECK(display_manager_remove_label_for_display(&dm, 41), false);
+    TEST_CHECK(buf_len(dm.labels), 1);
+    char *unrelated = strdup("reused-id");
+    bound = display_manager_set_label_for_display(&dm, 41, unrelated);
+    TEST_CHECK(bound, true);
+    if (!bound) free(unrelated);
+    TEST_CHECK(buf_len(dm.labels), 2);
+
+    char *replacement = strdup("renumbered");
+    bound = display_manager_set_label_for_display(&dm, 43, replacement);
+    TEST_CHECK(bound, true);
+    if (!bound) free(replacement);
+    TEST_CHECK(buf_len(dm.labels), 2);
+    label = display_manager_get_label_for_display(&dm, 41);
+    TEST_CHECK(label && strcmp(label->label, "reused-id") == 0, true);
+    label = display_manager_get_label_for_display(&dm, 43);
+    TEST_CHECK(label && strcmp(label->label, "renumbered") == 0, true);
+    TEST_CHECK(display_manager_remove_label_for_display(&dm, 41), true);
+    TEST_CHECK(buf_len(dm.labels), 1);
+    for (int i = 0; i < buf_len(dm.labels); ++i) free(dm.labels[i].label);
+    buf_free(dm.labels);
+});
+
 struct display_visible_frame_fixture
 {
     CGRect bounds;

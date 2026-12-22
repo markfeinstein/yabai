@@ -1,3 +1,5 @@
+#include <strings.h>
+
 extern int g_connection;
 
 static _Thread_local bool declarative_topology_allocation_failed;
@@ -370,6 +372,18 @@ static bool declarative_topology_validate_owned(const struct declarative_topolog
         }
     }
     return active_space_matches && topology->fingerprint == declarative_topology_fingerprint(topology);
+}
+
+uint32_t declarative_topology_display_id_for_uuid(const struct declarative_topology *topology, const char *uuid)
+{
+    if (!uuid || !uuid[0]) return 0;
+    uint32_t did = 0;
+    for (size_t i = 0; i < topology->display_count; ++i) {
+        if (strcasecmp(topology->displays[i].uuid, uuid) != 0) continue;
+        if (did) return 0;
+        did = topology->displays[i].did;
+    }
+    return did;
 }
 
 /* Captured topology is in global Mission Control order, not geometry order. */

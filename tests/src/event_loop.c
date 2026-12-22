@@ -3271,6 +3271,20 @@ static uint32_t display_change_test_active_display_id(void)
     return 7;
 }
 
+TEST_FUNC(event_loop_topology_matches_uncaptured_space_uuid_before_sid,
+{
+    struct event_loop_topology_space space = { .sid = 31, .published_uuid = CFSTR("space-a") };
+    struct view view = { .sid = 11, .uuid = CFSTR("space-a") };
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), true);
+    view.sid = 31;
+    view.uuid = CFSTR("space-replaced");
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), false);
+    view.uuid = NULL;
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), true);
+    view.sid = 11;
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), false);
+});
+
 TEST_FUNC(duplicate_display_change_does_not_reserve_topology_recovery,
 {
     uint32_t (*saved_active_display_id)(void) = event_loop_test_active_display_id;

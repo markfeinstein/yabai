@@ -100,6 +100,7 @@ enum declarative_topology_result declarative_topology_capture_system_result(
 bool declarative_topology_capture_system(const struct declarative_topology_bounds_config *bounds_config,
                                          struct declarative_topology *out);
 void declarative_topology_destroy(struct declarative_topology *topology);
+uint32_t declarative_topology_display_id_for_uuid(const struct declarative_topology *topology, const char *uuid);
 const struct declarative_space_identity *declarative_topology_last_desktop(const struct declarative_topology *topology);
 bool declarative_topology_equal(const struct declarative_topology *a,
                                 const struct declarative_topology *b);

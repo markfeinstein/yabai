@@ -799,6 +799,15 @@ static char *topology_fixture_owned_string(const char *value)
     return copy;
 }
 
+#define TOPOLOGY_FIXTURE_DISPLAY_UUID "00000000-0000-0000-0000-000000000007"
+
+static CFUUIDRef topology_fixture_label_uuid(uint32_t did)
+{
+    if (did == 7) return CFUUIDCreateFromString(NULL, CFSTR(TOPOLOGY_FIXTURE_DISPLAY_UUID));
+    if (did == 8) return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000008"));
+    return NULL;
+}
+
 static struct declarative_space_identity topology_fixture_identity(uint64_t sid, const char *uuid,
                                                                     int ordinal)
 {
@@ -807,7 +816,7 @@ static struct declarative_space_identity topology_fixture_identity(uint64_t sid,
         .sid = sid, .kind = sid == 30 ? 1 : 0, .mission_control_ordinal = ordinal
     };
     memcpy(identity.uuid, uuid, strlen(uuid) + 1);
-    memcpy(identity.parent_display_uuid, "display-7", sizeof("display-7"));
+    memcpy(identity.parent_display_uuid, TOPOLOGY_FIXTURE_DISPLAY_UUID, sizeof(TOPOLOGY_FIXTURE_DISPLAY_UUID));
     identity.fingerprint = declarative_space_identity_fingerprint(&identity);
     return identity;
 }
@@ -839,7 +848,7 @@ static enum declarative_topology_result topology_fixture_capture(
         return DECLARATIVE_TOPOLOGY_RESOURCE;
     }
     out->displays[0] = (struct declarative_topology_display) {
-        .did = 7, .uuid = topology_fixture_owned_string("display-7"),
+        .did = 7, .uuid = topology_fixture_owned_string(TOPOLOGY_FIXTURE_DISPLAY_UUID),
         .bounds = CGRectMake(topology_fixture_capture_mismatch == 2 && capture == 2 ? 100 : 0,
                              0, 1000, 800), .managed_ordinal = 0
     };
@@ -863,6 +872,8 @@ static enum declarative_topology_result topology_fixture_capture(
     out->fingerprint = declarative_topology_fingerprint(out);
     return DECLARATIVE_TOPOLOGY_OK;
 }
+
+#undef TOPOLOGY_FIXTURE_DISPLAY_UUID
 
 static CFStringRef topology_fixture_uuid(uint64_t sid)
 {
@@ -973,8 +984,9 @@ TEST_FUNC(event_loop_topology_recovery_is_transactional_complete_and_retryable, 
     table_add(&g_window_manager.managed_window, &removed_wid, stale_labeled);
     space_manager_set_label_for_space(&g_space_manager, 10, strdup("kept"));
     space_manager_set_label_for_space(&g_space_manager, 99, strdup("stale"));
-    display_manager_set_label_for_display(&g_display_manager, 7, strdup("kept-display"));
-    display_manager_set_label_for_display(&g_display_manager, 8, strdup("stale-display"));
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("kept-display")), true);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 8, strdup("stale-display")), true);
 
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
@@ -1004,7 +1016,7 @@ TEST_FUNC(event_loop_topology_recovery_is_transactional_complete_and_retryable, 
     size_t view_allocations = legacy_allocation_test_count();
     event_loop_topology_plan_destroy(&baseline_plan, false);
     TEST_CHECK(capture_allocations, 10U);
-    TEST_CHECK(plan_allocations, 6);
+    TEST_CHECK(plan_allocations, 5);
     TEST_CHECK(view_allocations, 2U);
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), capture_outstanding);
     TEST_CHECK(event_loop_topology_outstanding_allocations, 0U);
@@ -1123,6 +1135,7 @@ TEST_FUNC(event_loop_topology_recovery_preserves_identity_through_sid_cycles, {
     view_test_set_platform_ops(&platform);
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
 
     for (int cycle = 2; cycle <= 3; ++cycle) {
         topology_fixture_cycle = 0;
@@ -1157,7 +1170,7 @@ TEST_FUNC(event_loop_topology_recovery_preserves_identity_through_sid_cycles, {
         space_manager_set_label_for_space(&g_space_manager, 10, strdup("label-A"));
         space_manager_set_label_for_space(&g_space_manager, 20, strdup("label-B"));
         if (cycle == 3) space_manager_set_label_for_space(&g_space_manager, 30, strdup("label-C"));
-        display_manager_set_label_for_display(&g_display_manager, 7, strdup("display-identity"));
+        TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("display-identity")), true);
 
         topology_fixture_cycle = cycle;
         __atomic_store_n(&g_event_loop.topology_resync_pending, 1, __ATOMIC_RELEASE);
@@ -1235,7 +1248,8 @@ TEST_FUNC(event_loop_topology_double_capture_uuidless_stability_failures_and_own
     uint32_t wid = 7001;
     table_add(&g_window_manager.managed_window, &wid, views[4]);
     space_manager_set_label_for_space(&g_space_manager, 105, strdup("middle"));
-    display_manager_set_label_for_display(&g_display_manager, 7, strdup("only-display"));
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("only-display")), true);
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
     event_loop_topology_retry_test_scheduler = topology_fixture_retry_scheduler;

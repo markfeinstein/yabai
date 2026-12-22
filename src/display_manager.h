@@ -37,6 +37,7 @@ struct display_label
 {
     uint32_t did;
     char *label;
+    char uuid[sizeof("00000000-0000-0000-0000-000000000000")];
 };
 
 struct display_manager

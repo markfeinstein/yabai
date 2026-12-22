@@ -2142,6 +2142,187 @@ static void declarative_uuid_repair_change_displays(struct declarative_topology_
     fixture->query_count = 0;
 }
 
+#define DISPLAY_REPAIR_DETACHED_UUID "00000000-0000-0000-0000-000000000001"
+#define DISPLAY_REPAIR_SURVIVING_UUID "00000000-0000-0000-0000-000000000002"
+#define DISPLAY_REPAIR_NEW_UUID "00000000-0000-0000-0000-000000000003"
+
+static bool declarative_display_repair_detached;
+
+static CFUUIDRef declarative_display_repair_label_uuid(uint32_t did)
+{
+    if (did == 1) {
+        return CFUUIDCreateFromString(NULL, declarative_display_repair_detached ? CFSTR(DISPLAY_REPAIR_NEW_UUID)
+                                                                              : CFSTR(DISPLAY_REPAIR_DETACHED_UUID));
+    }
+    if (did == (declarative_display_repair_detached ? 3U : 2U)) {
+        return CFUUIDCreateFromString(NULL, CFSTR(DISPLAY_REPAIR_SURVIVING_UUID));
+    }
+    return NULL;
+}
+
+static uint32_t declarative_display_repair_did(CFStringRef uuid, void *context)
+{
+    struct declarative_topology_fixture *fixture = context;
+    if (CFEqual(uuid, CFSTR(DISPLAY_REPAIR_SURVIVING_UUID))) {
+        return fixture->replacement_display_b_did ? fixture->replacement_display_b_did : 2;
+    }
+    return 1;
+}
+
+static int declarative_display_repair_query_sid(uint64_t sid, const uint32_t **wids,
+                                                 size_t *count, void *context)
+{
+    return declarative_reload_test_query_sid_result(sid == 31 ? 11 : sid, wids, count, context);
+}
+
+static uint32_t declarative_display_repair_released_feedback;
+
+static CGError declarative_display_repair_order_feedback(int connection, uint32_t id, int order, uint32_t relative)
+{
+    return kCGErrorSuccess;
+}
+
+static CGError declarative_display_repair_release_feedback(int connection, uint32_t id)
+{
+    declarative_display_repair_released_feedback = id;
+    return kCGErrorSuccess;
+}
+
+static void declarative_display_repair_set_topology(struct declarative_topology_fixture *fixture, bool detached)
+{
+    CFStringRef first = detached ? CFSTR(DISPLAY_REPAIR_NEW_UUID) : CFSTR(DISPLAY_REPAIR_DETACHED_UUID);
+    CFStringRef second = CFSTR(DISPLAY_REPAIR_SURVIVING_UUID);
+    const uint64_t initial[] = { 11, 12 }, after[] = { 12 };
+    uint64_t second_sid = detached ? 31 : 21;
+    for (size_t i = 0; i < 2; ++i) {
+        CFRelease(fixture->displays[i]);
+        CFRelease(fixture->topology[i]);
+        fixture->displays[i] = declarative_topology_test_displays(first, second);
+        fixture->topology[i] = declarative_topology_test_topology(first, detached ? after : initial,
+            detached ? array_count(after) : array_count(initial), second, &second_sid, 1);
+        fixture->active_displays[i][1] = detached ? 3 : 2;
+        fixture->active_sid[i] = detached ? 12 : 11;
+    }
+    fixture->replacement_display_b_did = detached ? 3 : 0;
+    fixture->replacement_uuid_sid = detached ? 31 : 0;
+    fixture->replacement_uuid = detached ? "space-11" : NULL;
+    fixture->replacement_kind_sid = detached ? 0 : 21;
+}
+
+TEST_FUNC(declarative_display_repair_converges_after_detach_reparents_uuid_backed_spaces,
+{
+    struct declarative_reload_fixture fixture = {
+        .initial_json = "{\"version\":2,\"config\":{\"layout\":\"bsp\",\"window_gap\":5},\"displays\":["
+                        "{\"match\":{\"uuid\":\"" DISPLAY_REPAIR_SURVIVING_UUID "\"},\"settings\":{\"window_gap\":11}},"
+                        "{\"match\":{\"uuid\":\"" DISPLAY_REPAIR_NEW_UUID "\"},\"settings\":{\"window_gap\":22}}]}",
+        .path = "/tmp/reparent-display-repair.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    declarative_display_repair_set_topology(&fixture.topology, false);
+    fixture.topology_ops.display_id = declarative_display_repair_did;
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    ops.query_sid_result = declarative_display_repair_query_sid;
+    declarative_reload_set_inventory(&fixture, 2);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+
+    struct view *first = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *second = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    struct view *stale = table_find(&g_space_manager.view, &(uint64_t) { 21 });
+    struct window_node *first_root = first->root;
+    struct window_node *second_root = second->root;
+    uint32_t stale_wid = 999, kept_wid = fixture.wids[0];
+    table_add(&g_window_manager.managed_window, &stale_wid, stale);
+    /* The stale tree still references a tile now owned by the surviving Space. */
+    stale->root->window_count = 2;
+    stale->root->window_list[0] = stale->root->window_order[0] = kept_wid;
+    stale->root->window_list[1] = stale->root->window_order[1] = stale_wid;
+    stale->root->feedback_window.id = 777;
+    struct window_node *kept_node = declarative_reload_find_wid(first_root, kept_wid);
+    TEST_CHECK(kept_node != NULL, true);
+    table_add(&g_window_manager.insert_feedback, &kept_wid, kept_node);
+    TEST_OVERRIDE(declarative_display_repair_released_feedback, 0);
+    TEST_OVERRIDE(insert_feedback_order_window, declarative_display_repair_order_feedback);
+    TEST_OVERRIDE(insert_feedback_release_window, declarative_display_repair_release_feedback);
+    first->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_SPACE, .value.integer = 37
+    };
+    TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 11, strdup("first-space")), true);
+    TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 12, strdup("second-space")), true);
+    TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 21, strdup("stale-space")), true);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, declarative_display_repair_label_uuid);
+    TEST_OVERRIDE(declarative_display_repair_detached, false);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 1, strdup("detached-display")), true);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 2, strdup("surviving-display")), true);
+    g_display_manager.last_display_id = 2;
+    g_space_manager.last_space_id = 12;
+
+    declarative_reload_test_set_message_ops(&ops);
+    struct declarative_reconcile_retry_capture retry = { .accept = true };
+    declarative_reload_test_set_reconcile_retry_hook(declarative_reconcile_retry_capture_hook, &retry);
+    TEST_OVERRIDE(declarative_uuid_repair_fixture, &fixture.topology_ops);
+    TEST_OVERRIDE(event_loop_topology_capture_test, declarative_uuid_repair_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, declarative_uuid_repair_skip_postcommit);
+    declarative_display_repair_set_topology(&fixture.topology, true);
+    declarative_display_repair_detached = true;
+    /* Even before repair, the old number must not route to new hardware. */
+    TEST_CHECK(display_manager_get_display_for_label(&g_display_manager, "detached-display"), NULL);
+    TEST_CHECK(display_manager_get_label_for_display(&g_display_manager, 1), NULL);
+
+    declarative_configuration_request_reconcile();
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(declarative_reload_test_reconcile_retry_waiting(), true);
+    TEST_CHECK(retry.count, 1U);
+    TEST_CHECK(g_space_manager.view.count, 2);
+    TEST_CHECK(table_find(&g_space_manager.view, &(uint64_t) { 31 }), first);
+    TEST_CHECK(table_find(&g_space_manager.view, &(uint64_t) { 12 }), second);
+    TEST_CHECK(table_find(&g_space_manager.view, &(uint64_t) { 21 }), NULL);
+    TEST_CHECK(first->root, first_root);
+    TEST_CHECK(second->root, second_root);
+    TEST_CHECK(first->declarative_identity.parent_did, 3U);
+    TEST_CHECK(second->declarative_identity.parent_did, 1U);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &kept_wid), first);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &stale_wid), NULL);
+    TEST_CHECK(declarative_display_repair_released_feedback, 777U);
+    TEST_CHECK(table_find(&g_window_manager.insert_feedback, &kept_wid), kept_node);
+    table_remove(&g_window_manager.insert_feedback, &kept_wid);
+    struct space_label *first_label = space_manager_get_label_for_space(&g_space_manager, 31);
+    TEST_CHECK(first_label && strcmp(first_label->label, "first-space") == 0, true);
+    struct space_label *second_label = space_manager_get_label_for_space(&g_space_manager, 12);
+    TEST_CHECK(second_label && strcmp(second_label->label, "second-space") == 0, true);
+    TEST_CHECK(space_manager_get_label_for_space(&g_space_manager, 21), NULL);
+    TEST_CHECK(display_manager_get_label_for_display(&g_display_manager, 1), NULL);
+    TEST_CHECK(display_manager_get_label_for_display(&g_display_manager, 2), NULL);
+    struct display_label *surviving = display_manager_get_label_for_display(&g_display_manager, 3);
+    TEST_CHECK(surviving && strcmp(surviving->label, "surviving-display") == 0, true);
+    TEST_CHECK(g_display_manager.current_display_id, 1U);
+    TEST_CHECK(g_display_manager.last_display_id, 3U);
+    TEST_CHECK(g_space_manager.current_space_id, 12ULL);
+    TEST_CHECK(g_space_manager.last_space_id, 12ULL);
+
+    TEST_CHECK(declarative_reload_test_fire_reconcile_retry(), true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(declarative_reload_test_reconcile_reservation(), 0U);
+    TEST_CHECK(first->window_gap, 11);
+    TEST_CHECK(second->window_gap, 22);
+    TEST_CHECK(first->top_padding, 37);
+    TEST_CHECK(first->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].source, DECLARATIVE_SETTING_RUNTIME_SPACE);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[1]), first);
+
+    for (int i = 0; i < buf_len(g_space_manager.labels); ++i) free(g_space_manager.labels[i].label);
+    for (int i = 0; i < buf_len(g_display_manager.labels); ++i) free(g_display_manager.labels[i].label);
+    buf_free(g_space_manager.labels);
+    buf_free(g_display_manager.labels);
+    declarative_reload_test_teardown(&fixture, &saved);
+    TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
+});
+
+#undef DISPLAY_REPAIR_DETACHED_UUID
+#undef DISPLAY_REPAIR_SURVIVING_UUID
+#undef DISPLAY_REPAIR_NEW_UUID
+
 TEST_FUNC(declarative_reconcile_space_uuid_rules_follow_reattached_desktop,
 {
     static const char json[] =

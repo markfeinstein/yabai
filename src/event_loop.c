@@ -1,3 +1,4 @@
+#include <strings.h>
 #include <syslog.h>
 
 extern struct event_loop g_event_loop;
@@ -2844,11 +2845,17 @@ static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    display_manager_remove_label_for_display(&g_display_manager, did);
     if (!window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
                                                        display_manager_main_display_id())) {
         event_loop_topology_lifecycle_failed();
         return;
+    }
+    /* The old ID may have been retired while its UUID is still attached. */
+    for (int i = 0; i < buf_len(g_display_manager.labels); ++i) {
+        if (g_display_manager.labels[i].did == did) {
+            event_loop_reserve_topology_resync(&g_event_loop);
+            break;
+        }
     }
     window_manager_invalidate_window_constraints(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_REMOVED, context);
@@ -3768,13 +3775,10 @@ static size_t event_loop_topology_outstanding_allocations;
 #endif
 
 struct event_loop_topology_space {
-    uint32_t did;
     uint64_t sid;
-    const char *uuid;
     CFStringRef published_uuid;
     struct declarative_space_identity identity;
     struct view *view;
-    uint32_t old_did;
     uint64_t old_sid;
     bool created;
 };
@@ -3786,17 +3790,8 @@ struct event_loop_topology_space_label {
     bool survives;
 };
 
-struct event_loop_topology_display_label {
-    int index;
-    uint32_t old_did;
-    uint32_t new_did;
-    bool survives;
-};
-
 struct event_loop_topology_plan {
     struct declarative_topology topology;
-    uint32_t *displays;
-    int display_count;
     struct event_loop_topology_space *spaces;
     int space_count;
     uint32_t active_did;
@@ -3807,7 +3802,7 @@ struct event_loop_topology_plan {
     int stale_count;
     struct event_loop_topology_space_label *space_labels;
     int space_label_count;
-    struct event_loop_topology_display_label *display_labels;
+    uint32_t *display_label_dids;
     int display_label_count;
     uint32_t mapped_last_did;
     uint64_t mapped_last_sid;
@@ -3934,11 +3929,10 @@ static void event_loop_topology_plan_destroy(struct event_loop_topology_plan *pl
     table_free(&plan->views);
     table_free(&plan->managed);
     declarative_topology_destroy(&plan->topology);
-    event_loop_topology_free(plan->displays);
     event_loop_topology_free(plan->spaces);
     event_loop_topology_free(plan->stale_views);
     event_loop_topology_free(plan->space_labels);
-    event_loop_topology_free(plan->display_labels);
+    event_loop_topology_free(plan->display_label_dids);
     event_loop_topology_free(plan->removed_windows);
     memset(plan, 0, sizeof(*plan));
 }
@@ -3970,6 +3964,32 @@ static void event_loop_reserve_topology_resync(struct event_loop *event_loop)
     if (event_loop->semaphore) sem_post(event_loop->semaphore);
 }
 
+static bool event_loop_topology_space_matches(const struct view *view, const struct event_loop_topology_space *space)
+{
+    if (declarative_space_identity_valid(&view->declarative_identity)) {
+        return declarative_space_identity_equal(&view->declarative_identity, &space->identity);
+    }
+    /* A view created outside topology publication can already know its Space UUID. */
+    if (view->uuid && CFStringGetLength(view->uuid)) return CFEqual(view->uuid, space->published_uuid);
+    return view->sid == space->sid;
+}
+
+static const char *event_loop_topology_previous_display_uuid(uint32_t did)
+{
+    if (!did) return NULL;
+    const char *uuid = NULL;
+    /* Read only the old display identity, never a surviving Space's new parent. */
+    table_for (struct view *view, g_space_manager.view, {
+        const struct declarative_space_identity *identity = &view->declarative_identity;
+        if (identity->parent_did == did && identity->parent_display_uuid[0] &&
+            declarative_space_identity_valid(identity)) {
+            if (uuid && strcasecmp(uuid, identity->parent_display_uuid) != 0) return NULL;
+            uuid = identity->parent_display_uuid;
+        }
+    })
+    return uuid;
+}
+
 static enum declarative_topology_result event_loop_prepare_topology_plan(struct event_loop_topology_plan *plan)
 {
     memset(plan, 0, sizeof(*plan));
@@ -3995,22 +4015,16 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
     }
     declarative_topology_destroy(&confirmation);
 
-    if (plan->topology.display_count > INT_MAX || plan->topology.space_count > INT_MAX)
-        return DECLARATIVE_TOPOLOGY_INVALID;
-    plan->display_count = (int) plan->topology.display_count;
+    if (plan->topology.space_count > INT_MAX) return DECLARATIVE_TOPOLOGY_INVALID;
     plan->space_count = (int) plan->topology.space_count;
     plan->active_did = plan->topology.active_did;
     plan->active_sid = plan->topology.active_sid;
-    plan->displays = event_loop_topology_allocate(plan->topology.display_count, sizeof(*plan->displays));
     plan->spaces = event_loop_topology_allocate(plan->topology.space_count, sizeof(*plan->spaces));
-    if (!plan->displays || !plan->spaces) return DECLARATIVE_TOPOLOGY_RESOURCE;
-    for (int i = 0; i < plan->display_count; ++i) plan->displays[i] = plan->topology.displays[i].did;
+    if (!plan->spaces) return DECLARATIVE_TOPOLOGY_RESOURCE;
     for (int i = 0; i < plan->space_count; ++i) {
         const struct declarative_topology_space *canonical = &plan->topology.spaces[i];
-        const struct declarative_topology_display *display =
-            &plan->topology.displays[canonical->parent_display_index];
         plan->spaces[i] = (struct event_loop_topology_space) {
-            .did = display->did, .sid = canonical->sid, .uuid = canonical->uuid,
+            .sid = canonical->sid,
             .published_uuid = event_loop_topology_cf_uuid(canonical->uuid),
             .identity = canonical->identity
         };
@@ -4026,23 +4040,10 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
     for (int i = 0; i < plan->space_count; ++i) {
         struct event_loop_topology_space *space = &plan->spaces[i];
         table_for (struct view *candidate, g_space_manager.view, {
-            bool identified = declarative_space_identity_valid(&candidate->declarative_identity);
-            bool matches = identified
-                         ? declarative_space_identity_equal(&candidate->declarative_identity, &space->identity)
-                         : candidate->sid == space->sid;
-            if (matches) {
+            if (event_loop_topology_space_matches(candidate, space)) {
                 if (space->view) return DECLARATIVE_TOPOLOGY_INVALID;
                 space->view = candidate;
                 space->old_sid = candidate->sid;
-                if (identified) {
-                    space->old_did = candidate->declarative_identity.parent_did;
-                } else if (candidate->sid == g_space_manager.current_space_id) {
-                    space->old_did = g_display_manager.current_display_id;
-                } else if (candidate->sid == g_space_manager.last_space_id) {
-                    space->old_did = g_display_manager.last_display_id;
-                } else {
-                    space->old_did = space->did;
-                }
             }
         })
         if (!space->view) {
@@ -4078,42 +4079,21 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
     }
 
     plan->display_label_count = buf_len(g_display_manager.labels);
-    plan->display_labels = event_loop_topology_allocate((size_t) plan->display_label_count, sizeof(*plan->display_labels));
-    if (plan->display_label_count && !plan->display_labels) return DECLARATIVE_TOPOLOGY_RESOURCE;
+    plan->display_label_dids = event_loop_topology_allocate((size_t) plan->display_label_count, sizeof(*plan->display_label_dids));
+    if (plan->display_label_count && !plan->display_label_dids) return DECLARATIVE_TOPOLOGY_RESOURCE;
     for (int i = 0; i < plan->display_label_count; ++i) {
-        struct event_loop_topology_display_label *label = &plan->display_labels[i];
-        label->index = i;
-        label->old_did = g_display_manager.labels[i].did;
-        for (int j = 0; j < plan->space_count; ++j) {
-            if (!plan->spaces[j].created && plan->spaces[j].old_did == label->old_did) {
-                if (label->survives && label->new_did != plan->spaces[j].did) return DECLARATIVE_TOPOLOGY_INVALID;
-                label->survives = true;
-                label->new_did = plan->spaces[j].did;
-            }
-        }
-        if (!label->survives) {
-            for (int j = 0; j < plan->display_count; ++j) if (plan->displays[j] == label->old_did) {
-                label->survives = true;
-                label->new_did = label->old_did;
-            }
-        }
+        plan->display_label_dids[i] = declarative_topology_display_id_for_uuid(&plan->topology,
+                                                                               g_display_manager.labels[i].uuid);
     }
 
+    const char *last_display_uuid = event_loop_topology_previous_display_uuid(g_display_manager.last_display_id);
+    plan->mapped_last_did = declarative_topology_display_id_for_uuid(&plan->topology, last_display_uuid);
+    if (!plan->mapped_last_did) plan->mapped_last_did = plan->active_did;
     plan->mapped_last_sid = plan->active_sid;
-    plan->mapped_last_did = plan->active_did;
     for (int i = 0; i < plan->space_count; ++i) {
-        if (plan->spaces[i].created) continue;
-        for (int j = 0; j < i; ++j) {
-            if (!plan->spaces[j].created && plan->spaces[i].old_did &&
-                plan->spaces[i].old_did == plan->spaces[j].old_did &&
-                plan->spaces[i].did != plan->spaces[j].did) return DECLARATIVE_TOPOLOGY_INVALID;
-        }
-        if (plan->spaces[i].old_sid == g_space_manager.last_space_id) {
+        if (!plan->spaces[i].created && plan->spaces[i].old_sid == g_space_manager.last_space_id) {
             plan->mapped_last_sid = plan->spaces[i].sid;
-            plan->mapped_last_did = plan->spaces[i].did;
-        } else if (plan->spaces[i].old_did == g_display_manager.last_display_id &&
-                   plan->mapped_last_did == plan->active_did) {
-            plan->mapped_last_did = plan->spaces[i].did;
+            break;
         }
     }
 
@@ -4138,6 +4118,23 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
         }
     }
     return DECLARATIVE_TOPOLOGY_OK;
+}
+
+/* Resource-only feedback teardown from view.c, without unlinking a WID. */
+static void insert_feedback_abandon(struct window_node *node);
+
+static void event_loop_topology_retire_stale_root(struct window_node *node)
+{
+    if (!node) return;
+    event_loop_topology_retire_stale_root(node->left);
+    event_loop_topology_retire_stale_root(node->right);
+    /* The new tables are already published. Release only resources still
+     * owned by this node, without touching another node's window mappings. */
+    struct window_node *owner = node->feedback_window.id
+        ? table_find(&g_window_manager.insert_feedback, &node->window_order[0]) : NULL;
+    if (owner && owner != node) insert_feedback_abandon(node);
+    else insert_feedback_destroy(node);
+    legacy_allocation_free(node);
 }
 
 static bool event_loop_recover_topology(struct event_loop *event_loop)
@@ -4184,12 +4181,12 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
         }
     }
     for (int i = plan.display_label_count - 1; i >= 0; --i) {
-        struct event_loop_topology_display_label *label = &plan.display_labels[i];
-        if (label->survives) {
-            g_display_manager.labels[label->index].did = label->new_did;
+        uint32_t did = plan.display_label_dids[i];
+        if (did) {
+            g_display_manager.labels[i].did = did;
         } else {
-            free(g_display_manager.labels[label->index].label);
-            buf_del(g_display_manager.labels, label->index);
+            free(g_display_manager.labels[i].label);
+            buf_del(g_display_manager.labels, i);
         }
     }
     g_display_manager.last_display_id = plan.mapped_last_did;
@@ -4200,12 +4197,15 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
     table_free(&old_managed);
 
     for (int i = 0; i < plan.stale_count; ++i) {
-        view_destroy(plan.stale_views[i]);
-        legacy_allocation_free(plan.stale_views[i]);
+        struct view *view = plan.stale_views[i];
+        event_loop_topology_retire_stale_root(view->root);
+        if (view->uuid) CFRelease(view->uuid);
+        legacy_allocation_free(view);
     }
     for (int i = 0; i < plan.removed_count; ++i) {
         struct window *window = window_manager_find_window(&g_window_manager, plan.removed_windows[i]);
         if (window) {
+            event_loop_cancel_managed_window_correction(window);
             window_manager_adjust_layer(window, LAYER_NORMAL);
             window_manager_purify_window(&g_window_manager, window);
         }
