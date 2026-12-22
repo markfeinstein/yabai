@@ -20,6 +20,19 @@ make -C tests core-build
 make native-tab-evidence-gate
 ```
 
+## Ghostty acceptance check
+
+Run `python3 tests/integration/ghostty_tabs.py --self-test` for offline controls.
+For a separately authorized live check, use an isolated BSP Desktop with two
+visible tiles: Ghostty with two native tabs A and B, and another app. Start
+`python3 tests/integration/ghostty_tabs.py` in A. At 5 seconds select B, at
+15 seconds return to A, and leave focus there until the result. Use a timer;
+the script samples at 0, 10 and 20 seconds without changing focus or querying
+titles. It requires distinct window IDs and compares both tiles' settled frames,
+split positions, stack indices and zoom. A same-ID switch is inconclusive.
+This checks observable layout only, not transient movement or group identity;
+it does not replace the capture matrix below.
+
 ## Missing real evidence: capture plan for an authorized operator
 
 Use the [existing recorder and private-file procedure](../scripts/native_tab_event_recorder.md), only in a separately authorized session with an already-running controlled fixture. Do not change system permissions just to collect traces. Record the exact OS build, architecture, fixture/version token, and existing AX availability. Start on the macOS 27.2-family build being considered; keep OS/build/architecture sets separate and do not generalize them to untested configurations. For a production claim across applications, repeat on each supported native-tab fixture rather than treating one process as representative.
