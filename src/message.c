@@ -129,6 +129,8 @@ static bool message_assign_string(char **target, char *value)
 #define COMMAND_SPACE_BALANCE  "--balance"
 #define COMMAND_SPACE_MIRROR   "--mirror"
 #define COMMAND_SPACE_ROTATE   "--rotate"
+#define COMMAND_SPACE_UNDO     "--undo"
+#define COMMAND_SPACE_REDO     "--redo"
 #define COMMAND_SPACE_PADDING  "--padding"
 #define COMMAND_SPACE_GAP      "--gap"
 #define COMMAND_SPACE_TOGGLE   "--toggle"
@@ -1459,6 +1461,28 @@ static enum space_op_error (*message_space_destroy)(uint64_t) = space_manager_de
 #define message_space_destroy space_manager_destroy_space
 #endif
 
+static void handle_space_history_step(FILE *rsp, uint64_t sid, bool redo)
+{
+    const char *operation = redo ? "redo" : "undo";
+    switch (layout_history_step(sid, redo)) {
+    case LAYOUT_HISTORY_OK:
+        menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_WINDOW);
+        break;
+    case LAYOUT_HISTORY_EMPTY:
+        daemon_fail(rsp, "no layout history to %s for the selected space.\n", operation);
+        break;
+    case LAYOUT_HISTORY_STALE:
+        daemon_fail(rsp, "cannot %s: layout history is stale for the selected space.\n", operation);
+        break;
+    case LAYOUT_HISTORY_UNAVAILABLE:
+        daemon_fail(rsp, "cannot %s: the selected space or its window inventory could not be verified.\n", operation);
+        break;
+    case LAYOUT_HISTORY_RESOURCE:
+        daemon_fail(rsp, "cannot %s: could not allocate a replacement layout.\n", operation);
+        break;
+    }
+}
+
 static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 {
     TIME_FUNCTION;
@@ -1685,6 +1709,13 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
+        } else if (token_equals(command, COMMAND_SPACE_UNDO) || token_equals(command, COMMAND_SPACE_REDO)) {
+            if (token_is_valid(get_token(&message))) {
+                daemon_fail(rsp, "'%.*s' does not take arguments.\n", command.length, command.text);
+            } else {
+                handle_space_history_step(rsp, acting_sid, token_equals(command, COMMAND_SPACE_REDO));
+            }
+            return;
         } else if (token_equals(command, COMMAND_SPACE_PADDING)) {
             int t, b, l, r;
             uint8_t type;
@@ -1727,15 +1758,15 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(command, COMMAND_SPACE_LAYOUT)) {
             struct token value = get_token(&message);
             if (token_equals(value, ARGUMENT_SPACE_LAYOUT_BSP)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_BSP));
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_BSP));
             } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_STACK)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_STACK));
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_STACK));
             } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_FLT)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_FLOAT));
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_FLOAT));
             } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_HORIZONTAL)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_ACCORDION_HORIZONTAL));
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_ACCORDION_HORIZONTAL));
             } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_VERTICAL)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_ACCORDION_VERTICAL));
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_ACCORDION_VERTICAL));
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -2020,7 +2051,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             uint8_t handle;
             struct token value = get_token(&message);
             if (parse_window_resize_command(value.text, &handle, &w, &h)) {
-                enum window_op_error result = window_manager_resize_window_relative(&g_window_manager, acting_window, handle, w, h, true);
+                enum window_op_error result = layout_history_resize_window(acting_window, handle, w, h);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
                     daemon_fail(rsp, "cannot locate bsp node for the managed window.\n");
                 } else if (result == WINDOW_OP_ERROR_INVALID_DST_NODE) {

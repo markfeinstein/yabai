@@ -225,8 +225,7 @@ static bool hotkey_warp_window_direction(enum hotkey_direction direction)
 static bool hotkey_resize_window(uint8_t handle, float dx, float dy)
 {
     struct window *window = window_manager_focused_window(&g_window_manager);
-    return window && window_manager_resize_window_relative(&g_window_manager, window, handle, dx, dy, true) ==
-                     WINDOW_OP_ERROR_SUCCESS;
+    return window && layout_history_resize_window(window, handle, dx, dy) == WINDOW_OP_ERROR_SUCCESS;
 }
 
 static bool hotkey_change_window_ratio(float delta)
@@ -404,7 +403,7 @@ static bool hotkey_cycle_space_layout(void)
     case VIEW_FLOAT:
     case VIEW_DEFAULT: next = VIEW_BSP; break;
     }
-    return declarative_apply_runtime_layout_for_space(sid, next) == DECLARATIVE_APPLY_OK;
+    return layout_history_set_space_layout(sid, next) == DECLARATIVE_APPLY_OK;
 }
 
 static bool hotkey_restart_service(const char *label)
@@ -469,7 +468,7 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         return sid && space_manager_rotate_space(&g_space_manager, sid, action->data.rotate_space.degrees);
     case HOTKEY_ACTION_SET_SPACE_LAYOUT:
         sid = space_manager_active_space();
-        return sid && declarative_apply_runtime_layout_for_space(
+        return sid && layout_history_set_space_layout(
                           sid, hotkey_view_layout(action->data.set_space_layout.layout)) == DECLARATIVE_APPLY_OK;
     case HOTKEY_ACTION_BALANCE_SPACE:
         sid = space_manager_active_space();

@@ -770,9 +770,12 @@ bool space_manager_rotate_space(struct space_manager *sm, uint64_t sid, int degr
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_rotate(view->root, degrees);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -782,9 +785,12 @@ bool space_manager_mirror_space(struct space_manager *sm, uint64_t sid, enum win
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_mirror(view->root, axis);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -794,9 +800,12 @@ bool space_manager_equalize_space(struct space_manager *sm, uint64_t sid, uint32
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_equalize(view->root, axis_flag, view->split_ratio);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -806,9 +815,12 @@ bool space_manager_balance_space(struct space_manager *sm, uint64_t sid, uint32_
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_balance(view->root, axis_flag);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -856,6 +868,8 @@ void space_manager_toggle_window_split(struct space_manager *sm, struct window *
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (node && window_node_is_intermediate(node)) {
+        struct layout_history_image before;
+        layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
         node->parent->split = node->parent->split == SPLIT_Y ? SPLIT_X : SPLIT_Y;
 
         if (view->auto_balance != SPLIT_NONE) {
@@ -864,12 +878,13 @@ void space_manager_toggle_window_split(struct space_manager *sm, struct window *
             view_flush(view);
         } else {
             window_node_update(view, node->parent);
-            if (space_is_visible(view->sid)) {
+            if (view_space_is_visible(view->sid)) {
                 window_node_flush(node->parent);
             } else {
                 view_set_flag(view, VIEW_IS_DIRTY);
             }
         }
+        if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
     }
 }
 
@@ -1062,8 +1077,17 @@ bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
         .fallback = space_manager_move_window_list_using_compat
     };
     bool moved = space_manager_move_window_list_with_ops(sid, window_list, window_count, &ops);
-    if (!moved) warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
-                     window_count == 1 ? "" : "s", (unsigned long long) sid);
+    if (!moved) {
+        warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
+             window_count == 1 ? "" : "s", (unsigned long long) sid);
+    } else {
+        layout_history_clear_space(sid);
+        for (int i = 0; i < window_count; ++i) {
+            struct window *window = window_manager_find_window(&g_window_manager, window_list[i]);
+            struct view *owner = window ? window_manager_find_managed_window(&g_window_manager, window) : NULL;
+            if (owner) layout_history_clear_space(owner->sid);
+        }
+    }
     return moved;
 }
 
@@ -1571,6 +1595,7 @@ enum space_op_error space_manager_destroy_space(uint64_t sid)
 
     bool success = scripting_addition_destroy_space(sid);
     if (!success) return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    layout_history_clear_space(sid);
 
     if (first_sid) {
         window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, first_sid);

@@ -554,12 +554,13 @@ struct view *window_manager_find_managed_window(struct window_manager *wm, struc
 
 void window_manager_remove_managed_window(struct window_manager *wm, uint32_t wid)
 {
-    bool present = table_find(&wm->managed_window, &wid) != NULL;
-    if (present && wm == &g_window_manager) {
+    struct view *owner = table_find(&wm->managed_window, &wid);
+    if (owner && wm == &g_window_manager) {
+        layout_history_clear_space(owner->sid);
         event_loop_cancel_managed_window_correction(window_manager_find_window(wm, wid));
     }
     table_remove(&wm->managed_window, &wid);
-    if (present && wm == &g_window_manager && declarative_installed_has_scaffold()) {
+    if (owner && wm == &g_window_manager && declarative_installed_has_scaffold()) {
         declarative_configuration_request_reconcile();
     }
 }
@@ -572,8 +573,10 @@ bool window_manager_add_managed_window(struct window_manager *wm, struct window 
     struct view *old_view = table_find(&wm->managed_window, &window->id);
     if (!old_view || !table_replace(&wm->managed_window, &window->id, view)) return false;
     window_manager_purify_window(wm, window);
-    if (old_view != view && wm == &g_window_manager && declarative_installed_has_scaffold()) {
-        declarative_configuration_request_reconcile();
+    if (old_view != view && wm == &g_window_manager) {
+        layout_history_clear_space(old_view->sid);
+        layout_history_clear_space(view->sid);
+        if (declarative_installed_has_scaffold()) declarative_configuration_request_reconcile();
     }
     return true;
 }
@@ -639,8 +642,9 @@ enum managed_window_result window_manager_tile_window_on_space(struct space_mana
     }
 
     window_manager_purify_window(wm, window);
-    if (wm == &g_window_manager && declarative_installed_has_scaffold()) {
-        declarative_configuration_request_reconcile();
+    if (wm == &g_window_manager) {
+        layout_history_clear_space(sid);
+        if (declarative_installed_has_scaffold()) declarative_configuration_request_reconcile();
     }
     if (flush) space_manager_flush_tiled_window(view, window);
     return MANAGED_WINDOW_SUCCESS;
@@ -690,6 +694,8 @@ enum window_op_error window_manager_adjust_window_ratio(struct window_manager *w
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node || !node->parent) return WINDOW_OP_ERROR_INVALID_SRC_NODE;
 
+    struct layout_history_image before;
+    layout_history_begin(wm, view, &before);
     switch (type) {
     case TYPE_REL: {
         node->parent->ratio = clampf_range(node->parent->ratio + ratio, 0.1f, 0.9f);
@@ -701,11 +707,12 @@ enum window_op_error window_manager_adjust_window_ratio(struct window_manager *w
 
     window_node_update(view, node->parent);
 
-    if (space_is_visible(view->sid)) {
+    if (view_space_is_visible(view->sid)) {
         window_node_flush(node->parent);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
+    layout_history_record(wm, view, &before);
 
     return WINDOW_OP_ERROR_SUCCESS;
 }
@@ -1906,6 +1913,7 @@ struct window *window_manager_find_window(struct window_manager *wm, uint32_t wi
 
 void window_manager_remove_window(struct window_manager *wm, uint32_t window_id)
 {
+    if (wm == &g_window_manager) layout_history_window_retired(window_id);
     table_remove(&wm->window, &window_id);
 }
 
@@ -2854,6 +2862,8 @@ enum window_op_error window_manager_set_window_insertion(struct space_manager *s
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return WINDOW_OP_ERROR_INVALID_SRC_NODE;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     if (view->insertion_point && view->insertion_point != window->id) {
         struct window_node *insert_node = view_find_window_node(view, view->insertion_point);
         if (insert_node) {
@@ -2870,6 +2880,7 @@ enum window_op_error window_manager_set_window_insertion(struct space_manager *s
         node->child = CHILD_NONE;
         node->insert_dir = 0;
         view->insertion_point = 0;
+        if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
         return WINDOW_OP_ERROR_SUCCESS;
     }
 
@@ -2890,6 +2901,7 @@ enum window_op_error window_manager_set_window_insertion(struct space_manager *s
     node->insert_dir = direction;
     view->insertion_point = node->window_order[0];
     insert_feedback_show(node);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return WINDOW_OP_ERROR_SUCCESS;
 }
@@ -2917,6 +2929,8 @@ enum window_op_error window_manager_stack_window(struct space_manager *sm, struc
     if (!b_view && window_check_flag(b, WINDOW_FLOAT) && !window_manager_is_window_eligible(b)) {
         return WINDOW_OP_ERROR_INVALID_SRC_NODE;
     }
+    struct layout_history_image before;
+    layout_history_begin(wm, a_view == b_view ? a_view : NULL, &before);
     bool reserved_mapping = !b_view;
     if (reserved_mapping && !table_try_add(&wm->managed_window, &b->id, a_view)) return WINDOW_OP_ERROR_INVALID_OPERATION;
     if (b_view) {
@@ -2950,10 +2964,11 @@ enum window_op_error window_manager_stack_window(struct space_manager *sm, struc
     if (view_layout_is_accordion(a_view->layout)) {
         view_update(a_view);
         view_flush(a_view);
-        return WINDOW_OP_ERROR_SUCCESS;
+    } else {
+        struct area area = a_node->zoom ? a_node->zoom->area : a_node->area;
+        window_manager_animate_window((struct window_capture) { b, area.x, area.y, area.w, area.h });
     }
-    struct area area = a_node->zoom ? a_node->zoom->area : a_node->area;
-    window_manager_animate_window((struct window_capture) { b, area.x, area.y, area.w, area.h });
+    layout_history_record(wm, a_view, &before);
     return WINDOW_OP_ERROR_SUCCESS;
 }
 
@@ -2983,6 +2998,8 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
     if (a_node == b_node) return WINDOW_OP_ERROR_SAME_STACK;
     if (b_node->insert_dir == STACK && b_node->window_count >= NODE_MAX_WINDOW_COUNT) return WINDOW_OP_ERROR_MAX_STACK;
 
+    struct layout_history_image before;
+    layout_history_begin(wm, a_view == b_view ? a_view : NULL, &before);
     if (a_node->parent && b_node->parent &&
         a_node->parent == b_node->parent &&
         a_node->window_count == 1) {
@@ -3094,6 +3111,7 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
             else view_set_flag(b_view, VIEW_IS_DIRTY);
         }
     }
+    if (a_view == b_view) layout_history_record(wm, a_view, &before);
 
     return WINDOW_OP_ERROR_SUCCESS;
 }
@@ -3197,6 +3215,8 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
     struct window_node *b_node = view_find_window_node(b_view, b->id);
     if (!b_node) return WINDOW_OP_ERROR_INVALID_DST_NODE;
 
+    struct layout_history_image before;
+    layout_history_begin(wm, a_view == b_view ? a_view : NULL, &before);
     if (a_node == b_node) {
         int a_list_index = 0;
         int a_order_index = 0;
@@ -3236,6 +3256,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
             view_update(a_view);
             view_flush(a_view);
         }
+        layout_history_record(wm, a_view, &before);
         return WINDOW_OP_ERROR_SUCCESS;
     }
 
@@ -3277,6 +3298,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
     }
 
     window_manager_animate_window_list(window_list, ts_buf_len(window_list));
+    if (a_view == b_view) layout_history_record(wm, a_view, &before);
     return WINDOW_OP_ERROR_SUCCESS;
 }
 
@@ -3658,14 +3680,17 @@ void window_manager_toggle_window_zoom_parent(struct window_manager *wm, struct 
         return;
     }
 
+    struct layout_history_image before;
+    layout_history_begin(wm, view, &before);
     struct window_node *flush_node = window_node_toggle_zoom_parent(node);
     if (!flush_node) return;
 
-    if (space_is_visible(view->sid)) {
+    if (view_space_is_visible(view->sid)) {
         window_node_flush(flush_node);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
+    layout_history_record(wm, view, &before);
 }
 
 void window_manager_toggle_window_zoom_fullscreen(struct window_manager *wm, struct window *window)
@@ -3682,28 +3707,31 @@ void window_manager_toggle_window_zoom_fullscreen(struct window_manager *wm, str
         return;
     }
 
+    struct layout_history_image before;
+    layout_history_begin(wm, view, &before);
     if (node == view->root) {
         if (!view_toggle_single_window_zoom(view)) return;
-        if (space_is_visible(view->sid)) view_flush(view);
-        else view_set_flag(view, VIEW_IS_DIRTY);
+        view_flush(view);
+        layout_history_record(wm, view, &before);
         return;
     }
 
     if (node->zoom == view->root) {
         node->zoom = NULL;
-        if (space_is_visible(view->sid)) {
+        if (view_space_is_visible(view->sid)) {
             window_node_flush(view->root);
         } else {
             view_set_flag(view, VIEW_IS_DIRTY);
         }
     } else {
         node->zoom = view->root;
-        if (space_is_visible(view->sid)) {
+        if (view_space_is_visible(view->sid)) {
             window_node_flush(node);
         } else {
             view_set_flag(view, VIEW_IS_DIRTY);
         }
     }
+    layout_history_record(wm, view, &before);
 }
 
 void window_manager_toggle_window_windowed_fullscreen(struct window *window)
