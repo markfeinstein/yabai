@@ -574,15 +574,65 @@ bool scripting_addition_move_window(uint32_t wid, int x, int y)
     return scripting_addition_send_payload(&builder);
 }
 
+static bool scripting_addition_build_opacity(struct sa_payload_builder *builder, uint8_t *bytes,
+                                             uint32_t wid, float opacity, float duration)
+{
+    uint8_t op = duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY;
+    return wid && sa_opacity_is_safe(opacity) && sa_opacity_duration_is_safe(duration) &&
+           sa_payload_builder_init(builder, bytes, SA_SOCKET_BUFF_LEN, op) &&
+           sa_payload_builder_append(builder, &wid, sizeof(wid)) &&
+           sa_payload_builder_append(builder, &opacity, sizeof(opacity)) &&
+           sa_payload_builder_append(builder, &duration, sizeof(duration));
+}
+
 bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration)
 {
-    if (!wid || !sa_opacity_is_safe(opacity) || !sa_opacity_duration_is_safe(duration)) return false;
+    uint8_t bytes[SA_SOCKET_BUFF_LEN];
+    struct sa_payload_builder builder;
+    return scripting_addition_build_opacity(&builder, bytes, wid, opacity, duration) &&
+           scripting_addition_send_payload(&builder);
+}
 
-    SA_PAYLOAD_BEGIN(duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY);
-    SA_PAYLOAD_APPEND(wid);
-    SA_PAYLOAD_APPEND(opacity);
-    SA_PAYLOAD_APPEND(duration);
-    return scripting_addition_send_payload(&builder);
+static enum sa_opacity_result scripting_addition_send_opacity_fd_until(int sockfd, const uint8_t *bytes,
+                                                                      size_t length, uint64_t deadline)
+{
+    if (!socket_io_write_all_until(sockfd, bytes, length, deadline)) return SA_OPACITY_FAILED;
+    uint8_t status = 0;
+    if (!socket_io_read_exact_until(sockfd, &status, sizeof(status), deadline)) return SA_OPACITY_UNCONFIRMED;
+    return status ? SA_OPACITY_ACKNOWLEDGED : SA_OPACITY_REJECTED;
+}
+
+static enum sa_opacity_result scripting_addition_send_opacity_until(const uint8_t *bytes, size_t length,
+                                                                   uint64_t deadline)
+{
+    int sockfd;
+    if (!socket_open(&sockfd)) return SA_OPACITY_FAILED;
+
+    // A busy listener must not block the event loop at connect time.
+    enum sa_opacity_result result = SA_OPACITY_FAILED;
+    if (fcntl(sockfd, F_SETFL, O_NONBLOCK) != -1 && socket_connect(sockfd, g_sa_socket_file)) {
+        result = scripting_addition_send_opacity_fd_until(sockfd, bytes, length, deadline);
+    }
+    socket_close(sockfd);
+    return result;
+}
+
+#ifdef TESTS
+static enum sa_opacity_result (*scripting_addition_opacity_transport)(const uint8_t *, size_t, uint64_t) =
+    scripting_addition_send_opacity_until;
+#else
+#define scripting_addition_opacity_transport scripting_addition_send_opacity_until
+#endif
+
+enum sa_opacity_result scripting_addition_set_opacity_until(uint32_t wid, float opacity, float duration,
+                                                          uint64_t deadline)
+{
+    uint8_t bytes[SA_SOCKET_BUFF_LEN];
+    struct sa_payload_builder builder;
+    size_t length;
+    if (!scripting_addition_build_opacity(&builder, bytes, wid, opacity, duration) ||
+        !sa_payload_builder_finish(&builder, &length)) return SA_OPACITY_FAILED;
+    return scripting_addition_opacity_transport(bytes, length, deadline);
 }
 
 bool scripting_addition_set_layer(uint32_t wid, int layer)

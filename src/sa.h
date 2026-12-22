@@ -28,7 +28,10 @@ bool scripting_addition_focus_space(uint64_t sid);
 bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid, uint64_t src_prev_sid, bool focus);
 bool scripting_addition_move_space_after_space(uint64_t src_sid, uint64_t dst_sid, bool focus);
 bool scripting_addition_move_window(uint32_t wid, int x, int y);
+enum sa_opacity_result { SA_OPACITY_FAILED, SA_OPACITY_ACKNOWLEDGED, SA_OPACITY_REJECTED, SA_OPACITY_UNCONFIRMED };
 bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration);
+enum sa_opacity_result scripting_addition_set_opacity_until(uint32_t wid, float opacity, float duration,
+                                                          uint64_t deadline);
 bool scripting_addition_set_layer(uint32_t wid, int layer);
 bool scripting_addition_set_sticky(uint32_t wid, bool sticky);
 bool scripting_addition_set_shadow(uint32_t wid, bool shadow);

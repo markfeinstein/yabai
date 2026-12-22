@@ -178,7 +178,8 @@ struct window
     uint16_t flags;
     float opacity;
     float opacity_target; // Last successful opacity request before applying inactive-tile opacity.
-    float dim_opacity_factor; // Zero when no inactive-tile opacity is applied.
+    float dim_opacity_factor; // Zero when no inactive-tile opacity is confirmed.
+    bool dim_opacity_uncertain;
     uint32_t dim_main_window_id;
     struct active_window_highlight dim;
     int layer;

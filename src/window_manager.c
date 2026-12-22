@@ -1204,10 +1204,9 @@ void window_manager_set_purify_mode(struct window_manager *wm, enum purify_mode 
     })
 }
 
-static float window_manager_inactive_opacity_factor(struct window_manager *wm)
+bool window_manager_inactive_opacity_enabled(struct window_manager *wm)
 {
-    float opacity = wm->inactive_window_opacity;
-    return opacity > 0.0f && opacity < 1.0f ? opacity : 0.0f;
+    return wm->inactive_window_opacity > 0.0f && wm->inactive_window_opacity < 1.0f;
 }
 
 bool window_manager_set_opacity(struct window_manager *wm, struct window *window, float opacity)
@@ -1220,11 +1219,12 @@ bool window_manager_set_opacity(struct window_manager *wm, struct window *window
         }
     }
 
-    float factor = window_manager_inactive_opacity_factor(wm) ? window->dim_opacity_factor : 0.0f;
+    float factor = window_manager_inactive_opacity_enabled(wm) ? window->dim_opacity_factor : 0.0f;
     float alpha = factor ? opacity * factor : opacity;
     if (!scripting_addition_set_opacity(window->id, alpha, wm->window_opacity_duration)) return false;
     window->opacity_target = opacity;
     window->dim_opacity_factor = factor;
+    window->dim_opacity_uncertain = false;
     return true;
 }
 
@@ -1353,26 +1353,85 @@ static bool window_manager_dim_is_active_tile(struct window_manager *wm, struct 
 
 bool window_manager_window_dimming_enabled(struct window_manager *wm)
 {
-    return wm->inactive_window_dim > 0.0f || window_manager_inactive_opacity_factor(wm) > 0.0f;
+    return wm->inactive_window_dim > 0.0f || window_manager_inactive_opacity_enabled(wm);
 }
 
-static void window_manager_set_dim_opacity(struct window_manager *wm, struct window *window, float factor)
+enum { WINDOW_DIM_OPACITY_BUDGET_MS = 30, WINDOW_DIM_OPACITY_BACKOFF_MS = 250 };
+
+struct window_dim_opacity_pass
 {
-    if (window->dim_opacity_factor == factor) return;
+    uint64_t deadline;
+    bool immediate;
+    bool rejected;
+};
+
+bool window_manager_dim_opacity_retry_due(struct window_manager *wm)
+{
+    return wm->dim_opacity_retry_after && wm->dim_opacity_retry_after <= socket_io_monotonic_ns();
+}
+
+static void window_manager_set_dim_opacity(struct window_manager *wm, struct window *window, float factor,
+                                           struct window_dim_opacity_pass *pass)
+{
+    if (!pass || wm->dim_opacity_retry_after ||
+        (window->dim_opacity_factor == factor && !window->dim_opacity_uncertain)) return;
+
+    // Share one short I/O deadline across every tile in this pass. Large sweeps
+    // yield back to the event loop; transport failures back off until later activity.
+    if (!pass->deadline) pass->deadline = socket_io_deadline_after_ms(WINDOW_DIM_OPACITY_BUDGET_MS);
+    if (socket_io_monotonic_ns() >= pass->deadline) {
+        wm->dim_opacity_retry_after = pass->rejected ? socket_io_deadline_after_ms(WINDOW_DIM_OPACITY_BACKOFF_MS) :
+                                                     WINDOW_DIM_OPACITY_CONTINUE;
+        return;
+    }
 
     // Use yabai's base opacity, not an alpha that may already be dimmed or fading.
     float base = window->opacity_target ? window->opacity_target : 1.0f;
     float alpha = factor ? base * factor : base;
-    if (scripting_addition_set_opacity(window->id, alpha, wm->window_opacity_duration)) {
+    float duration = pass->immediate ? 0.0f : wm->window_opacity_duration;
+    switch (scripting_addition_set_opacity_until(window->id, alpha, duration, pass->deadline)) {
+    case SA_OPACITY_ACKNOWLEDGED:
         window->dim_opacity_factor = factor;
+        window->dim_opacity_uncertain = false;
+        return;
+    case SA_OPACITY_REJECTED:
+        // A window-level error must not keep other windows from being restored.
+        pass->rejected = true;
+        return;
+    case SA_OPACITY_UNCONFIRMED:
+        window->dim_opacity_uncertain = true;
+        break;
+    case SA_OPACITY_FAILED:
+        break;
+    }
+    wm->dim_opacity_retry_after = socket_io_deadline_after_ms(WINDOW_DIM_OPACITY_BACKOFF_MS);
+}
+
+static void window_manager_finish_dim_opacity_pass(struct window_manager *wm, struct window_dim_opacity_pass *pass)
+{
+    if (pass->rejected && !wm->dim_opacity_retry_after) {
+        wm->dim_opacity_retry_after = socket_io_deadline_after_ms(WINDOW_DIM_OPACITY_BACKOFF_MS);
     }
 }
 
-void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology)
+bool window_manager_restore_dim_opacity(struct window_manager *wm)
+{
+    // A repeated explicit disable is allowed to retry without the automatic backoff.
+    wm->dim_opacity_retry_after = 0;
+    struct window_dim_opacity_pass pass = { .immediate = true };
+    table_for (struct window *window, wm->window, {
+        window_manager_set_dim_opacity(wm, window, 0.0f, &pass);
+    })
+    window_manager_finish_dim_opacity_pass(wm, &pass);
+    return !wm->dim_opacity_retry_after;
+}
+
+static void window_manager_refresh_window_effects(struct window_manager *wm, struct window *window,
+                                                  CFArrayRef topology, struct window_dim_opacity_pass *pass)
 {
     struct view *view = window_manager_find_managed_window(wm, window);
     if (!view || view->layout == VIEW_FLOAT || !window_manager_window_dimming_enabled(wm)) {
-        window_manager_set_dim_opacity(wm, window, 0.0f);
+        window_manager_set_dim_opacity(wm, window, 0.0f, pass);
         active_window_highlight_destroy(&window->dim);
         return;
     }
@@ -1380,7 +1439,7 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
     if (mission_control_is_active() || !window->application || window->application->is_hidden ||
         (window->flags & (WINDOW_FLOAT | WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_ORDERED_OUT)) ||
         window_manager_dim_is_active_tile(wm, window) || window_manager_window_is_animating(wm, window->id)) {
-        window_manager_set_dim_opacity(wm, window, 0.0f);
+        window_manager_set_dim_opacity(wm, window, 0.0f, pass);
         window_manager_active_window_highlight_clear_pending_frame(&window->dim);
         active_window_highlight_hide(&window->dim);
         return;
@@ -1392,32 +1451,42 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
     }
     // The managed view may lag a Space transfer. Never cover an unrelated window.
     if (!visible || !window_is_on_space(window->id, view->sid)) {
-        window_manager_set_dim_opacity(wm, window, 0.0f);
+        window_manager_set_dim_opacity(wm, window, 0.0f, pass);
         active_window_highlight_destroy(&window->dim);
         return;
     }
 
     uint8_t ordered = 0;
     if (window_manager_dim_window_is_ordered_in(g_connection, window->id, &ordered) != kCGErrorSuccess || !ordered) {
-        window_manager_set_dim_opacity(wm, window, 0.0f);
+        window_manager_set_dim_opacity(wm, window, 0.0f, pass);
         active_window_highlight_hide(&window->dim);
         return;
     }
 
-    window_manager_set_dim_opacity(wm, window, window_manager_inactive_opacity_factor(wm));
+    float factor = window_manager_inactive_opacity_enabled(wm) ? wm->inactive_window_opacity : 0.0f;
+    window_manager_set_dim_opacity(wm, window, factor, pass);
     uint32_t color = (uint32_t) lroundf(wm->inactive_window_dim * 255.0f) << 24;
     if (!color || !window_manager_show_dim(window, view->sid, color, wm->active_window_highlight_radius)) {
         active_window_highlight_hide(&window->dim);
     }
 }
 
+void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology)
+{
+    // High-frequency frame updates only move the overlay. Opacity is coalesced.
+    if (wm->inactive_window_dim) window_manager_refresh_window_effects(wm, window, topology, NULL);
+}
+
 void window_manager_refresh_window_dims(struct window_manager *wm)
 {
+    if (!wm->window.count || window_manager_dim_opacity_retry_due(wm)) wm->dim_opacity_retry_after = 0;
     if (!wm->window.count) return;
+    struct window_dim_opacity_pass pass = { .immediate = !window_manager_inactive_opacity_enabled(wm) };
     CFArrayRef topology = window_manager_window_dimming_enabled(wm) ? SLSCopyManagedDisplaySpaces(g_connection) : NULL;
     table_for (struct window *window, wm->window, {
-        window_manager_refresh_window_dim(wm, window, topology);
+        window_manager_refresh_window_effects(wm, window, topology, &pass);
     })
+    window_manager_finish_dim_opacity_pass(wm, &pass);
     if (topology) CFRelease(topology);
 }
 
@@ -4580,6 +4649,7 @@ void window_manager_init(struct window_manager *wm)
     wm->normal_window_opacity = 1.0f;
     wm->inactive_window_dim = 0.0f;
     wm->inactive_window_opacity = 1.0f;
+    wm->dim_opacity_retry_after = 0;
     wm->window_opacity_duration = 0.0f;
     wm->window_animation_duration = 0.0f;
     wm->window_animation_easing = ease_out_circ_type;

@@ -260,6 +260,32 @@ TEST_FUNC(sa_message_opacity_fade_duration_is_validated,
     }
 });
 
+TEST_FUNC(sa_inactive_opacity_uses_one_deadline_and_distinguishes_missing_ack,
+{
+    int fd[2];
+    bool opened = socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0;
+    TEST_CHECK(opened, true);
+    if (!opened) return result;
+
+    uint8_t request = 42;
+    uint64_t deadline = socket_io_deadline_after_ms(10);
+    TEST_CHECK(scripting_addition_send_opacity_fd_until(fd[0], &request, sizeof(request), deadline),
+               SA_OPACITY_UNCONFIRMED);
+    TEST_CHECK(socket_io_monotonic_ns() >= deadline, true);
+    uint8_t received = 0;
+    TEST_CHECK(recv(fd[1], &received, sizeof(received), MSG_DONTWAIT), 1);
+    TEST_CHECK(received, request);
+    TEST_CHECK(scripting_addition_send_opacity_fd_until(fd[0], &request, sizeof(request), deadline),
+               SA_OPACITY_FAILED);
+
+    uint8_t status = 0;
+    TEST_CHECK(write(fd[1], &status, sizeof(status)), 1);
+    TEST_CHECK(scripting_addition_send_opacity_fd_until(fd[0], &request, sizeof(request), socket_io_deadline_after_ms(500)),
+               SA_OPACITY_REJECTED);
+    close(fd[1]);
+    close(fd[0]);
+});
+
 static int sa_test_transport_calls;
 
 static bool sa_test_transport_succeeds(char *bytes, size_t length)

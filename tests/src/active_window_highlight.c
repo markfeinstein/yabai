@@ -536,16 +536,37 @@ static struct {
     float alpha;
     float duration;
     bool accept;
+    bool unconfirmed;
+    bool reject_once;
+    uint64_t deadline;
 } inactive_window_opacity_wire;
 
-static bool inactive_window_opacity_test_transport(char *bytes, size_t length)
+static bool inactive_window_opacity_capture(const uint8_t *bytes, size_t length)
 {
-    if (length != 15 || !sa_message_is_valid((uint8_t *) bytes + 2, length - 2)) return false;
+    if (length != 15 || !sa_message_is_valid(bytes + 2, length - 2)) return false;
     memcpy(&inactive_window_opacity_wire.wid, bytes + 3, sizeof(uint32_t));
     memcpy(&inactive_window_opacity_wire.alpha, bytes + 7, sizeof(float));
     memcpy(&inactive_window_opacity_wire.duration, bytes + 11, sizeof(float));
     ++inactive_window_opacity_wire.calls;
     return inactive_window_opacity_wire.accept;
+}
+
+static bool inactive_window_opacity_test_transport(char *bytes, size_t length)
+{
+    return inactive_window_opacity_capture((const uint8_t *) bytes, length);
+}
+
+static enum sa_opacity_result inactive_window_opacity_test_bounded_transport(const uint8_t *bytes, size_t length,
+                                                                             uint64_t deadline)
+{
+    bool accepted = inactive_window_opacity_capture(bytes, length);
+    inactive_window_opacity_wire.deadline = deadline;
+    if (inactive_window_opacity_wire.reject_once) {
+        inactive_window_opacity_wire.reject_once = false;
+        return SA_OPACITY_REJECTED;
+    }
+    if (accepted) return SA_OPACITY_ACKNOWLEDGED;
+    return inactive_window_opacity_wire.unconfirmed ? SA_OPACITY_UNCONFIRMED : SA_OPACITY_FAILED;
 }
 
 TEST_FUNC(inactive_window_opacity_follows_tile_dimming_without_replacing_window_opacity,
@@ -559,6 +580,7 @@ TEST_FUNC(inactive_window_opacity_follows_tile_dimming_without_replacing_window_
     TEST_OVERRIDE(window_manager_test_highlight_space_is_visible, active_window_highlight_test_space_visible);
     TEST_OVERRIDE(active_window_highlight_space_visible_result, true);
     TEST_OVERRIDE(scripting_addition_transport, inactive_window_opacity_test_transport);
+    TEST_OVERRIDE(scripting_addition_opacity_transport, inactive_window_opacity_test_bounded_transport);
     inactive_window_opacity_wire.calls = 0;
     inactive_window_opacity_wire.accept = true;
 
@@ -573,7 +595,7 @@ TEST_FUNC(inactive_window_opacity_follows_tile_dimming_without_replacing_window_
     table_add(&wm.window, &window.id, &window);
     table_add(&wm.managed_window, &window.id, &view);
 
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.wid, window.id);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.5f);
     TEST_CHECK(window_manager_set_opacity(&wm, &window, 0.8f), true);
@@ -581,46 +603,116 @@ TEST_FUNC(inactive_window_opacity_follows_tile_dimming_without_replacing_window_
     TEST_CHECK(inactive_window_opacity_wire.duration, wm.window_opacity_duration);
     TEST_CHECK(window.dim.target_wid, 0U);
     wm.inactive_window_dim = 0.25f;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(window.dim.color, 0x40000000U);
     TEST_CHECK(inactive_window_opacity_wire.calls, 2U);
 
     TEST_CHECK(window_manager_set_opacity(&wm, &window, 0.6f), true);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
     wm.focused_window_id = window.id;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
 
     wm.focused_window_id = 1;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
     view.layout = VIEW_FLOAT;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
     view.layout = VIEW_BSP;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
 
     inactive_window_dim_test_ordered = false;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
     inactive_window_dim_test_ordered = true;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.3f);
 
     wm.inactive_window_opacity = 1.0f;
-    inactive_window_opacity_wire.accept = false;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
-    unsigned calls = inactive_window_opacity_wire.calls;
-    inactive_window_opacity_wire.accept = true;
-    window_manager_refresh_window_dim(&wm, &window, NULL);
-    TEST_CHECK(inactive_window_opacity_wire.calls, calls + 1);
+    window_manager_refresh_window_dims(&wm);
     TEST_CHECK(inactive_window_opacity_wire.alpha, 0.6f);
     TEST_CHECK(window.dim.color, 0x40000000U);
 
     table_free(&wm.window);
     table_free(&wm.managed_window);
     pthread_mutex_destroy(&wm.window_animations_lock);
+});
+
+static bool inactive_window_opacity_disable_command_succeeds(void)
+{
+    char request[] = "config\0inactive_window_opacity\0" "1\0";
+    FILE *response = tmpfile();
+    if (!response) return false;
+    handle_message(response, request, sizeof(request));
+    rewind(response);
+    bool success = fgetc(response) == EOF && !ferror(response);
+    fclose(response);
+    return success;
+}
+
+TEST_FUNC(inactive_window_opacity_disable_reports_and_retries_failed_restore_without_overlay,
+{
+    TEST_SAVE(g_window_manager.window);
+    TEST_SAVE(g_declarative_runtime_state);
+    TEST_OVERRIDE(g_window_manager.inactive_window_dim, 0.0f);
+    TEST_OVERRIDE(g_window_manager.inactive_window_opacity, 0.5f);
+    TEST_OVERRIDE(g_window_manager.dim_opacity_retry_after, 0);
+    TEST_OVERRIDE(scripting_addition_opacity_transport, inactive_window_opacity_test_bounded_transport);
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    struct window window = { .id = 2, .opacity_target = 0.8f, .dim_opacity_factor = 0.5f };
+    struct window peer = { .id = 3, .opacity_target = 0.8f, .dim_opacity_factor = 0.5f };
+    table_add(&g_window_manager.window, &window.id, &window);
+    table_add(&g_window_manager.window, &peer.id, &peer);
+    inactive_window_opacity_wire.calls = 0;
+    inactive_window_opacity_wire.accept = false;
+
+    TEST_CHECK(inactive_window_opacity_disable_command_succeeds(), false);
+    TEST_CHECK(g_window_manager.inactive_window_opacity, 1.0f);
+    TEST_CHECK(window.dim_opacity_factor, 0.5f);
+    TEST_CHECK(inactive_window_opacity_wire.calls, 1U);
+
+    // No new settings transition is needed. An event after backoff restores both.
+    inactive_window_opacity_wire.accept = true;
+    g_window_manager.dim_opacity_retry_after = socket_io_monotonic_ns() + NSEC_PER_SEC;
+    event_loop_finish_window_dimming(&g_event_loop, &g_window_manager, false, false);
+    TEST_CHECK(inactive_window_opacity_wire.calls, 1U);
+    g_window_manager.dim_opacity_retry_after = 0;
+    struct window_dim_opacity_pass expired = { .deadline = 1 };
+    window_manager_set_dim_opacity(&g_window_manager, &window, 0.0f, &expired);
+    TEST_CHECK(g_window_manager.dim_opacity_retry_after, WINDOW_DIM_OPACITY_CONTINUE);
+    TEST_CHECK(inactive_window_opacity_wire.calls, 1U);
+    event_loop_finish_window_dimming(&g_event_loop, &g_window_manager, false, false);
+    TEST_CHECK(inactive_window_opacity_wire.calls, 3U);
+    TEST_CHECK(window.dim_opacity_factor, 0.0f);
+    TEST_CHECK(peer.dim_opacity_factor, 0.0f);
+    TEST_CHECK(g_window_manager.dim_opacity_retry_after, 0);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.8f);
+    TEST_CHECK(inactive_window_opacity_wire.duration, 0.0f);
+
+    // A request sent without an acknowledgement may have changed the window.
+    inactive_window_opacity_wire.accept = false;
+    TEST_OVERRIDE(inactive_window_opacity_wire.unconfirmed, true);
+    struct window_dim_opacity_pass pass = {0};
+    window_manager_set_dim_opacity(&g_window_manager, &window, 0.5f, &pass);
+    TEST_CHECK(window.dim_opacity_uncertain, true);
+    TEST_CHECK(window.dim_opacity_factor, 0.0f);
+    TEST_CHECK(inactive_window_opacity_wire.deadline, pass.deadline);
+    inactive_window_opacity_wire.accept = true;
+    TEST_CHECK(inactive_window_opacity_disable_command_succeeds(), true);
+    TEST_CHECK(window.dim_opacity_uncertain, false);
+    TEST_CHECK(inactive_window_opacity_wire.alpha, 0.8f);
+
+    // A negative response to one window must not block the peer's restore.
+    window.dim_opacity_factor = peer.dim_opacity_factor = 0.5f;
+    TEST_OVERRIDE(inactive_window_opacity_wire.reject_once, true);
+    unsigned calls = inactive_window_opacity_wire.calls;
+    TEST_CHECK(inactive_window_opacity_disable_command_succeeds(), false);
+    TEST_CHECK(inactive_window_opacity_wire.calls, calls + 2);
+    TEST_CHECK((window.dim_opacity_factor == 0.0f) != (peer.dim_opacity_factor == 0.0f), true);
+    TEST_CHECK(inactive_window_opacity_disable_command_succeeds(), true);
+    table_free(&g_window_manager.window);
 });
 
 TEST_FUNC(active_window_highlight_fast_path_reuses_space_visibility_until_topology_event,

@@ -951,6 +951,10 @@ static void handle_config_float(FILE *rsp, struct token domain, struct token com
     } else if (token_value_to_float(value, &real) && config_float_is_valid(id, real)) {
         declarative_apply_runtime_setting(id,
             &(struct declarative_value) { .present = true, .real = real }, 0);
+        if (id == DECLARATIVE_CONFIG_INACTIVE_WINDOW_OPACITY && real == 1.0f &&
+            !window_manager_restore_dim_opacity(&g_window_manager)) {
+            daemon_fail(rsp, "inactive window opacity is disabled, but some windows could not be restored yet; retry this command.\n");
+        }
     } else {
         daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n",
                     value.token.length, value.token.text, command.length, command.text,

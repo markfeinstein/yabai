@@ -3810,6 +3810,13 @@ static void event_loop_sync_complete(struct event_loop_sync *sync, bool result)
     pthread_mutex_unlock(&sync->mutex);
 }
 
+static EVENT_HANDLER(WINDOW_DIM_OPACITY_RESUME)
+{
+    (void) context;
+    (void) param1;
+    // The coalesced pass below resumes work after a budget-limited sweep.
+}
+
 static EVENT_HANDLER(EVENT_LOOP_SYNC)
 {
     (void) param1;
@@ -4519,7 +4526,7 @@ static bool event_loop_refresh_window_dim(struct window_manager *wm, struct even
             if (event.type == SLS_WINDOW_ORDERED) active_window_highlight_invalidate_order(&window->dim);
             window_manager_refresh_window_dim(wm, window, NULL);
         }
-        return false;
+        return event.type == SLS_WINDOW_ORDERED && window_manager_inactive_opacity_enabled(wm);
     }
     case MOUSE_MOVED:
     case MOUSE_DRAGGED:
@@ -4528,6 +4535,19 @@ static bool event_loop_refresh_window_dim(struct window_manager *wm, struct even
         return false;
     default:
         return true;
+    }
+}
+
+static void event_loop_finish_window_dimming(struct event_loop *event_loop, struct window_manager *wm,
+                                             bool had_dims, bool refresh_dims)
+{
+    if ((had_dims && (refresh_dims || !window_manager_window_dimming_enabled(wm))) ||
+        window_manager_dim_opacity_retry_due(wm)) {
+        window_manager_refresh_window_dims(wm);
+        ts_reset();
+    }
+    if (wm->dim_opacity_retry_after == WINDOW_DIM_OPACITY_CONTINUE) {
+        event_loop_post(event_loop, WINDOW_DIM_OPACITY_RESUME, NULL, 0);
     }
 }
 
@@ -4578,10 +4598,7 @@ static void *event_loop_run(void *context)
             event_signal_flush();
             ts_reset();
         }
-        if (had_dims && (refresh_dims || !window_manager_window_dimming_enabled(&g_window_manager))) {
-            window_manager_refresh_window_dims(&g_window_manager);
-            ts_reset();
-        }
+        event_loop_finish_window_dimming(event_loop, &g_window_manager, had_dims, refresh_dims);
         event_loop_execute_final_sync(event_loop);
 
         [pool drain];
@@ -4772,7 +4789,8 @@ static bool event_loop_enqueue(struct event_loop *event_loop, enum event_type ty
     uint32_t capacity = 0;
     bool post_wake = false;
     struct event event = { .type = type, .param1 = param1, .context = context };
-    bool merge = type == MOUSE_DRAGGED || type == MOUSE_MOVED || type == MENU_BAR_REFRESH;
+    bool merge = type == MOUSE_DRAGGED || type == MOUSE_MOVED || type == MENU_BAR_REFRESH ||
+                 type == WINDOW_DIM_OPACITY_RESUME;
     enum event_queue_result result = event_queue_push(&event_loop->queue, event, merge, &replaced, &capacity, &post_wake);
 
     if (result == EVENT_QUEUE_MERGED) {
