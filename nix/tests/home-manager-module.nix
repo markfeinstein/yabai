@@ -320,6 +320,7 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
   chmod +x "$fixture/Yabai.app/Contents/MacOS/yabai"
   printf 'desired plist\n' > "$fixture/desired.plist"
   printf 'stable trigger\n' > "$fixture/desired-trigger"
+  printf 'com.example.yabai.local-development\n' > "$fixture/bundle-identifier"
   cp "$fixture/desired.plist" "$fixture/agent.plist"
   cp "$fixture/desired.plist" "$fixture/state/applied.plist"
   cp "$fixture/desired-trigger" "$fixture/state/applied-trigger"
@@ -330,10 +331,20 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
     cat <<'SH'
   set -euo pipefail
   fixture=$1
-  run() { "$@"; }
+  run() { if [ -z "''${DRY_RUN:-}" ]; then "$@"; fi; }
   errorEcho() { printf '%s\n' "$*" >&2; }
   mock_security() { printf '1) MOCK_ID "%s"\n' "$local_signing_identity"; }
-  mock_plistbuddy() { printf '%s\n' "$local_signing_identifier"; }
+  mock_plistbuddy() {
+    case "$2" in
+      'Print :CFBundleIdentifier') cat "$fixture/bundle-identifier" ;;
+      "Set :CFBundleIdentifier $local_signing_identifier")
+        test ! -e "$applied_trigger"
+        echo set-identifier >> "$fixture/events"
+        printf '%s\n' "$local_signing_identifier" > "$fixture/bundle-identifier"
+        ;;
+      *) return 64 ;;
+    esac
+  }
   mock_plutil() {
     case "$*" in
       '-extract NSAppleEventsUsageDescription raw -expect string '*) echo 'Test Apple Events purpose' ;;
@@ -345,6 +356,7 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
   mock_codesign() {
     case "$1" in
       --force)
+        test ! -e "$applied_trigger"
         echo sign >> "$fixture/events"
         if [ "''${MOCK_SIGNING_MISSING_ENTITLEMENT:-0}" -eq 0 ]; then
           printf '%s\n' "$required_entitlements" > "$fixture/signed-entitlements"
@@ -416,16 +428,38 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
   "$activation" "$fixture"
   expect_signing_events 'activation after repair does not restart again'
 
+  printf '{}\n' > "$fixture/signed-entitlements"
+  DRY_RUN=1 "$activation" "$fixture" > "$fixture/dry-run"
+  grep -F 'Would sign the copied yabai development application' "$fixture/dry-run"
+  cmp "$fixture/desired-trigger" "$fixture/state/applied-trigger"
+  expect_signing_events 'dry-run repair leaves the applied trigger intact without signing or restarting'
+
+  printf 'divergent plist\n' > "$fixture/agent.plist"
+  if "$activation" "$fixture" > "$fixture/error" 2>&1; then
+    echo 'Expected activation to refuse to replace the modified LaunchAgent.' >&2
+    exit 1
+  fi
+  grep -F 'The Home Manager yabai LaunchAgent was modified outside Home Manager.' "$fixture/error"
+  expect_signing_events 'verified repair followed by a plist ownership abort does not restart the agent' \
+    sign verify-executable verify-bundle register
+
+  cp "$fixture/state/applied.plist" "$fixture/agent.plist"
+  "$activation" "$fixture"
+  expect_signing_events 'retry after restoring the plist restarts once without re-signing' kickstart
+  cmp "$fixture/desired-trigger" "$fixture/state/applied-trigger"
+  "$activation" "$fixture"
+  expect_signing_events 'activation after the successful retry does not restart again'
+
   printf 'new trigger\n' > "$fixture/desired-trigger"
   "$activation" "$fixture"
   expect_signing_events 'a changed trigger still restarts the loaded agent without re-signing' kickstart
 
-  printf '{}\n' > "$fixture/signed-entitlements"
+  printf 'com.example.yabai.previous\n' > "$fixture/bundle-identifier"
   printf 'previous plist\n' > "$fixture/agent.plist"
   cp "$fixture/agent.plist" "$fixture/state/applied.plist"
   "$activation" "$fixture"
-  expect_signing_events 'repair during a plist reload does not kickstart the bootstrapped agent' \
-    sign verify-executable verify-bundle register bootout bootstrap
+  expect_signing_events 'identifier repair during a plist reload does not kickstart the bootstrapped agent' \
+    set-identifier sign verify-executable verify-bundle register bootout bootstrap
 
   printf '{}\n' > "$fixture/signed-entitlements"
   if MOCK_SIGNING_MISSING_ENTITLEMENT=1 "$activation" "$fixture" > "$fixture/error" 2>&1; then

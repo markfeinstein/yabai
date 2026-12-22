@@ -232,7 +232,6 @@ let
           exit 1
         fi
 
-        local_signature_repaired=0
         if [ -n "$local_signing_identity" ]; then
           signing_requirement="identifier \"$local_signing_identifier\" and anchor apple generic and certificate leaf[subject.OU] = \"$local_signing_team\""
           application_plist="$service_application/Contents/Info.plist"
@@ -257,24 +256,26 @@ let
             [ "$signed_entitlements" = "$required_entitlements" ]
           }
           current_bundle_identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$application_plist" 2>/dev/null || true)"
-          if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
-            if [ -n "''${DRY_RUN:-}" ]; then
-              echo "Would set the copied yabai application identifier to $local_signing_identifier."
-            else
-              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $local_signing_identifier" "$application_plist"
-            fi
-          fi
           if ! /usr/bin/security find-identity -v -p codesigning \
             | /usr/bin/grep -F "\"$local_signing_identity\"" >/dev/null; then
             errorEcho "Configured yabai local signing identity is unavailable in the user keychain."
             exit 1
           fi
-          if ! /usr/bin/codesign --verify --strict -R "=$signing_requirement" "$service_executable" >/dev/null 2>&1 \
+          if [ "$current_bundle_identifier" != "$local_signing_identifier" ] \
+            || ! /usr/bin/codesign --verify --strict -R "=$signing_requirement" "$service_executable" >/dev/null 2>&1 \
             || ! /usr/bin/codesign --verify --deep --strict -R "=$signing_requirement" "$service_application" >/dev/null 2>&1 \
             || ! has_automation_entitlement; then
             if [ -n "''${DRY_RUN:-}" ]; then
+              if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
+                echo "Would set the copied yabai application identifier to $local_signing_identifier."
+              fi
               echo "Would sign the copied yabai development application with the configured local identity."
             else
+              # Leave a restart pending if activation aborts after changing the bundle.
+              run /bin/rm -f "$applied_trigger"
+              if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
+                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $local_signing_identifier" "$application_plist"
+              fi
               /usr/bin/codesign --force --sign "$local_signing_identity" \
                 --identifier "$local_signing_identifier" --options runtime --timestamp=none \
                 --entitlements ${../../../assets/yabai.entitlements} "$service_application"
@@ -288,7 +289,6 @@ let
               fi
               /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
                 -f "$service_application"
-              local_signature_repaired=1
             fi
           fi
         fi
@@ -354,8 +354,7 @@ let
             [ -z "$previous_plist" ] || run /bin/rm -f "$previous_plist"
             exit 1
           fi
-        elif [ "$local_signature_repaired" -eq 1 ] || [ ! -f "$applied_trigger" ] \
-          || ! /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
+        elif [ ! -f "$applied_trigger" ] || ! /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
           run /bin/launchctl kickstart -k "$service_target"
         fi
 
