@@ -553,7 +553,7 @@ TEST_FUNC(declarative_display_policies_recompute_after_space_moves_and_reload,
 
     const uint64_t first[] = { 12 }, second[] = { 11, 21 };
     fixture.topology_ops.display_facts = declarative_topology_test_display_facts;
-    fixture.topology_ops.copy_display_name = declarative_topology_test_display_name;
+    fixture.topology_ops.copy_display_name_if_current = declarative_topology_test_display_name;
     for (size_t i = 0; i < 2; ++i) {
         CFRelease(fixture.topology.topology[i]);
         fixture.topology.topology[i] = declarative_topology_test_topology(CFSTR("display-a"), first, 1,
@@ -611,6 +611,61 @@ TEST_FUNC(declarative_display_policies_recompute_after_space_moves_and_reload,
     TEST_CHECK(system->window_gap, 0);
     declarative_reload_test_teardown(&fixture, &saved);
 })
+
+TEST_FUNC(declarative_reconcile_pending_display_name_preserves_bsp_tree_and_managed_map,
+{
+    struct declarative_reload_fixture fixture = {
+        .initial_json = "{\"version\":2,\"config\":{\"layout\":\"float\"},"
+                        "\"displays\":[{\"match\":{\"name\":\"Panel A\"},\"settings\":{\"layout\":\"bsp\"}}]}",
+        .path = "/tmp/pending-display-name.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    TEST_OVERRIDE(display_names, NULL);
+    TEST_SAVE(display_names_revision);
+    TEST_SAVE(display_names_pending);
+    uint64_t revision = display_names_revision;
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A")), revision), true);
+    fixture.topology_ops.copy_display_name_if_current = declarative_topology_system_display_name;
+    declarative_reload_set_inventory(&fixture, 2);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+
+    struct view *view = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct window_node *root = view->root;
+    struct bucket **managed_buckets = g_window_manager.managed_window.buckets;
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(root->left && root->right, true);
+    TEST_CHECK(g_window_manager.managed_window.count, 2);
+
+    /* Keep the replacement snapshot off the cache across a worker turn. */
+    display_names_invalidate();
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed_buckets);
+    TEST_CHECK(g_window_manager.managed_window.count, 2);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[0]), view);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[1]), view);
+
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A")), revision + 1), true);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.count, 2);
+
+    /* A completed snapshot really lacking a name must retain fallback semantics. */
+    display_names_invalidate();
+    CFMutableDictionaryRef empty = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    TEST_CHECK(empty != NULL, true);
+    TEST_CHECK(display_names_replace(empty, revision + 2), true);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(view->layout, VIEW_FLOAT);
+    TEST_CHECK(g_window_manager.managed_window.count, 0);
+    declarative_reload_test_teardown(&fixture, &saved);
+});
 
 TEST_FUNC(declarative_reconcile_omits_floating_windows_from_published_management,
 {

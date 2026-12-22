@@ -52,32 +52,32 @@ static CFMutableDictionaryRef display_name_test_snapshot(uint32_t did, CFStringR
 
 TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
 {
-    CFMutableDictionaryRef saved = display_names;
+    TEST_OVERRIDE(display_names, NULL);
+    TEST_SAVE(display_names_revision);
+    TEST_SAVE(display_names_pending);
     uint64_t revision = display_names_revision;
-    display_names = NULL;
     TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), true);
-    CFStringRef name = display_copy_localized_name(42, CFSTR("display-a"));
+    CFStringRef name = NULL;
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("display-a"), &name), true);
     TEST_CHECK(name && CFEqual(name, CFSTR("Panel A")), true);
     if (name) CFRelease(name);
-    name = display_copy_localized_name(42, CFSTR("DISPLAY-B"));
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), true);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
-    name = display_copy_localized_name(43, CFSTR("DISPLAY-A"));
+    TEST_CHECK(display_copy_localized_name_if_current(43, CFSTR("DISPLAY-A"), &name), true);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
 
-    display_names_invalidate(42);
+    display_names_invalidate();
     TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), false);
-    name = display_copy_localized_name(42, CFSTR("DISPLAY-A"));
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-A"), &name), false);
     TEST_CHECK(name == NULL, true);
     if (name) CFRelease(name);
     TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-B"), CFSTR("Panel B")), revision + 1), true);
-    name = display_copy_localized_name(42, CFSTR("DISPLAY-B"));
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), true);
     TEST_CHECK(name && CFEqual(name, CFSTR("Panel B")), true);
     if (name) CFRelease(name);
     if (display_names) CFRelease(display_names);
-    display_names = saved;
-    display_names_revision = revision;
 });
 
 struct display_visible_frame_fixture

@@ -11,18 +11,21 @@ static CGRect display_bounds_platform_visible_frame(uint32_t did);
 static pthread_mutex_t display_names_lock = PTHREAD_MUTEX_INITIALIZER;
 static CFMutableDictionaryRef display_names;
 static uint64_t display_names_revision;
+static bool display_names_pending;
 
-CF_RETURNS_RETAINED CFStringRef display_copy_localized_name(uint32_t did, CFStringRef uuid)
+bool display_copy_localized_name_if_current(uint32_t did, CFStringRef uuid, CFStringRef *name)
 {
-    if (!did || !uuid) return NULL;
-    CFStringRef result = NULL;
+    *name = NULL;
     pthread_mutex_lock(&display_names_lock);
-    CFArrayRef entry = display_names ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
-    if (entry && CFStringCompare(CFArrayGetValueAtIndex(entry, 0), uuid, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
-        result = CFRetain(CFArrayGetValueAtIndex(entry, 1));
+    bool current = !display_names_pending;
+    if (current && did && uuid && display_names) {
+        CFArrayRef entry = CFDictionaryGetValue(display_names, (void *)(uintptr_t) did);
+        if (entry && CFStringCompare(CFArrayGetValueAtIndex(entry, 0), uuid, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+            *name = CFRetain(CFArrayGetValueAtIndex(entry, 1));
+        }
     }
     pthread_mutex_unlock(&display_names_lock);
-    return result;
+    return current;
 }
 
 /* Takes ownership even if a connection change made the snapshot obsolete. */
@@ -34,15 +37,16 @@ static bool display_names_replace(CFMutableDictionaryRef names, uint64_t revisio
         CFMutableDictionaryRef retired = display_names;
         display_names = names;
         names = retired;
+        display_names_pending = false;
     }
     pthread_mutex_unlock(&display_names_lock);
     if (names) CFRelease(names);
     return current;
 }
 
-static void display_names_refresh(void)
+static bool display_names_refresh(void)
 {
-    if (![NSThread isMainThread]) return;
+    if (![NSThread isMainThread]) return false;
     pthread_mutex_lock(&display_names_lock);
     uint64_t revision = display_names_revision;
     pthread_mutex_unlock(&display_names_lock);
@@ -65,19 +69,28 @@ static void display_names_refresh(void)
             CFRelease(uuid);
         }
     }
-    display_names_replace(names, revision);
+    return display_names_replace(names, revision);
 }
 
 void display_names_initialize(void)
 {
+    /* Seed names on the main thread before the bootstrap worker can need them. */
     display_names_refresh();
+}
+
+static void display_names_invalidate(void)
+{
+    pthread_mutex_lock(&display_names_lock);
+    ++display_names_revision;
+    display_names_pending = true;
+    pthread_mutex_unlock(&display_names_lock);
 }
 
 static void display_names_schedule_refresh(void)
 {
+    display_names_invalidate();
     dispatch_async(dispatch_get_main_queue(), ^{
-        display_names_refresh();
-        declarative_configuration_request_display_reconcile();
+        if (display_names_refresh()) declarative_configuration_request_display_reconcile();
     });
 }
 
@@ -91,20 +104,11 @@ static void display_names_observe(void)
     display_names_schedule_refresh();
 }
 
-static void display_names_invalidate(uint32_t did)
-{
-    pthread_mutex_lock(&display_names_lock);
-    ++display_names_revision;
-    if (display_names) CFDictionaryRemoveValue(display_names, (void *)(uintptr_t) did);
-    pthread_mutex_unlock(&display_names_lock);
-}
-
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static DISPLAY_EVENT_HANDLER(display_handler)
 {
     if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag)) {
-        display_names_invalidate(did);
         display_names_schedule_refresh();
     }
     if (flags & kCGDisplayAddFlag) {

@@ -79,7 +79,8 @@ struct declarative_topology_capture_ops
     bool (*space_kind)(uint64_t sid, int *kind, void *context);
     void *context;
     struct declarative_display_facts (*display_facts)(uint32_t did, void *context);
-    CFStringRef (*copy_display_name)(uint32_t did, CFStringRef uuid, void *context);
+    /* False means pending; true returns a retained name or NULL if absent. */
+    bool (*copy_display_name_if_current)(uint32_t did, CFStringRef uuid, CFStringRef *name, void *context);
 };
 
 struct declarative_detached_view_table
