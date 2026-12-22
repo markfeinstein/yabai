@@ -141,6 +141,99 @@ TEST_FUNC(declarative_space_phase3b_zero_view_insertion_uses_focused_leaf,
     table_free(&managed); table_free(&views);
 })
 
+TEST_FUNC(declarative_bsp_fit_reconcile_uses_captured_padded_bounds_without_touching_live_tree,
+{
+    uint32_t wid = 1;
+    struct window_node root = { .area = {0, 0, 400, 700}, .window_count = 1,
+                                .window_list = {1}, .window_order = {1} };
+    uint64_t sid = 312;
+    struct view view = { .sid = sid, .uuid = CFSTR("bsp-fit-reconcile"), .layout = VIEW_BSP,
+                         .root = &root, .single_window_max_width = 400, .flags = VIEW_ENABLE_PADDING };
+    struct declarative_topology_display display = { .bounds = { { 50, 20 }, { 1100, 700 } } };
+    struct table views = {0}, managed = {0};
+    table_init(&views, 8, hash_wm, compare_wm); table_init(&managed, 8, hash_wm, compare_wm);
+    table_add(&views, &sid, &view); table_add(&managed, &wid, &view);
+    struct declarative_space_target target = { &view, sid, 1, "bsp-fit-reconcile", true, .display = &display };
+    struct declarative_space_topology_entry topology = { sid, 1, "bsp-fit-reconcile", true, .display = &display };
+    struct declarative_space_table_contract vc = { hash_wm, compare_wm, sizeof(uint64_t) };
+    struct declarative_space_table_contract mc = { hash_wm, compare_wm, sizeof(uint32_t) };
+    struct declarative_space_test_capture capture = { .sids = { sid }, .wids = { { 1, 2 } }, .counts = { 2 } };
+    struct declarative_space_capture_ops ops = { declarative_space_test_query, declarative_space_test_find,
+                                                  declarative_space_test_eligible, &capture };
+    struct declarative_config_model native = { .config = {
+        [DECLARATIVE_CONFIG_LAYOUT] = { .present = true, .enumeration = VIEW_BSP },
+        [DECLARATIVE_CONFIG_SPLIT_TYPE] = { .present = true, .enumeration = SPLIT_X },
+        [DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH] = { .present = true, .integer = 450 },
+        [DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT] = { .present = true, .integer = 400 },
+        [DECLARATIVE_CONFIG_SPLIT_OVERFLOW] = { .present = true, .enumeration = SPLIT_OVERFLOW_STACK },
+        [DECLARATIVE_CONFIG_LEFT_PADDING] = { .present = true, .integer = 60 },
+        [DECLARATIVE_CONFIG_RIGHT_PADDING] = { .present = true, .integer = 40 }
+    } };
+    struct declarative_space_defaults defaults = declarative_startup_view_defaults(&native);
+    struct declarative_space_preparation preparation;
+    struct window_node before = root;
+    for (int geometry_available = 1; geometry_available >= 0; --geometry_available) {
+        if (!geometry_available) display.bounds = CGRectZero;
+        bool prepared = declarative_space_prepare(&target, 1, &topology, 1, &views, &vc, &managed, &mc,
+                                                  &native, NULL, &defaults, DECLARATIVE_SPACE_PRESERVE_RUNTIME,
+                                                  &ops, &preparation);
+        TEST_CHECK(prepared, true);
+        if (!prepared) break;
+        struct window_node *final = preparation.targets[0].final_root;
+        if (geometry_available) {
+            TEST_CHECK(final->split, SPLIT_Y);
+            TEST_CHECK(final->area.x, 110.0f);
+            TEST_CHECK(final->area.w, 1000.0f);
+            TEST_CHECK(final->left ? final->left->area.w : 0, 500.0f);
+        } else {
+            TEST_CHECK(final->left == NULL, true);
+            TEST_CHECK(final->window_count, 2);
+        }
+        TEST_CHECK(declarative_space_phase3b_find_wid(final, 2) != NULL, true);
+        TEST_CHECK(preparation.replacement_managed_window.count, 2);
+        TEST_CHECK(memcmp(&root, &before, sizeof(root)), 0);
+        TEST_CHECK(view.root == &root, true);
+        TEST_CHECK(managed.count, 1);
+        declarative_space_preparation_destroy(&preparation);
+        TEST_CHECK(declarative_space_test_outstanding_allocations(), 0UL);
+    }
+    table_free(&views); table_free(&managed);
+});
+
+TEST_FUNC(declarative_bsp_fit_reload_publishes_and_resets_settings_without_retiling,
+{
+    static const char plain[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\"}}";
+    struct declarative_reload_fixture fixture = {
+        .initial_json = plain, .path = "/tmp/bsp-fit-reload.jsonc",
+        .json = "{\"version\":1,\"config\":{\"layout\":\"bsp\",\"split_overflow\":\"stack\","
+                "\"minimum_tile_width\":5000,\"minimum_tile_height\":4000}}"
+    };
+    struct declarative_reload_saved_state saved;
+    bool ready = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(ready, true);
+    if (ready) {
+        struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+        uint64_t sid = 11;
+        declarative_reload_set_inventory(&fixture, 2);
+        TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+        TEST_CHECK(g_space_manager.split_overflow, SPLIT_OVERFLOW_STACK);
+        TEST_CHECK(g_space_manager.minimum_tile_width, 5000);
+        TEST_CHECK(g_space_manager.minimum_tile_height, 4000);
+        struct view *view = table_find(&g_space_manager.view, &sid);
+        struct window_node *root = view ? view->root : NULL;
+        TEST_CHECK(root && !root->left && root->window_count == 2, true);
+
+        fixture.json = plain;
+        TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+        TEST_CHECK(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
+        TEST_CHECK(g_space_manager.minimum_tile_width, 0);
+        TEST_CHECK(g_space_manager.minimum_tile_height, 0);
+        view = table_find(&g_space_manager.view, &sid);
+        TEST_CHECK(view && view->root == root && root && root->window_count == 2, true);
+    }
+    declarative_reload_test_teardown(&fixture, &saved);
+});
+
 TEST_FUNC(declarative_space_phase3b_empty_leaf_collapse_matches_live_parent_semantics,
 {
     uint32_t one = 1, two = 2;
@@ -419,7 +512,7 @@ TEST_FUNC(declarative_space_phase3b_bsp_split_matches_captured_live_semantics,
 
     defaults.window_gap_enabled = true;
     defaults.window_gap = 10;
-    TEST_CHECK(declarative_space_bsp_add(root, right, 4, SPLIT_AUTO, 10, &defaults), true);
+    TEST_CHECK(declarative_space_bsp_add(root, right, 4, SPLIT_AUTO, 10, &defaults, SPLIT_NONE), true);
     TEST_CHECK(right->split, SPLIT_Y);
     TEST_CHECK(right->ratio, 0.3f);
     TEST_CHECK(right->child, CHILD_FIRST);
@@ -438,7 +531,7 @@ TEST_FUNC(declarative_space_phase3b_bsp_split_matches_captured_live_semantics,
     old->split = SPLIT_NONE; old->ratio = 0.0f; old->child = CHILD_SECOND;
     old->area = (struct area) { .w = 80, .h = 240 };
     defaults.split_type = SPLIT_NONE;
-    TEST_CHECK(declarative_space_bsp_add(root, old, 5, SPLIT_NONE, 10, &defaults), true);
+    TEST_CHECK(declarative_space_bsp_add(root, old, 5, SPLIT_NONE, 10, &defaults, SPLIT_NONE), true);
     TEST_CHECK(old->split, SPLIT_X);
     TEST_CHECK(old->ratio, 0.61f);
     TEST_CHECK(old->left->window_count, 2);

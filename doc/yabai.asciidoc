@@ -127,13 +127,14 @@ The reader opens the selected path once with `O_RDONLY | O_CLOEXEC | O_NONBLOCK`
 
 Raw NUL bytes, malformed UTF-8, a BOM away from byte zero, UTF-16 or UTF-32 input, unpaired Unicode surrogates, and decoded U+0000 in any key or string are rejected. Decoded object keys must be unique within their object. Unknown keys and `null` are rejected. Diagnostic JSON paths use known schema names, array indices and fixed placeholders; unknown or duplicate key text is not repeated.
 
-Version 1 remains compatible and accepts exactly `version`, `config`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. `version` is required and must have the mathematical integer value 1, 2 or 3; `modes` and `active_mode` are rejected in version 1, and `keyboard` is rejected before version 3. All other fields shown here are optional:
+Version 1 accepts `version`, `config`, `displays`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. `version` is required and must have the mathematical integer value 1, 2 or 3; `modes` and `active_mode` are rejected in version 1, and `keyboard` is rejected before version 3. All other fields shown here are optional:
 
 [source,json]
 ----
 {
   "version": 3,
   "config": {},
+  "displays": [],
   "spaces": [],
   "modes": [
     { "name": "work", "spaces": [] }
@@ -160,6 +161,7 @@ Parser and copied-model limits are:
 * authored file: 1 MiB, including comments and a BOM;
 * nesting depth: 64 containers;
 * members in one object: 256;
+* display policies: 1,024;
 * base and mode Space policies: 1,024 total;
 * named Space-policy modes: 64;
 * keyboard input modes: 32;
@@ -168,7 +170,7 @@ Parser and copied-model limits are:
 * native actions per binding case: 16;
 * native rules: 1,024;
 * decoded key: 128 UTF-8 bytes;
-* Space UUID, rule label or scratchpad: 1,024 UTF-8 bytes;
+* display UUID or name, Space UUID, rule label or scratchpad: 1,024 UTF-8 bytes;
 * regular expression: 4,096 UTF-8 bytes;
 * path: `PATH_MAX - 1` UTF-8 bytes;
 * copied native model: 8 MiB. This budget does not include Foundation parser overhead;
@@ -189,12 +191,13 @@ Enum fields are:
 * `window_focus_fallback`: `off`, `recent`;
 * `window_placement`: `first_child`, `second_child`;
 * `window_insertion_point`: `focused`, `first`, `last`;
+* `split_overflow`: global `split` (default) or `stack`;
 * `window_shadow`: `off`, `float`, `on`;
 * `menubar`: `off`, `on`;
 * `menubar_interface`: `menu`, `panel`, `auto`;
 * `menubar_style`: `automatic`, `compact`, `expanded`;
 * `menubar_space_filter`: `occupied`, `all`;
-* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`;
+* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`, `columns`, `rows`;
 * `split_type`: `vertical`, `horizontal`, `auto`;
 * `auto_balance`: `off`, `on`, `x-axis`, `y-axis`;
 * `mouse_modifier`: `alt`, `shift`, `cmd`, `ctrl`, `fn`;
@@ -217,14 +220,49 @@ Numeric fields are:
 * `insert_feedback_width`: finite display points greater than zero, default 2; rendering clamps it to half the feedback frame's shorter dimension;
 * `top_padding`, `bottom_padding`, `left_padding`, `right_padding`, `window_gap`: mathematical integer `INT_MIN...INT_MAX`;
 * `accordion_padding`: mathematical integer `0...INT_MAX`, default 30 display points;
+* `track_limit`: global mathematical integer `0...INT_MAX`, default 0 (no additional cap);
 * `single_window_max_width`: mathematical integer `0...INT_MAX`, default 0 (no ceiling);
 * `single_window_min_width`: mathematical integer `0...INT_MAX`, default 0 (no floor);
 * `single_window_width_ratio`: finite float greater than zero and at most 1, default 1;
+* `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
 * `split_ratio`: `0.1...0.9`.
+
+`track_weights` is a global string: use `"default"` for equal weights or a comma-separated list of up to 32 positive integers through `UINT32_MAX`, such as `"3,2,1"`.
 
 `external_bar` is an exact object. All three fields are required: `mode` is `off`, `main` or `all`, while `top_padding` and `bottom_padding` are mathematical integers in `INT_MIN...INT_MAX`.
 
 The native `window_shadow`, `window_opacity`, `window_opacity_duration`, `active_window_opacity` and `normal_window_opacity` settings use the scripting addition when yabai applies them to windows. The scripting addition requires partial SIP disablement. Other native settings do not gain that requirement merely by being stored in JSONC; `window_animation_duration` has the separate Screen Recording and SIP preflight described above.
+
+Display policy
+~~~~~~~~~~~~~~
+
+The optional top-level `displays` array applies Space settings to ordinary user Desktops on matching displays. Each entry must contain exactly a nonempty `match` object and a nonempty `settings` object. It accepts the same setting names, types and ranges as a Space policy below, but does not accept `scaffold` or global-only settings.
+
+All selectors in an entry must match the display containing the Desktop:
+
+* `builtin`: `true` for a built-in display, `false` for a non-built-in display;
+* `main`: `true` for the primary display in macOS, `false` for another display; this is not the focused display;
+* `uuid`: exact, case-sensitive display UUID, as reported by `yabai -m query --displays`;
+* `name`: exact, case-sensitive localized display name reported by macOS, not a yabai label;
+* `min_width`, `max_width`: inclusive limits on full logical width in display points, before any Dock, menu bar, or padding deductions; each is an integer in `1...INT_MAX`, and `min_width` must not exceed `max_width`;
+* `orientation`: `landscape` if wider than tall, `portrait` if taller than wide; a square display matches neither.
+
+[source,json]
+----
+{
+  "version": 1,
+  "config": { "layout": "bsp", "window_gap": 10 },
+  "displays": [
+    { "match": { "builtin": true }, "settings": { "window_gap": 4 } },
+    { "match": { "builtin": false, "min_width": 1800, "orientation": "landscape" },
+      "settings": { "window_gap": 16, "left_padding": 20, "right_padding": 20 } }
+  ]
+}
+----
+
+Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for `false` selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native-fullscreen Spaces are not affected.
+
+If any display policy uses a `name` selector, yabai must verify the localized name of every connected display during topology reconciliation. If any name cannot be verified, the entire reconciliation stays pending, including updates to policies that use `uuid` selectors. The previous policies stay in effect while reconciliation is pending. To avoid this dependency, replace all `name` selectors; use `uuid` to target a specific display.
 
 Space policy
 ~~~~~~~~~~~~
@@ -238,7 +276,7 @@ Yabai evaluates Space entries in file order and resolves each setting separately
 Effective precedence is:
 
 ----
-built-in < native global < native Space < runtime global < runtime Space
+built-in < native global < native display < native Space < selected mode < runtime global < runtime Space
 ----
 
 A successful imperative `config` command owns the field at its runtime layer. Runtime ownership survives topology reconciliation, Space remapping, mode activation and mode deactivation, then clears only after a successful JSONC reload. When an installed policy has a scaffold, successful imperative global or scoped layout changes request coalesced reconciliation so a BSP scaffold is restored after a stack-to-BSP transition without changing inventory or runtime ownership. `space --layout` uses runtime Space ownership. For `window_focus_fallback`, this means `yabai -m config window_focus_fallback recent` overrides the native value until a successful reload clears runtime ownership and reapplies the native candidate; omitting it from that candidate restores the built-in `off` value. Imperative `space --padding`, `space --gap` and their toggles do not create declarative ownership; a later native reconciliation may overwrite their numeric result.
@@ -267,7 +305,15 @@ A binding contains exactly one `key` or `keycode`, an optional exact `modifiers`
 
 A case may contain an exact `application` object with `bundle_id`, `name`, or both. Bundle identifiers are preferred; when both fields are authored, both must match. A case may also contain a `window` object with exactly one nonempty selector: `title` for an exact focused-window title or `title_prefix` for a prefix match. Application and window conditions on the same case must both match. Put more-specific window cases before general application cases. A case with neither condition is the optional wildcard and must be unique and last. The required `disposition` is `consume`, `consume_only`, `pass_through` or `remap`. `consume` requires an `action`, a `transition`, or both. `consume_only` and `pass_through` allow neither. `remap` requires exactly one `synthesize_key` action. Bindings with the same physical keycode and modifiers conflict within one input mode, so application and window alternatives belong in one binding's `cases` array.
 
-An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are `focus_window`, `warp_window`, `resize_window`, `change_window_ratio`, `adaptive_resize`, `toggle_floating`, `toggle_zoom_fullscreen`, `rotate_space`, `set_space_layout`, `balance_space`, `focus_space`, `focus_occupied_space`, `move_window_to_space`, `close_window`, `close_other_windows`, `cycle_space_layout`, `reload_configuration`, `restart_service`, `yabai_command` and `synthesize_key`. `yabai_command.arguments` executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd-parity configuration are in `doc/native_hotkeys.md` and `examples/native-hotkeys.jsonc`.
+An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are `focus_window`, `warp_window`, `resize_window`, `change_window_ratio`, `adaptive_resize`, `toggle_floating`, `toggle_zoom_fullscreen`, `rotate_space`, `set_space_layout`, `balance_space`, `focus_space`, `focus_occupied_space`, `move_window_to_space`, `close_window`, `close_other_windows`, `cycle_space_layout`, `reload_configuration`, `restart_service`, `focus_or_launch`, `focus_or_hide`, `cycle`, `summon`, `new_window`, `yabai_command` and `synthesize_key`. `yabai_command.arguments` executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd-parity configuration are in `doc/native_hotkeys.md` and `examples/native-hotkeys.jsonc`.
+
+Application actions take only `type` and an exact, case-sensitive `bundle_id`, for example `{ "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }`. Focus prefers the current Space, then another visible Space, then other Spaces. `focus_or_launch` queues a launch only if the app is not running; later actions do not wait for it. `focus_or_hide` hides the frontmost matching app and otherwise focuses it. `cycle` visits eligible windows in window-ID order with wraparound. `summon` brings an eligible window to the active user Desktop and verifies the move before focusing. `new_window` asks the running app to create a window; it requires app support and an existing macOS Automation grant separate from Accessibility. Without confirmed permission, it fails without prompting or retrying. Only `focus_or_launch` can launch a missing app.
+
+Inspect the loaded shortcuts with these messages:
+
+* `yabai -m keyboard --list` returns the active keyboard mode and its ordered bindings as JSON, including configured conditions and action arguments.
+* `yabai -m keyboard --explain ctrl+h` returns the matching case, rejection reasons and delivery decision as JSON without sending a key or executing actions. Use one chord argument, with modifiers separated by `+` and a key name or hexadecimal keycode such as `0x04`.
+* `yabai -m keyboard --show` opens a scrollable shortcut panel on the display under the pointer without taking keyboard focus. The panel closes on a mode or keymap change, after 20 seconds, or when you click Close. Repeating the command rebuilds the panel on the display now under the pointer and starts a fresh timeout. Bind it with `{ "type": "yabai_command", "arguments": ["keyboard", "--show"] }`.
 
 Each keyboard mode is an exact object with unique nonempty `name`, optional boolean `capture_unbound`, optional `timeout_ms` from 1 through 3,600,000, and `bindings`. `default` is reserved. A consume case changes modes with `transition`; `default` exits a mode. The timeout returns an idle mode to default. Transitions and event disposition are decided synchronously in the event-tap callback, while typed actions are copied into a bounded job and executed on yabai's event-loop worker. `yabai -m query --keyboard-mode` returns the active mode as JSON; changes update the menu-bar tooltip and emit `keyboard_mode_changed` with `YABAI_KEYBOARD_MODE`. A successful JSONC reload installs the complete keymap atomically and resets the keyboard mode to default. A failed reload retains the prior keymap and active mode.
 
@@ -340,6 +386,30 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
       }
     }
   ]
+}
+----
+
+Weighted columns and rows
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`columns` tiles left to right; `rows` tiles top to bottom. Both use the selected Space's padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. To swap slots, use `mouse_modifier` with a button configured for `move` to drag one managed window onto another in the same Space. An ordinary title-bar drag does not swap slots.
+
+By default, each managed window gets an equal track. Set global `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
+
+Lowering `track_limit` stacks windows without removing them. When a `columns` or `rows` Space is full, additional windows stay untiled. On reload or reconciliation, yabai keeps eligible managed windows and fills any free slots with managed transfers before admitting new windows. If a transfer would displace a managed window, or switching from a non-track layout would exceed the 32-window limit, the change fails without replacing the current layout.
+
+Set global `track_weights` to assign relative sizes. For `"3,2,1"`, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight `1`; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+
+Select either layout with `yabai -m space --layout columns`, a declarative `layout` setting, or a native `set_space_layout` action such as `{ "type": "set_space_layout", "layout": "rows" }`. The existing native `cycle_space_layout` sequence does not include `columns` or `rows`.
+
+For example, to use two weighted columns on Mission Control Space 9, with later windows stacked in the second column:
+
+[source,jsonc]
+----
+{
+  "version": 1,
+  "config": { "track_limit": 2, "track_weights": "3,2" },
+  "spaces": [{ "match": { "index": 9 }, "settings": { "layout": "columns" } }]
 }
 ----
 
@@ -599,6 +669,18 @@ Global Settings
 *window_insertion_point* ['focused|first|last']::
     Specify where new managed windows will be inserted.
 
+*minimum_tile_width* ['<nonnegative integer number>']::
+    Set the global minimum tile width in logical points for automatic BSP insertion when `split_overflow` is `stack`. The default `0` adds no configured width floor.
+
+*minimum_tile_height* ['<nonnegative integer number>']::
+    Set the global minimum tile height in logical points for automatic BSP insertion when `split_overflow` is `stack`. The default `0` adds no configured height floor.
+
+*split_overflow* ['split|stack']::
+    'split' (default): Preserve the normal BSP insertion, ignoring the tile minima. +
+    'stack': Try the preferred leaf and split orientation, then the other orientation, then both orientations at each remaining leaf in tree order. If no split fits, pick a stack with room; prefer a tile that fits all members, then the one with the smallest combined width and height shortfall. Ties or missing geometry favor the preferred leaf, then tree order. If all stacks have reached their 32-window limit, use the normal split. +
+    Fit uses the full padded tiling area (before any single-window width limit), the effective gap, split ratio and auto-balance. A cached WindowServer iterator minimum observed within the last five seconds can raise a configured floor only if its limits are consistent and its current size agrees with Accessibility and the cached frame in the same coordinates. Otherwise only the configured floors apply; yabai does not probe or resize windows to discover their minimums. Both floors can be `0` without disabling fit. +
+    Minima are best effort and apply only when adding windows automatically, not when resizing existing tiles or changing layout. Changing these settings does not retile existing windows. Explicit insertion directions, warps, scaffold primary placement, and non-BSP layouts do not take this path.
+
 *window_zoom_persist* ['<BOOL_SEL>']::
     Windows will keep their zoom-state through layout changes.
 
@@ -671,6 +753,12 @@ Global Settings
     Stroke width in display points for insert feedback. Must be finite and greater than zero. +
     Rendering clamps the width to half the shorter feedback-frame dimension. (default: 2)
 
+*track_limit* ['<nonnegative integer number>']::
+    Set the maximum number of tracks on every `columns` and `rows` Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
+
+*track_weights* ['default|<weight>[,<weight>...]']::
+    Set relative sizes for `columns` and `rows` tracks. Each weight must be a positive integer through `UINT32_MAX`; at most 32 weights can be given. Missing weights are `1`. Use `default` to reset to equal weights. (default: default)
+
 *split_ratio* ['<SPLIT_RATIO_SEL>']::
     Set the default size distribution for new BSP splits on Spaces without a higher-precedence scoped value.
 
@@ -704,8 +792,8 @@ Global Settings
 Space Settings
 ^^^^^^^^^^^^^^
 
-*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical']::
-    Set the layout of the selected space. `accordion_horizontal` arranges the strips along the x-axis; `accordion_vertical` arranges them along the y-axis.
+*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows']::
+    Set the layout of the selected space. `accordion_horizontal` arranges strips along the x-axis; `accordion_vertical` arranges them along the y-axis. `columns` tiles side by side; `rows` tiles top to bottom.
 
 *split_type* ['vertical|horizontal|auto']::
     Specify how a window should be split. +
@@ -729,7 +817,7 @@ Space Settings
     Size of the gap that separates windows for the selected space.
 
 *accordion_padding* ['<nonnegative integer number>']::
-    Requested exposed strip size for accordion layouts. The default is 30 display points. This setting has no effect on `bsp`, `stack` or `float` geometry.
+    Requested exposed strip size for accordion layouts. The default is 30 display points. Other layouts are unaffected.
 
 *single_window_max_width* ['<nonnegative integer number>']::
     Optional absolute ceiling in display points when the selected Space contains exactly one managed window. Zero disables the ceiling. Multiple managed windows retain ordinary layout geometry.
@@ -741,7 +829,7 @@ Space Settings
     Proportion of usable width assigned when the selected Space contains exactly one managed window. The result is centered horizontally and then limited by `single_window_max_width` when that ceiling is positive. A value of 1 preserves full proportional width.
 
 *split_ratio* ['<SPLIT_RATIO_SEL>']::
-    Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right-side subdivision remains `0.5`. Native and imperative values follow `built-in < native global < native Space < runtime global < runtime Space`, and runtime ownership clears on the next successful native reload like other Space settings.
+    Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right-side subdivision remains `0.5`. Native and imperative values follow the Space policy precedence above, and runtime ownership clears on the next successful native reload like other Space settings.
 
 *auto_balance* ['<BOOL_SEL>|x-axis|y-axis']::
     Balance the window tree upon change, so that all windows occupy an equally sized area. (default: on)
@@ -816,18 +904,18 @@ COMMAND
     System Integrity Protection must be partially disabled.
 
 *--equalize* ['x-axis|y-axis']::
-    Reset the split ratios on the selected space to the default value along the given axis. +
+    Reset the BSP split ratios on the selected space to the default value along the given axis. +
     If no axis is specified, use both.
 
 *--balance* ['x-axis|y-axis']::
-    Adjust the split ratios on the selected space so that all windows along the given axis occupy the same area. +
+    Adjust the BSP split ratios on the selected space so that all windows along the given axis occupy the same area. +
     If no axis is specified, use both.
 
 *--mirror* 'x-axis|y-axis'::
-    Flip the tree of the selected space along the given axis.
+    Flip the BSP tree of the selected space along the given axis.
 
 *--rotate* '90|180|270'::
-    Rotate the tree of the selected space.
+    Rotate the BSP tree of the selected space.
 
 *--padding* 'abs|rel:<top>:<bottom>:<left>:<right>'::
     Padding added at the sides of the selected space.
@@ -838,12 +926,45 @@ COMMAND
 *--toggle* 'padding|gap|mission-control|show-desktop'::
     Toggle space setting on or off for the selected space.
 
-*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical'::
+*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows'::
     Set the layout of the selected space.
+
+*--undo*::
+    Undo the last recorded layout edit on the selected Space. Takes no arguments.
+
+*--redo*::
+    Reapply the next undone layout edit on the selected Space. Takes no arguments. A new recorded edit discards redo history on that Space.
+
+*--snapshot* '<name>'::
+    Save a named arrangement on the selected tiled Space after verifying its identity and managed windows. Saving the same name on the same Space UUID replaces the snapshot.
+
+*--restore* '<name>'::
+    Restore a named arrangement for the same Space UUID, even if its display or numeric Space ID changed. The same live managed windows, tiled layout mode and scaffold must still match. A restore that changes the arrangement can itself be undone.
 
 *--label* ['<LABEL>']::
     Label the selected space, allowing that label to be used as an alias in commands that take a `SPACE_SEL` parameter. +
     If the command is called without an argument it will try to remove a previously assigned label.
+
+Layout history and recovery
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With no selector these commands target the active Space. They do not switch Spaces, focus windows, move windows between Spaces, or launch apps.
+
+[source,sh]
+----
+yabai -m space --undo
+yabai -m space --redo
+yabai -m space 2 --undo
+
+yabai -m space --snapshot before-undocking
+yabai -m space --restore before-undocking
+----
+
+Undo and redo cover recorded edits such as BSP rotation, mirroring, balancing, resizing and zoom, supported same-Space swaps, warps and stacking, and changes between tiled layout modes when managed membership and scaffold stay the same. A change in managed window membership clears that Space's journal; it cannot undo closing, floating, or moving a window to another Space. Incompatible layout policy or unrecorded changes can also invalidate the journal.
+
+For named recovery, save before disconnecting and restore after the Space and its windows reappear. Recovery is manual and fails if the live Space or windows cannot be verified. It restores the logical arrangement using current geometry and settings, not saved frames. For `columns` and `rows` this means restoring window order while using the current `track_limit` and `track_weights` to determine track sizes and overflow.
+
+The journal holds up to 16 edits per Space and tracks up to 16 Spaces. There are up to 32 named snapshots total. Snapshot names are case-sensitive, scoped to the Space UUID, and use 1 to 63 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. Both mechanisms require a Space UUID and support up to 128 managed windows and 127 tree nodes per arrangement, subject to the selected layout's own limits. All history and snapshots are kept only in daemon memory and are lost on restart.
 
 Window
 ~~~~~~
@@ -888,10 +1009,11 @@ COMMAND
     Swap position of the selected window and the given window.
 
 *--warp* '<WINDOW_SEL>'::
-    Re-insert the selected window, splitting the given window.
+    Re-insert the selected window, splitting the given window. Only available in BSP layouts.
 
 *--stack* '<WINDOW_SEL>'::
     Stack the given window on top of the selected window. +
+    `columns` and `rows` stack overflow automatically and do not accept this command as a destination. +
     Any kind of warp operation performed on a stacked window will unstack it.
 
 *--insert* '<DIR_SEL>|stack'::

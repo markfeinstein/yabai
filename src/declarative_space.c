@@ -152,6 +152,28 @@ static void declarative_space_set_current_non_user(const struct view *view,
 #undef SET_CURRENT
 }
 
+static bool declarative_display_policy_matches(const struct declarative_display_policy *policy,
+                                               const struct declarative_topology_display *display)
+{
+    if (!display) return false;
+    if (policy->builtin && policy->builtin != display->facts.builtin) return false;
+    if (policy->main && policy->main != display->facts.main) return false;
+    if (policy->uuid && (!display->uuid || strcmp(policy->uuid, display->uuid))) return false;
+    if (policy->name && (!display->name || strcmp(policy->name, display->name))) return false;
+    double width = display->facts.logical_size.width, height = display->facts.logical_size.height;
+    if (policy->min_width || policy->max_width || policy->orientation) {
+        if (!isfinite(width) || width <= 0 || (policy->min_width && width < policy->min_width) ||
+            (policy->max_width && width > policy->max_width)) return false;
+    }
+    if (policy->orientation) {
+        if (!isfinite(height) || height <= 0 || width == height) return false;
+        enum declarative_display_orientation orientation = width > height ? DECLARATIVE_DISPLAY_LANDSCAPE
+                                                                         : DECLARATIVE_DISPLAY_PORTRAIT;
+        if (policy->orientation != orientation) return false;
+    }
+    return true;
+}
+
 static bool declarative_space_policy_matches(const struct declarative_space_policy *policy,
                                              const struct declarative_space_target *target)
 {
@@ -200,6 +222,12 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
 
     if (native) {
         declarative_space_set_native(out, native->config, DECLARATIVE_SETTING_NATIVE_GLOBAL);
+        for (size_t i = 0; i < native->display_count; ++i) {
+            const struct declarative_display_policy *policy = &native->displays[i];
+            if (declarative_display_policy_matches(policy, target->display)) {
+                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_DISPLAY);
+            }
+        }
         for (size_t i = 0; i < policy_count; ++i) {
             const struct declarative_space_policy *policy = &policies[i];
             if (declarative_space_policy_matches(policy, target)) {
@@ -208,7 +236,11 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
         }
     }
 
+    out->inherited_layout = out->fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer;
     if (mode == DECLARATIVE_SPACE_PRESERVE_RUNTIME && runtime) {
+        if (runtime->global[DECLARATIVE_CONFIG_LAYOUT].present) {
+            out->inherited_layout = runtime->global[DECLARATIVE_CONFIG_LAYOUT].value.integer;
+        }
         for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
             int field = declarative_space_field_for_id(id);
             if (field < 0) continue;
@@ -680,7 +712,7 @@ bool declarative_space_validate_root(const struct view *view,
     if (valid) {
         if (view_layout_is_single_root(view->layout) && (context.node_count != 1 || (view->root->left || view->root->right))) valid = false;
         if (view->layout == VIEW_FLOAT && (context.node_count != 1 || context.wid_count != 0)) valid = false;
-        if (view->layout < VIEW_BSP || view->layout > VIEW_ACCORDION_VERTICAL) valid = false;
+        if (!view_layout_is_valid(view->layout)) valid = false;
         bool insertion_found = view->insertion_point == 0;
         for (size_t i = 0; valid && i < context.node_count; ++i) {
             struct window_node *node = context.nodes[i];
@@ -1006,13 +1038,7 @@ static enum view_type declarative_space_final_layout(const struct declarative_sp
 {
     int layout = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer;
     /* Runtime cells are validated at ingress; retaining the live layout keeps synthetic before-image fixtures safe. */
-    return layout >= VIEW_BSP && layout <= VIEW_ACCORDION_VERTICAL ? (enum view_type) layout : target->target.view->layout;
-}
-
-static bool declarative_space_target_accepts(const struct declarative_space_prepared_target *target, uint64_t sid)
-{
-    return target->target.sid == sid && target->target.is_user_space &&
-           declarative_space_final_layout(target) != VIEW_FLOAT;
+    return view_layout_is_valid(layout) ? (enum view_type) layout : target->target.view->layout;
 }
 
 DECLARATIVE_SPACE_INTERNAL void declarative_space_destroy_detached_root(struct window_node *root)
@@ -1190,21 +1216,19 @@ static bool declarative_space_prune_empty_leaf(struct declarative_space_prepared
     return true;
 }
 
-static bool declarative_space_stack_add(struct window_node *node, uint32_t wid)
+static bool declarative_space_stack_add(struct window_node *node, uint32_t wid, bool append, uint32_t focused)
 {
     if (node->window_count >= NODE_MAX_WINDOW_COUNT) return false;
     int index = node->window_count;
     if (node->window_count) {
-        for (int i = 0; i < node->window_count; ++i) {
+        for (int i = 0; !append && i < node->window_count; ++i) {
             if (node->window_list[i] == node->window_order[0]) { index = i + 1; break; }
         }
         memmove(node->window_list + index + 1, node->window_list + index,
                 (size_t) (node->window_count - index) * sizeof(uint32_t));
-        memmove(node->window_order + 1, node->window_order,
-                (size_t) node->window_count * sizeof(uint32_t));
     }
     node->window_list[index] = wid;
-    node->window_order[0] = wid;
+    window_node_insert_recency(node, wid, append, focused);
     ++node->window_count;
     return true;
 }
@@ -1222,6 +1246,7 @@ struct declarative_space_edit_context
     size_t heap_capacity;
     struct window_node *first;
     struct window_node *last;
+    const struct view_bsp_fit_options *fit;
 };
 
 static bool declarative_space_leaf_precedes(const struct declarative_space_leaf_heap_entry *a,
@@ -1308,7 +1333,8 @@ static void declarative_space_split_areas(struct window_node *node, int gap)
 
 static bool declarative_space_bsp_add(struct window_node *root, struct window_node *leaf,
                                       uint32_t wid, enum window_node_split view_split, int gap,
-                                      const struct declarative_space_defaults *defaults)
+                                      const struct declarative_space_defaults *defaults,
+                                      enum window_node_split fit_split)
 {
     if (!root->window_count && !root->left) {
         root->window_list[0] = root->window_order[0] = wid;
@@ -1323,7 +1349,7 @@ static bool declarative_space_bsp_add(struct window_node *root, struct window_no
     if (!right) { declarative_space_free(left); return false; }
 
     enum window_node_child child = leaf->child != CHILD_NONE ? leaf->child : defaults->window_placement;
-    enum window_node_split split = leaf->split;
+    enum window_node_split split = fit_split != SPLIT_NONE ? fit_split : leaf->split;
     if (split == SPLIT_NONE) split = view_split;
     if (split == SPLIT_NONE) split = defaults->split_type;
     if (split == SPLIT_AUTO || split == SPLIT_NONE) split = leaf->area.w >= leaf->area.h ? SPLIT_Y : SPLIT_X;
@@ -1392,6 +1418,16 @@ static struct declarative_space_balance_node declarative_space_balance(struct wi
     return total;
 }
 
+static void declarative_space_update_bsp_fit_areas(struct window_node *node, int gap, float split_ratio)
+{
+    if (!node->left) return;
+    /* The live BSP update also replaces balance ratios outside [0.1, 0.9]. */
+    if (!in_range_ii(node->ratio, 0.1f, 0.9f)) node->ratio = split_ratio;
+    declarative_space_split_areas(node, gap);
+    declarative_space_update_bsp_fit_areas(node->left, gap, split_ratio);
+    declarative_space_update_bsp_fit_areas(node->right, gap, split_ratio);
+}
+
 static bool declarative_space_bsp_add_indexed(struct window_node *root,
                                                struct declarative_space_prepared_target *target,
                                                struct declarative_space_edit_context *context,
@@ -1403,13 +1439,30 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     struct declarative_space_tree_index_entry *added_entry = declarative_space_tree_find(target, wid);
     if (!added_entry || added_entry->node) return false;
     if (!root->window_count && !root->left) {
-        if (!declarative_space_bsp_add(root, NULL, wid, view_split, gap, defaults)) return false;
+        if (!declarative_space_bsp_add(root, NULL, wid, view_split, gap, defaults, SPLIT_NONE)) return false;
         added_entry->node = root;
         context->first = context->last = root;
         return declarative_space_heap_push(context, root, 0);
     }
     struct window_node *leaf = declarative_space_select_leaf(context, target, insertion_point, defaults);
     if (!leaf) return false;
+    const struct view_bsp_fit_options *fit = context->fit;
+    struct view_bsp_fit_choice choice = {0};
+    if (fit && !leaf->insert_dir) {
+        const struct window *window = fit->find_window(fit->context, wid);
+        if (!window) return false;
+        choice = view_bsp_fit_choose(root, leaf, window, fit);
+        if (choice.leaf) leaf = choice.leaf;
+        if (choice.stack) {
+            if (!declarative_space_stack_add(leaf, wid, false, 0)) return false;
+            added_entry->node = leaf;
+            if (view_bsp_fit_has_area(fit->root_area)) {
+                root->area = fit->root_area;
+                declarative_space_update_bsp_fit_areas(root, gap, defaults->split_ratio);
+            }
+            return true;
+        }
+    }
     size_t depth = 0;
     for (struct window_node *at = leaf; at->parent; at = at->parent) {
         DECLARATIVE_SPACE_INDEX_OPERATION();
@@ -1417,7 +1470,7 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     }
     bool was_first = context->first == leaf, was_last = context->last == leaf;
     enum window_node_child child = leaf->child != CHILD_NONE ? leaf->child : defaults->window_placement;
-    if (!declarative_space_bsp_add(root, leaf, wid, view_split, gap, defaults)) return false;
+    if (!declarative_space_bsp_add(root, leaf, wid, view_split, gap, defaults, choice.split)) return false;
     struct window_node *old = child == CHILD_SECOND ? leaf->left : leaf->right;
     struct window_node *added = child == CHILD_SECOND ? leaf->right : leaf->left;
     for (int i = 0; i < old->window_count; ++i) {
@@ -1428,8 +1481,11 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
     added_entry->node = added;
     if (was_first) context->first = leaf->left;
     if (was_last) context->last = leaf->right;
-    if (auto_balance != SPLIT_NONE) {
-        (void) declarative_space_balance(root, auto_balance);
+    if (auto_balance != SPLIT_NONE) (void) declarative_space_balance(root, auto_balance);
+    if (choice.split != SPLIT_NONE) {
+        root->area = fit->root_area;
+        declarative_space_update_bsp_fit_areas(root, gap, defaults->split_ratio);
+    } else if (auto_balance != SPLIT_NONE) {
         declarative_space_update_areas(root, gap);
     }
     return declarative_space_heap_push(context, leaf->left, depth + 1) &&
@@ -1602,6 +1658,46 @@ static int declarative_space_target_gap(const struct declarative_space_prepared_
          ? target->effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer : 0;
 }
 
+static const struct window *declarative_space_bsp_fit_find_window(void *context, uint32_t wid)
+{
+    const struct declarative_space_final_owner *owner = declarative_space_final_owner_find(context, wid);
+    return owner ? owner->window : NULL;
+}
+
+static struct view_bsp_fit_options declarative_space_bsp_fit_options(
+    struct declarative_space_preparation *preparation, const struct declarative_space_prepared_target *target,
+    const struct declarative_space_defaults *defaults)
+{
+    struct view_bsp_fit_options options = {
+        .minimum = CGSizeMake(defaults->minimum_tile_width, defaults->minimum_tile_height),
+        .split_type = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE].value.integer,
+        .placement = defaults->window_placement,
+        .split_ratio = defaults->split_ratio,
+        .auto_balance = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32,
+        .gap = declarative_space_target_gap(target),
+        .now = window_constraints_now(),
+        .find_window = declarative_space_bsp_fit_find_window,
+        .context = preparation
+    };
+    if (options.split_type == SPLIT_NONE) options.split_type = defaults->split_type;
+    if (!target->target.display) {
+        if (!view_single_window_width_is_active(target->target.view)) options.root_area = target->target.view->root->area;
+    } else {
+        const struct declarative_runtime_cell *fields = target->effective.fields;
+        CGRect bounds = target->target.display->bounds;
+        if (!view_bsp_fit_has_area(area_from_cgrect(bounds))) return options;
+        if (target->view_before.flags & VIEW_ENABLE_PADDING) {
+            options.root_area = view_padded_area(bounds, fields[DECLARATIVE_RUNTIME_SPACE_LEFT_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_RIGHT_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer,
+                fields[DECLARATIVE_RUNTIME_SPACE_BOTTOM_PADDING].value.integer);
+        } else {
+            options.root_area = view_padded_area(bounds, 0, 0, 0, 0);
+        }
+    }
+    return options;
+}
+
 static const struct declarative_space_policy *declarative_space_scaffold_policy(
     const struct declarative_space_policy *policies, size_t policy_count,
     const struct declarative_space_target *target)
@@ -1710,7 +1806,7 @@ static bool declarative_space_make_converted_root(struct declarative_space_prepa
             uint32_t wid = target->final_wids[i];
             struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
             if (!entry || entry->node) continue;
-            if (!declarative_space_stack_add(root, wid)) return false;
+            if (!declarative_space_stack_add(root, wid, view_layout_is_tracks(layout), defaults->focused_window_id)) return false;
             entry->node = root;
         }
         return true;
@@ -1741,7 +1837,8 @@ bsp_fail:
     return false;
 }
 
-static bool declarative_space_make_scaffold_root(struct declarative_space_prepared_target *target,
+static bool declarative_space_make_scaffold_root(struct declarative_space_preparation *preparation,
+                                                  struct declarative_space_prepared_target *target,
                                                   const struct declarative_space_defaults *defaults)
 {
     struct declarative_space_defaults effective_defaults = *defaults;
@@ -1783,6 +1880,11 @@ static bool declarative_space_make_scaffold_root(struct declarative_space_prepar
             struct window_node *parent = declarative_space_tree_find(target, primary[i])->node->parent;
             if (parent) parent->child = CHILD_NONE;
         }
+    }
+    struct view_bsp_fit_options fit;
+    if (!target->layout_changed && defaults->split_overflow == SPLIT_OVERFLOW_STACK) {
+        fit = declarative_space_bsp_fit_options(preparation, target, defaults);
+        context.fit = &fit;
     }
     for (size_t i = 0; i < target->final_count; ++i) {
         uint32_t wid = target->final_wids[i];
@@ -1841,11 +1943,17 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
         declarative_space_free(context.heap);
         return false;
     }
+    struct view_bsp_fit_options fit;
+    if (layout == VIEW_BSP && defaults->split_overflow == SPLIT_OVERFLOW_STACK) {
+        fit = declarative_space_bsp_fit_options(preparation, target, defaults);
+        context.fit = &fit;
+    }
     for (size_t i = 0; i < target->final_count; ++i) {
         uint32_t wid = target->final_wids[i];
         struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
         if (!entry || entry->node) continue;
-        bool added = view_layout_is_single_root(layout) ? declarative_space_stack_add(root, wid) :
+        bool added = view_layout_is_single_root(layout) ?
+                     declarative_space_stack_add(root, wid, view_layout_is_tracks(layout), defaults->focused_window_id) :
                      declarative_space_bsp_add_indexed(root, target, &context, wid, target->final_insertion_point,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE].value.integer,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32,
@@ -1857,37 +1965,72 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
     return true;
 }
 
-static bool declarative_space_build_owner_map(struct declarative_space_preparation *preparation)
+static bool declarative_space_build_target_owners(struct declarative_space_preparation *preparation,
+                                                   struct declarative_space_prepared_target *target,
+                                                   const struct declarative_space_inventory_entry *entries,
+                                                   size_t count, const struct table *managed_window)
 {
-    if (preparation->inventory.count) {
-        preparation->final_owners = declarative_space_allocate(preparation->inventory.count, sizeof(*preparation->final_owners));
-        if (!preparation->final_owners) return false;
+    enum view_type layout = declarative_space_final_layout(target);
+    if (!target->target.is_user_space || layout == VIEW_FLOAT) return true;
+    size_t eligible_count = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!entries[i].eligible) continue;
+        if (!entries[i].window || entries[i].window->id != entries[i].wid) return false;
+        ++eligible_count;
     }
-    for (size_t i = 0; i < preparation->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &preparation->inventory.entries[i];
-        const struct declarative_space_prepared_target *found = declarative_space_prepared_target_find(preparation, entry->sid);
-        if (!found) return false;
-        if (!entry->eligible || !declarative_space_target_accepts(found, entry->sid)) continue;
-        if (!entry->window || entry->window->id != entry->wid) return false;
-        ++preparation->targets[found - preparation->targets].final_count;
-    }
-    for (size_t i = 0; i < preparation->target_count; ++i) {
-        struct declarative_space_prepared_target *target = &preparation->targets[i];
-        if (target->final_count) {
-            target->final_wids = declarative_space_allocate(target->final_count, sizeof(*target->final_wids));
-            if (!target->final_wids) return false;
+    if (!eligible_count) return true;
+
+    bool limit_newcomers = eligible_count > NODE_MAX_WINDOW_COUNT &&
+                           view_layout_is_tracks(target->target.view->layout) && view_layout_is_tracks(layout);
+    size_t newcomer_slots = 0;
+    if (limit_newcomers) {
+        /* Reserve slots for all managed windows, including transfers, before
+         * considering unmanaged windows in capture order. A transfer that
+         * cannot fit must not be detached from its existing Space. */
+        size_t managed_count = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (entries[i].eligible && table_find((struct table *) managed_window, (void *) &entries[i].wid)) {
+                ++managed_count;
+            }
         }
-        target->final_count = 0;
+        if (managed_count > NODE_MAX_WINDOW_COUNT) return false;
+        newcomer_slots = NODE_MAX_WINDOW_COUNT - managed_count;
+        eligible_count = NODE_MAX_WINDOW_COUNT;
     }
-    for (size_t i = 0; i < preparation->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &preparation->inventory.entries[i];
-        struct declarative_space_prepared_target *target = (struct declarative_space_prepared_target *)
-            declarative_space_prepared_target_find(preparation, entry->sid);
-        if (!entry->eligible || !declarative_space_target_accepts(target, entry->sid)) continue;
+
+    target->final_wids = declarative_space_allocate(eligible_count, sizeof(*target->final_wids));
+    if (!target->final_wids) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const struct declarative_space_inventory_entry *entry = &entries[i];
+        if (!entry->eligible) continue;
+        if (limit_newcomers && !table_find((struct table *) managed_window, (void *) &entry->wid)) {
+            if (!newcomer_slots) continue;
+            --newcomer_slots;
+        }
         target->final_wids[target->final_count++] = entry->wid;
         preparation->final_owners[preparation->final_owner_count++] = (struct declarative_space_final_owner) {
             entry->wid, entry->window, target->target.view
         };
+    }
+    return true;
+}
+
+static bool declarative_space_build_owner_map(struct declarative_space_preparation *preparation,
+                                               const struct table *managed_window)
+{
+    const struct declarative_space_inventory *inventory = &preparation->inventory;
+    if (inventory->count) {
+        preparation->final_owners = declarative_space_allocate(inventory->count, sizeof(*preparation->final_owners));
+        if (!preparation->final_owners) return false;
+    }
+    for (size_t begin = 0, end = 0; begin < inventory->count; begin = end) {
+        uint64_t sid = inventory->entries[begin].sid;
+        for (end = begin + 1; end < inventory->count && inventory->entries[end].sid == sid; ++end) {}
+        const struct declarative_space_prepared_target *found = declarative_space_prepared_target_find(preparation, sid);
+        if (!found) return false;
+        struct declarative_space_prepared_target *target = &preparation->targets[found - preparation->targets];
+        if (!declarative_space_build_target_owners(preparation, target, inventory->entries + begin,
+                                                    end - begin, managed_window)) return false;
     }
     if (preparation->final_owner_count > 1) {
         qsort(preparation->final_owners, preparation->final_owner_count,
@@ -1928,7 +2071,7 @@ static bool declarative_space_build_final_roots(struct declarative_space_prepara
             continue;
         }
         if (layout == VIEW_BSP && target->final_scaffold_fingerprint && target->scaffold_changed) {
-            if (!declarative_space_make_scaffold_root(target, defaults)) return false;
+            if (!declarative_space_make_scaffold_root(preparation, target, defaults)) return false;
         } else if (!target->layout_changed && layout != VIEW_FLOAT) {
             if (!declarative_space_reconcile_same_layout(preparation, target, layout, defaults)) return false;
         } else if (!declarative_space_make_converted_root(preparation, target, layout, defaults)) return false;
@@ -2146,9 +2289,10 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     if ((mode != DECLARATIVE_SPACE_PRESERVE_RUNTIME && mode != DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD) ||
-        !defaults || defaults->layout < VIEW_BSP || defaults->layout > VIEW_ACCORDION_VERTICAL ||
+        !defaults || !view_layout_is_valid(defaults->layout) ||
         defaults->accordion_padding < 0 || defaults->single_window_max_width < 0 ||
-        defaults->single_window_min_width < 0 ||
+        defaults->single_window_min_width < 0 || defaults->minimum_tile_width < 0 || defaults->minimum_tile_height < 0 ||
+        (defaults->split_overflow != SPLIT_OVERFLOW_SPLIT && defaults->split_overflow != SPLIT_OVERFLOW_STACK) ||
         !(defaults->single_window_width_ratio > 0.0f && defaults->single_window_width_ratio <= 1.0f) ||
         !isfinite(defaults->single_window_width_ratio) ||
         defaults->split_type < SPLIT_NONE || defaults->split_type > SPLIT_AUTO ||
@@ -2276,13 +2420,7 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
         goto fail;
     }
 
-    for (size_t i = 0; i < out->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &out->inventory.entries[i];
-        const struct declarative_space_prepared_target *owner = declarative_space_prepared_target_find(out, entry->sid);
-        if (!owner) goto fail;
-        if (entry->eligible && declarative_space_target_accepts(owner, entry->sid) && !entry->window) goto fail;
-    }
-
+    if (!declarative_space_build_owner_map(out, managed_window)) goto fail;
     if (managed_window->count) {
         out->removal_wids = declarative_space_allocate((size_t) managed_window->count, sizeof(*out->removal_wids));
         out->removal_windows = declarative_space_allocate((size_t) managed_window->count, sizeof(*out->removal_windows));
@@ -2291,21 +2429,14 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
     for (int i = 0; i < managed_window->capacity; ++i) {
         for (struct bucket *bucket = managed_window->buckets[i]; bucket; bucket = bucket->next) {
             uint32_t wid = *(uint32_t *) bucket->key;
+            if (declarative_space_final_owner_find(out, wid)) continue;
             const struct declarative_space_inventory_entry *entry = declarative_space_inventory_find(&out->inventory, wid);
-            bool remains = false;
-            if (entry && entry->eligible && entry->window) {
-                const struct declarative_space_prepared_target *target = declarative_space_prepared_target_find(out, entry->sid);
-                remains = target && declarative_space_target_accepts(target, entry->sid);
-            }
-            if (!remains) {
-                out->removal_wids[out->removal_count] = wid;
-                out->removal_windows[out->removal_count] = entry ? entry->window : capture_ops->find_window(wid, capture_ops->context);
-                ++out->removal_count;
-            }
+            out->removal_wids[out->removal_count] = wid;
+            out->removal_windows[out->removal_count] = entry ? entry->window : capture_ops->find_window(wid, capture_ops->context);
+            ++out->removal_count;
         }
     }
-    if (!declarative_space_build_owner_map(out) ||
-        !declarative_space_prepare_scaffolds(out, policies, policy_count, policy_generation) ||
+    if (!declarative_space_prepare_scaffolds(out, policies, policy_count, policy_generation) ||
         !declarative_space_build_final_roots(out, defaults) ||
         !declarative_space_build_replacement_table(out, managed_table_contract) ||
         !declarative_space_build_node_indexes(out) ||
@@ -2602,6 +2733,15 @@ static bool declarative_space_transition_postcommit_impl(struct declarative_spac
     struct declarative_space_postcommit_ops ops = declarative_space_ops(provided);
     struct declarative_space_preparation *p = &transition->preparation;
     declarative_space_postcommit_active = true;
+    /* The managed table is already published. Invalidate history before
+     * running any callbacks, never while the transition can still abort. */
+    for (size_t i = 0; i < p->target_count; ++i) {
+        const struct declarative_space_prepared_target *target = &p->targets[i];
+        if (target->membership_changed) layout_history_clear_space(target->target.sid);
+        else if (!p->imperative_layout && target->target.is_user_space) {
+            layout_history_check_inheritance(target->target.sid, target->effective.inherited_layout);
+        }
+    }
     for (size_t i = 0; i < p->removal_count; ++i) {
         struct window *window = p->removal_windows[i];
         if (!window) continue;

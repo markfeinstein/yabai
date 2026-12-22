@@ -63,6 +63,7 @@ static bool message_assign_string(char **target, char *value)
 #define DOMAIN_RULE    "rule"
 #define DOMAIN_SIGNAL  "signal"
 #define DOMAIN_MODE    "mode"
+#define DOMAIN_KEYBOARD "keyboard"
 
 #define COMMAND_MODE_ACTIVATE   "--activate"
 #define COMMAND_MODE_DEACTIVATE "--deactivate"
@@ -89,11 +90,6 @@ static bool message_assign_string(char **target, char *value)
 #define ARGUMENT_CONFIG_WINDOW_INSERT_FIRST   "first"
 #define ARGUMENT_CONFIG_WINDOW_INSERT_LAST    "last"
 #define ARGUMENT_CONFIG_SHADOW_FLT            "float"
-#define ARGUMENT_CONFIG_LAYOUT_BSP            "bsp"
-#define ARGUMENT_CONFIG_LAYOUT_STACK          "stack"
-#define ARGUMENT_CONFIG_LAYOUT_FLOAT          "float"
-#define ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL "accordion_horizontal"
-#define ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL   "accordion_vertical"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_Y          "vertical"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_X          "horizontal"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_AUTO       "auto"
@@ -128,6 +124,10 @@ static bool message_assign_string(char **target, char *value)
 #define COMMAND_SPACE_BALANCE  "--balance"
 #define COMMAND_SPACE_MIRROR   "--mirror"
 #define COMMAND_SPACE_ROTATE   "--rotate"
+#define COMMAND_SPACE_UNDO     "--undo"
+#define COMMAND_SPACE_REDO     "--redo"
+#define COMMAND_SPACE_SNAPSHOT "--snapshot"
+#define COMMAND_SPACE_RESTORE  "--restore"
 #define COMMAND_SPACE_PADDING  "--padding"
 #define COMMAND_SPACE_GAP      "--gap"
 #define COMMAND_SPACE_TOGGLE   "--toggle"
@@ -141,11 +141,6 @@ static bool message_assign_string(char **target, char *value)
 #define ARGUMENT_SPACE_TGL_GAP      "gap"
 #define ARGUMENT_SPACE_TGL_MC       "mission-control"
 #define ARGUMENT_SPACE_TGL_SD       "show-desktop"
-#define ARGUMENT_SPACE_LAYOUT_BSP   "bsp"
-#define ARGUMENT_SPACE_LAYOUT_STACK "stack"
-#define ARGUMENT_SPACE_LAYOUT_FLT   "float"
-#define ARGUMENT_SPACE_LAYOUT_ACCORDION_HORIZONTAL "accordion_horizontal"
-#define ARGUMENT_SPACE_LAYOUT_ACCORDION_VERTICAL   "accordion_vertical"
 /* ----------------------------------------------------------------------------- */
 
 /* --------------------------------DOMAIN WINDOW-------------------------------- */
@@ -204,6 +199,10 @@ static bool message_assign_string(char **target, char *value)
 #define COMMAND_QUERY_WINDOWS  "--windows"
 #define COMMAND_QUERY_DAEMON_IDENTITY "--daemon-identity"
 #define COMMAND_QUERY_KEYBOARD_MODE "--keyboard-mode"
+
+#define COMMAND_KEYBOARD_EXPLAIN "--explain"
+#define COMMAND_KEYBOARD_LIST "--list"
+#define COMMAND_KEYBOARD_SHOW "--show"
 
 #define ARGUMENT_QUERY_DISPLAY "--display"
 #define ARGUMENT_QUERY_SPACE   "--space"
@@ -855,13 +854,16 @@ static int config_integer_current(enum declarative_config_id id, const struct vi
     case DECLARATIVE_CONFIG_ACCORDION_PADDING: return view ? view->accordion_padding : g_space_manager.accordion_padding;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH: return view ? view->single_window_max_width : g_space_manager.single_window_max_width;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return view ? view->single_window_min_width : g_space_manager.single_window_min_width;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return g_space_manager.minimum_tile_width;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return g_space_manager.minimum_tile_height;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: return g_space_manager.tracks.limit;
     default: return 0;
     }
 }
 
 static bool config_integer_is_valid(enum declarative_config_id id, int value)
 {
-    return id < DECLARATIVE_CONFIG_ACCORDION_PADDING || value >= 0;
+    return declarative_config_descriptors[id].validator_id != VALIDATOR_NONNEGATIVE_INT || value >= 0;
 }
 
 static void handle_config_integer(FILE *rsp, struct token domain, struct token command,
@@ -981,6 +983,9 @@ static bool config_enum_spec(enum declarative_config_id id, struct config_enum_s
         return true;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT:
         *spec = (struct config_enum_spec) { window_insertion_point_str, 0, array_count(window_insertion_point_str), g_space_manager.window_insertion_point };
+        return true;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW:
+        *spec = (struct config_enum_spec) { split_overflow_str, 0, array_count(split_overflow_str), g_space_manager.split_overflow };
         return true;
     case DECLARATIVE_CONFIG_ANIMATION_EASING:
         *spec = (struct config_enum_spec) { (const char **) animation_easing_type_str, 0, EASING_TYPE_COUNT, g_window_manager.window_animation_easing };
@@ -1211,39 +1216,31 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(command, COMMAND_CONFIG_LAYOUT)) {
             struct token value = get_token(&message);
-            if (sel_sid) {
-                struct view *view = selected_view;
-                if (!token_is_valid(value)) {
-                    fprintf(rsp, "%s\n", view_type_str[view->layout]);
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_BSP)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_BSP));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_STACK)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_STACK));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_FLOAT)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_FLOAT));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_ACCORDION_HORIZONTAL));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_ACCORDION_VERTICAL));
-                } else {
-                    daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
-                }
+            enum view_type layout = view_layout_for_name(value.text, (size_t) value.length);
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", view_type_str[sel_sid ? selected_view->layout : g_space_manager.layout]);
+            } else if (!view_layout_is_valid(layout)) {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            } else if (sel_sid) {
+                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, layout));
             } else {
-                if (!token_is_valid(value)) {
-                    fprintf(rsp, "%s\n", view_type_str[g_space_manager.layout]);
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_BSP)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_BSP }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_STACK)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_STACK }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_FLOAT)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_FLOAT }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_ACCORDION_HORIZONTAL }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_ACCORDION_VERTICAL }, 0));
-                } else {
-                    daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+                handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = layout }, 0));
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_TRACK_WEIGHTS)) {
+            struct token value = get_token(&message);
+            struct view_track_weights weights;
+            if (!token_is_valid(value)) {
+                const uint32_t *values = g_space_manager.tracks.weights.values;
+                if (!values[0]) fprintf(rsp, "default");
+                for (int i = 0; i < NODE_MAX_WINDOW_COUNT && values[i]; ++i) {
+                    fprintf(rsp, "%s%" PRIu32, i ? "," : "", values[i]);
                 }
+                fprintf(rsp, "\n");
+            } else if (view_track_weights_parse(value.text, (size_t) value.length, &weights)) {
+                declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS,
+                    &(struct declarative_value) { .present = true, .track_weights = &weights }, 0);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_CONFIG_SPLIT_RATIO)) {
             struct token_value value = token_to_value(get_token(&message));
@@ -1448,6 +1445,61 @@ static enum space_op_error (*message_space_destroy)(uint64_t) = space_manager_de
 #define message_space_add space_manager_add_space
 #define message_space_destroy space_manager_destroy_space
 #endif
+
+static void handle_space_layout_history(FILE *rsp, uint64_t sid, struct token command, char **message)
+{
+    bool snapshot = token_equals(command, COMMAND_SPACE_SNAPSHOT);
+    bool restore = token_equals(command, COMMAND_SPACE_RESTORE);
+    bool redo = token_equals(command, COMMAND_SPACE_REDO);
+    const char *operation = snapshot ? "snapshot" : restore ? "restore" : redo ? "redo" : "undo";
+    enum layout_history_result result;
+    if (snapshot || restore) {
+        struct token name = get_token(message);
+        if (!layout_history_name_is_valid(name.text, (size_t) name.length)) {
+            daemon_fail(rsp, "invalid snapshot name: use 1-%d ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.\n",
+                        LAYOUT_HISTORY_NAME_LIMIT);
+            return;
+        }
+        if (token_is_valid(get_token(message))) {
+            daemon_fail(rsp, "'--%s' takes exactly one name.\n", operation);
+            return;
+        }
+        result = snapshot ? layout_history_take_snapshot(sid, name.text) : layout_history_restore_snapshot(sid, name.text);
+    } else {
+        if (token_is_valid(get_token(message))) {
+            daemon_fail(rsp, "'--%s' does not take arguments.\n", operation);
+            return;
+        }
+        result = layout_history_step(sid, redo);
+    }
+
+    switch (result) {
+    case LAYOUT_HISTORY_OK:
+        if (!snapshot) menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_WINDOW);
+        break;
+    case LAYOUT_HISTORY_EMPTY:
+        if (restore) daemon_fail(rsp, "no named layout snapshot for the selected space.\n");
+        else daemon_fail(rsp, "no layout history to %s for the selected space.\n", operation);
+        break;
+    case LAYOUT_HISTORY_STALE:
+        daemon_fail(rsp, "cannot %s: %s is stale for the selected space.\n",
+                    operation, restore ? "the snapshot or its window inventory" : "layout history");
+        break;
+    case LAYOUT_HISTORY_UNAVAILABLE:
+        daemon_fail(rsp, "cannot %s: the selected space or its window inventory could not be verified.\n", operation);
+        break;
+    case LAYOUT_HISTORY_RESOURCE:
+        daemon_fail(rsp, "cannot %s: could not allocate %s.\n", operation,
+                    snapshot ? "snapshot storage" : "a replacement layout");
+        break;
+    case LAYOUT_HISTORY_INCOMPATIBLE:
+        daemon_fail(rsp, "cannot restore: the snapshot requires the same layout mode and scaffold.\n");
+        break;
+    case LAYOUT_HISTORY_LIMIT:
+        daemon_fail(rsp, "cannot snapshot: named layout snapshot limit reached; reuse a name on this space.\n");
+        break;
+    }
+}
 
 static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 {
@@ -1675,6 +1727,10 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
+        } else if (token_equals(command, COMMAND_SPACE_UNDO) || token_equals(command, COMMAND_SPACE_REDO) ||
+                   token_equals(command, COMMAND_SPACE_SNAPSHOT) || token_equals(command, COMMAND_SPACE_RESTORE)) {
+            handle_space_layout_history(rsp, acting_sid, command, &message);
+            return;
         } else if (token_equals(command, COMMAND_SPACE_PADDING)) {
             int t, b, l, r;
             uint8_t type;
@@ -1716,16 +1772,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(command, COMMAND_SPACE_LAYOUT)) {
             struct token value = get_token(&message);
-            if (token_equals(value, ARGUMENT_SPACE_LAYOUT_BSP)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_BSP));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_STACK)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_STACK));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_FLT)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_FLOAT));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_HORIZONTAL)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_ACCORDION_HORIZONTAL));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_VERTICAL)) {
-                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_space(acting_sid, VIEW_ACCORDION_VERTICAL));
+            enum view_type layout = view_layout_for_name(value.text, (size_t) value.length);
+            if (view_layout_is_valid(layout)) {
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, layout));
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -1968,6 +2017,8 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot stack window, max capacity of %d reached.\n", NODE_MAX_WINDOW_COUNT);
                 } else if (result == WINDOW_OP_ERROR_SAME_WINDOW) {
                     daemon_fail(rsp, "cannot stack a window onto itself.\n");
+                } else if (result == WINDOW_OP_ERROR_TRACK_STACK) {
+                    daemon_fail(rsp, "cannot stack onto this window: columns and rows only stack overflow automatically.\n");
                 } else {
                     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW | MENU_BAR_DIRTY_SPACE);
                 }
@@ -2010,7 +2061,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             uint8_t handle;
             struct token value = get_token(&message);
             if (parse_window_resize_command(value.text, &handle, &w, &h)) {
-                enum window_op_error result = window_manager_resize_window_relative(&g_window_manager, acting_window, handle, w, h, true);
+                enum window_op_error result = layout_history_resize_window(acting_window, handle, w, h);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
                     daemon_fail(rsp, "cannot locate bsp node for the managed window.\n");
                 } else if (result == WINDOW_OP_ERROR_INVALID_DST_NODE) {
@@ -2994,6 +3045,39 @@ static char *mode_json_write_string(char *output, const char *string)
 
 #include "message_mode_handler.c"
 
+static void handle_domain_keyboard(FILE *rsp, char *wire, size_t length, char *message)
+{
+    if (!daemon_message_body_is_valid(wire, length)) {
+        daemon_fail(rsp, "keyboard command has invalid or trailing arguments.\n");
+        return;
+    }
+    struct token command = get_token(&message);
+    struct token chord = get_token(&message);
+    struct token trailing = get_token(&message);
+    bool explain = token_equals(command, COMMAND_KEYBOARD_EXPLAIN);
+    if (!token_is_valid(command) || token_is_valid(trailing) || explain != token_is_valid(chord)) {
+        daemon_fail(rsp, "keyboard command has invalid or trailing arguments.\n");
+        return;
+    }
+    if (explain) {
+        switch (hotkey_manager_explain(rsp, chord.text)) {
+        case HOTKEY_EXPLAIN_OK: break;
+        case HOTKEY_EXPLAIN_INVALID_CHORD:
+            daemon_fail(rsp, "invalid keyboard chord; use a key such as h or ctrl+h, or a hexadecimal keycode.\n");
+            break;
+        case HOTKEY_EXPLAIN_OUTPUT_ERROR:
+            daemon_fail(rsp, "could not prepare keyboard explanation.\n");
+            break;
+        }
+    } else if (token_equals(command, COMMAND_KEYBOARD_LIST)) {
+        if (!hotkey_manager_list(rsp)) daemon_fail(rsp, "could not list keyboard bindings.\n");
+    } else if (token_equals(command, COMMAND_KEYBOARD_SHOW)) {
+        if (!hotkey_manager_show()) daemon_fail(rsp, "keyboard cheat sheet is unavailable.\n");
+    } else {
+        daemon_fail(rsp, "unknown keyboard command.\n");
+    }
+}
+
 void handle_message(FILE *rsp, char *message, size_t message_length)
 {
     char *wire = message;
@@ -3013,6 +3097,8 @@ void handle_message(FILE *rsp, char *message, size_t message_length)
         handle_domain_rule(rsp, domain, message);
     } else if (token_equals(domain, DOMAIN_SIGNAL)) {
         handle_domain_signal(rsp, domain, message);
+    } else if (token_equals(domain, DOMAIN_KEYBOARD)) {
+        handle_domain_keyboard(rsp, wire, message_length, message);
     } else if (token_equals(domain, DOMAIN_MODE)) {
         if (!mode_wire_is_exact(wire, message_length)) {
             daemon_fail(rsp, "mode command has invalid or trailing arguments.\n");

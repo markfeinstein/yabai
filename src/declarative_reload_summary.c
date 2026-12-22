@@ -23,12 +23,38 @@ static bool declarative_reload_value_equal(enum declarative_config_id id,
     case DECLARATIVE_VALUE_INT: return a->integer == b->integer;
     case DECLARATIVE_VALUE_UINT: return a->u32 == b->u32;
     case DECLARATIVE_VALUE_FLOAT: return a->real == b->real;
+    case DECLARATIVE_VALUE_TRACK_WEIGHTS:
+        return memcmp(a->track_weights->values, b->track_weights->values, sizeof(a->track_weights->values)) == 0;
     case DECLARATIVE_VALUE_STRUCTURED:
         return a->external_bar.mode == b->external_bar.mode &&
                a->external_bar.top_padding == b->external_bar.top_padding &&
                a->external_bar.bottom_padding == b->external_bar.bottom_padding;
     }
     return false;
+}
+
+static bool declarative_reload_settings_equal(const struct declarative_value *a,
+                                              const struct declarative_value *b)
+{
+    for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
+        if (!declarative_reload_value_equal((enum declarative_config_id) id, &a[id], &b[id])) return false;
+    }
+    return true;
+}
+
+static bool declarative_reload_displays_equal(const struct declarative_config_model *a,
+                                              const struct declarative_config_model *b)
+{
+    if (a->display_count != b->display_count) return false;
+    for (size_t i = 0; i < a->display_count; ++i) {
+        const struct declarative_display_policy *x = &a->displays[i], *y = &b->displays[i];
+        if (x->builtin != y->builtin || x->main != y->main || x->orientation != y->orientation ||
+            x->min_width != y->min_width || x->max_width != y->max_width ||
+            !declarative_reload_string_equal(x->uuid, y->uuid) ||
+            !declarative_reload_string_equal(x->name, y->name) ||
+            !declarative_reload_settings_equal(x->settings, y->settings)) return false;
+    }
+    return true;
 }
 
 static bool declarative_reload_matcher_equal(const struct declarative_matcher *a,
@@ -43,12 +69,8 @@ static bool declarative_reload_space_equal(const struct declarative_space_policy
     if (a->by_index != b->by_index || a->by_last != b->by_last || a->index != b->index ||
         !declarative_reload_string_equal(a->uuid, b->uuid) ||
         a->scaffold_present != b->scaffold_present ||
-        a->scaffold_count != b->scaffold_count) return false;
-
-    for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
-        if (!declarative_reload_value_equal((enum declarative_config_id) id,
-                                            &a->settings[id], &b->settings[id])) return false;
-    }
+        a->scaffold_count != b->scaffold_count ||
+        !declarative_reload_settings_equal(a->settings, b->settings)) return false;
     for (size_t i = 0; i < a->scaffold_count; ++i) {
         if (!declarative_reload_matcher_equal(&a->scaffold[i], &b->scaffold[i])) return false;
     }
@@ -161,6 +183,9 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
     case HOTKEY_ACTION_SYNTHESIZE_KEY:
         return declarative_reload_keystroke_equal(a->data.synthesize_key,
                                                   b->data.synthesize_key);
+    case HOTKEY_ACTION_APPLICATION:
+        return a->data.application.action == b->data.application.action &&
+               strcmp(a->data.application.bundle_id, b->data.application.bundle_id) == 0;
     case HOTKEY_ACTION_TOGGLE_FLOATING:
     case HOTKEY_ACTION_TOGGLE_ZOOM_FULLSCREEN:
     case HOTKEY_ACTION_BALANCE_SPACE:
@@ -247,7 +272,7 @@ void declarative_reload_summary_build(struct declarative_reload_summary *summary
         return;
     }
 
-    const char *changes[DECLARATIVE_CONFIG_COUNT + 6];
+    const char *changes[DECLARATIVE_CONFIG_COUNT + 7];
     size_t count = 0;
     if (previous->version != current->version) changes[count++] = "version";
     for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
@@ -256,6 +281,7 @@ void declarative_reload_summary_build(struct declarative_reload_summary *summary
             changes[count++] = declarative_config_descriptors[id].name;
         }
     }
+    if (!declarative_reload_displays_equal(previous, current)) changes[count++] = "displays";
     if (!declarative_reload_space_list_equal(previous->spaces, previous->space_count,
                                              current->spaces, current->space_count)) changes[count++] = "spaces";
     if (!declarative_reload_modes_equal(previous, current)) changes[count++] = "modes";

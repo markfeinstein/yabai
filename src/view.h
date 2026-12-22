@@ -53,6 +53,7 @@ struct area
 };
 
 struct window;
+struct space_manager;
 struct window_capture
 {
     struct window *window;
@@ -202,6 +203,14 @@ struct window_node
     bool has_window_areas;
 };
 
+enum split_overflow
+{
+    SPLIT_OVERFLOW_SPLIT,
+    SPLIT_OVERFLOW_STACK
+};
+
+static const char *split_overflow_str[] = { "split", "stack" };
+
 enum view_type
 {
     VIEW_DEFAULT,
@@ -209,7 +218,10 @@ enum view_type
     VIEW_STACK,
     VIEW_FLOAT,
     VIEW_ACCORDION_HORIZONTAL,
-    VIEW_ACCORDION_VERTICAL
+    VIEW_ACCORDION_VERTICAL,
+    VIEW_COLUMNS,
+    VIEW_ROWS,
+    VIEW_LAYOUT_COUNT
 };
 
 static const char *view_type_str[] =
@@ -219,7 +231,25 @@ static const char *view_type_str[] =
     "stack",
     "float",
     "accordion_horizontal",
-    "accordion_vertical"
+    "accordion_vertical",
+    "columns",
+    "rows"
+};
+
+static inline bool view_layout_is_valid(int layout)
+{
+    return layout >= VIEW_BSP && layout < VIEW_LAYOUT_COUNT;
+}
+
+struct view_track_weights
+{
+    uint32_t values[NODE_MAX_WINDOW_COUNT]; /* zero suffix: unspecified weights */
+};
+
+struct view_track_settings
+{
+    int limit;
+    struct view_track_weights weights;
 };
 
 static inline double view_padding_sum(int first, int second)
@@ -232,9 +262,19 @@ static inline bool view_layout_is_accordion(enum view_type layout)
     return layout == VIEW_ACCORDION_HORIZONTAL || layout == VIEW_ACCORDION_VERTICAL;
 }
 
+static inline bool view_layout_is_tracks(enum view_type layout)
+{
+    return layout == VIEW_COLUMNS || layout == VIEW_ROWS;
+}
+
+static inline bool view_layout_has_window_areas(enum view_type layout)
+{
+    return view_layout_is_accordion(layout) || view_layout_is_tracks(layout);
+}
+
 static inline bool view_layout_is_single_root(enum view_type layout)
 {
-    return layout == VIEW_STACK || view_layout_is_accordion(layout);
+    return layout == VIEW_STACK || view_layout_has_window_areas(layout);
 }
 
 enum view_flag
@@ -257,6 +297,7 @@ enum view_flag
     VIEW_SINGLE_WINDOW_WIDTH_RATIO = 0x8000,
     VIEW_SINGLE_WINDOW_MIN_WIDTH = 0x10000,
     VIEW_SINGLE_WINDOW_ZOOM = 0x20000,
+    VIEW_BSP_GEOMETRY_PENDING = 0x40000,
 };
 
 struct view
@@ -314,6 +355,7 @@ bool window_node_contains_window(struct window_node *node, uint32_t window_id);
 int window_node_index_of_window(struct window_node *node, uint32_t window_id);
 bool window_node_make_window_order_head(struct window_node *node, uint32_t window_id);
 void window_node_swap_window_list(struct window_node *a_node, struct window_node *b_node);
+void window_node_swap_window_slots(struct window_node *node, uint32_t first, uint32_t second, bool swap_order);
 struct window_node *window_node_find_first_leaf(struct window_node *root);
 struct window_node *window_node_find_last_leaf(struct window_node *root);
 struct window_node *window_node_find_prev_leaf(struct window_node *node);
@@ -324,13 +366,52 @@ void window_node_capture_windows(struct window_node *node, struct window_capture
 struct window_node *view_find_window_node_in_direction(struct view *view, struct window_node *source, int direction);
 struct window_node *view_find_window_node(struct view *view, uint32_t window_id);
 bool view_stack_window_node(struct window_node *node, struct window *window);
+struct view_bsp_fit_options
+{
+    struct area root_area; /* full padded area, before single-window width limits */
+    CGSize minimum;
+    enum window_node_split split_type;
+    enum window_node_child placement;
+    float split_ratio;
+    uint32_t auto_balance;
+    int gap;
+    uint64_t now;
+    const struct window *(*find_window)(void *context, uint32_t wid);
+    void *context;
+};
+struct view_bsp_fit_choice
+{
+    struct window_node *leaf;
+    enum window_node_split split; /* SPLIT_NONE when stacking or using the legacy insertion. */
+    bool stack;
+};
+struct view_bsp_fit_choice view_bsp_fit_choose(struct window_node *root, struct window_node *preferred,
+                                               const struct window *incoming, const struct view_bsp_fit_options *options);
+struct area view_padded_area(CGRect bounds, int left, int right, int top, int bottom);
+struct area view_layout_area(struct view *view, CGRect bounds);
+enum view_type view_layout_for_name(const char *text, size_t length);
+bool view_track_weights_parse(const char *text, size_t length, struct view_track_weights *out);
+int view_track_count(const struct view *view);
+int view_track_index(const struct view *view, uint32_t wid);
+int view_track_stack_start(const struct view *view, int window_index);
+uint32_t view_track_top_window(const struct view *view, int track);
+struct window_node *view_add_window_node_automatically(struct view *view, struct window *window, uint32_t hint,
+                                                       const struct space_manager *sm);
 struct view_insertion_plan
 {
     struct window_node *left;
     struct window_node *right;
+    struct view_bsp_fit_choice fit;
+    struct area fit_root_area;
+    uint32_t insertion_point;
+    bool fit_geometry_missing;
 };
 bool view_prepare_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
 struct window_node *view_commit_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
+bool view_prepare_automatic_window_node_insertion(struct view *view, struct window *window, uint32_t hint,
+                                                  const struct space_manager *sm, struct view_insertion_plan *plan);
+struct window_node *view_commit_automatic_window_node_insertion(struct view *view, struct window *window,
+                                                                 struct view_insertion_plan *plan);
 void view_abort_window_node_insertion(struct view_insertion_plan *plan);
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point);
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
@@ -348,6 +429,8 @@ void view_serialize(FILE *rsp, struct view *view, uint64_t flags);
 bool view_is_invalid(struct view *view);
 bool view_is_dirty(struct view *view);
 bool view_space_is_visible(uint64_t sid);
+/* Failed fit geometry must still be refreshed if the setting changes before retry. */
+bool view_requires_bsp_fit_geometry(struct view *view);
 void view_flush(struct view *view);
 void view_flush_direct(struct view *view);
 void view_update(struct view *view);
@@ -366,6 +449,7 @@ struct view_test_platform_ops
     void (*node_flush_observer)(struct window_node *node, void *context);
     bool (*feedback_show_observer)(struct window_node *node, void *context);
     bool (*feedback_destroy_observer)(struct window_node *node, void *context);
+    struct area (*bsp_root_area)(struct view *view, void *context);
 };
 void view_test_set_platform_ops(const struct view_test_platform_ops *ops);
 #endif

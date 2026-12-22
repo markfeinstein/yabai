@@ -766,6 +766,7 @@ static uint64_t ordered_bsp_current_space(int cid, CFStringRef uuid)
 }
 
 static uint32_t ordered_bsp_active_display(void) { return TEST_ORDERED_DISPLAY_ID; }
+static CFStringRef ordered_bsp_uuidless_space(uint64_t sid) { return NULL; }
 
 static bool ordered_bsp_inventory_changed(struct space_manager *sm) { return true; }
 static struct window *ordered_bsp_find_focus(struct window_manager *wm) { return window_manager_find_window(wm, 42); }
@@ -805,7 +806,11 @@ TEST_FUNC(mocked_upstream_display_change_and_space_change_both_reconcile_focus,
     TEST_OVERRIDE(g_signal_event[SIGNAL_DISPLAY_CHANGED], NULL);
     TEST_OVERRIDE(window_manager_test_active_window_highlight_refresh_observer, ordered_bsp_active_highlight);
     TEST_OVERRIDE(ordered_bsp_highlight_refreshes, 0);
-    struct view active = { .sid = TEST_ORDERED_SID };
+    TEST_OVERRIDE(event_loop_test_copy_space_uuid, ordered_bsp_uuidless_space);
+    struct view active = { .sid = TEST_ORDERED_SID, .declarative_identity = {
+        .sid = TEST_ORDERED_SID, .parent_did = TEST_ORDERED_DISPLAY_ID, .parent_display_uuid = "verified-display"
+    } };
+    active.declarative_identity.fingerprint = declarative_space_identity_fingerprint(&active.declarative_identity);
     table_init(&g_space_manager.view, 8, hash_view, compare_view);
     table_add(&g_space_manager.view, &active.sid, &active);
     struct application app = { .pid = 17 };
@@ -1398,4 +1403,224 @@ TEST_FUNC(window_ordered_in_space_uses_one_membership_query,
     TEST_RESTORE(window_test_membership_copy_spaces);
     event_loop_test_order_in_space_visible = NULL;
     space_manager_test_active_space_id = 0;
+});
+
+// This correspondence is supplied by the synthetic action script, not
+// inferred from order events or recorder observations.
+struct native_tab_replay_handoff { uint32_t outgoing; uint32_t incoming; };
+
+static uint32_t native_tab_replay_project(uint32_t wid, struct native_tab_replay_handoff handoff)
+{
+    return wid == handoff.outgoing ? handoff.incoming : wid;
+}
+
+static bool native_tab_replay_nodes_match(const struct window_node *before,
+                                          const struct window_node *after,
+                                          struct native_tab_replay_handoff handoff)
+{
+    if (!before || !after) return before == after;
+    if (before->split != after->split || before->ratio != after->ratio ||
+        before->child != after->child || before->insert_dir != after->insert_dir ||
+        before->window_count != after->window_count ||
+        !!before->zoom != !!after->zoom ||
+        (before->zoom == before->parent) != (after->zoom == after->parent) ||
+        before->has_window_areas != after->has_window_areas ||
+        memcmp(&before->area, &after->area, sizeof(before->area))) return false;
+
+    for (int i = 0; i < before->window_count; ++i) {
+        if (native_tab_replay_project(before->window_list[i], handoff) != after->window_list[i] ||
+            native_tab_replay_project(before->window_order[i], handoff) != after->window_order[i] ||
+            (before->has_window_areas &&
+             memcmp(&before->window_area[i], &after->window_area[i], sizeof(before->window_area[i])))) return false;
+    }
+    return native_tab_replay_nodes_match(before->left, after->left, handoff) &&
+           native_tab_replay_nodes_match(before->right, after->right, handoff);
+}
+
+static bool native_tab_replay_same_tile(struct view *before, uint32_t outgoing,
+                                        struct view *after, uint32_t incoming)
+{
+    struct declarative_space_root_before_image before_root, after_root;
+    if (!outgoing || !incoming || before->sid != after->sid ||
+        !declarative_space_validate_root(before, &before_root) ||
+        !declarative_space_validate_root(after, &after_root) ||
+        !view_find_window_node(before, outgoing) || !view_find_window_node(after, incoming) ||
+        (outgoing != incoming && view_find_window_node(before, incoming))) return false;
+
+    struct native_tab_replay_handoff handoff = { outgoing, incoming };
+    struct declarative_space_view_before_image before_view;
+    declarative_space_capture_view_before(before, &before_view);
+    // A flush between observations can change bookkeeping without moving a tile.
+    const uint64_t transient = VIEW_IS_DIRTY | VIEW_IS_VALID;
+    before_view.flags = (before_view.flags & ~transient) | (after->flags & transient);
+    before_view.insertion_point = native_tab_replay_project(before_view.insertion_point, handoff);
+    for (size_t i = 0; i < array_count(before_view.scaffold_primary); ++i) {
+        before_view.scaffold_primary[i] = native_tab_replay_project(before_view.scaffold_primary[i], handoff);
+    }
+    return declarative_space_view_before_matches(after, &before_view) &&
+           native_tab_replay_nodes_match(before->root, after->root, handoff);
+}
+
+#define NATIVE_TAB_REPLAY_A UINT32_C(0x7fffff21)
+#define NATIVE_TAB_REPLAY_B UINT32_C(0x7fffff22)
+#define NATIVE_TAB_REPLAY_STACK_PEER UINT32_C(0x7fffff23)
+#define NATIVE_TAB_REPLAY_SPLIT_PEER UINT32_C(0x7fffff24)
+
+struct native_tab_replay_view
+{
+    struct view view;
+    struct window_node root;
+    struct window_node group;
+    struct window_node peer;
+};
+
+static void native_tab_replay_view_init(struct native_tab_replay_view *state, uint32_t representative)
+{
+    *state = (struct native_tab_replay_view) {
+        .view = {
+            .sid = TEST_ORDERED_SID, .layout = VIEW_BSP, .root = &state->root,
+            .split_ratio = 0.5f, .insertion_point = representative,
+            .scaffold_fingerprint = 17,
+            .scaffold_primary = { representative, NATIVE_TAB_REPLAY_SPLIT_PEER }
+        },
+        .root = {
+            .left = &state->group, .right = &state->peer, .split = SPLIT_X,
+            .ratio = 0.68f, .area = { .w = 1000, .h = 700 }
+        },
+        .group = {
+            .parent = &state->root, .zoom = &state->root, .window_count = 2,
+            .window_list = { representative, NATIVE_TAB_REPLAY_STACK_PEER },
+            .window_order = { NATIVE_TAB_REPLAY_STACK_PEER, representative },
+            .area = { .w = 680, .h = 700 }
+        },
+        .peer = {
+            .parent = &state->root, .window_count = 1,
+            .window_list = { NATIVE_TAB_REPLAY_SPLIT_PEER },
+            .window_order = { NATIVE_TAB_REPLAY_SPLIT_PEER },
+            .area = { .x = 680, .w = 320, .h = 700 }
+        }
+    };
+}
+
+TEST_FUNC(native_tab_replay_ignores_flush_state_but_preserves_layout_flags,
+{
+    struct native_tab_replay_view a, b;
+    native_tab_replay_view_init(&a, NATIVE_TAB_REPLAY_A);
+    native_tab_replay_view_init(&b, NATIVE_TAB_REPLAY_B);
+    view_set_flag(&a.view, VIEW_IS_DIRTY);
+    view_set_flag(&b.view, VIEW_IS_VALID);
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), true);
+    view_set_flag(&b.view, VIEW_ENABLE_GAP);
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+})
+
+TEST_FUNC(native_tab_replay_open_switch_and_close_preserve_logical_tile,
+{
+    struct native_tab_replay_view a, b;
+    native_tab_replay_view_init(&a, NATIVE_TAB_REPLAY_A);
+    native_tab_replay_view_init(&b, NATIVE_TAB_REPLAY_B);
+
+    // Open B, switch to A and back, close B, then leave the representative unchanged.
+    uint32_t active[] = { NATIVE_TAB_REPLAY_A, NATIVE_TAB_REPLAY_B, NATIVE_TAB_REPLAY_A,
+                          NATIVE_TAB_REPLAY_B, NATIVE_TAB_REPLAY_A, NATIVE_TAB_REPLAY_A };
+    struct native_tab_replay_view *states[] = { &a, &b, &a, &b, &a, &a };
+    for (size_t i = 1; i < array_count(active); ++i) {
+        TEST_CHECK(native_tab_replay_same_tile(&states[i-1]->view, active[i-1], &states[i]->view, active[i]), true);
+    }
+
+    b.root.ratio = 0.5f;
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+    b.root.ratio = a.root.ratio;
+    b.group.zoom = NULL;
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+    b.group.zoom = &b.root;
+    b.group.window_order[0] = NATIVE_TAB_REPLAY_B;
+    b.group.window_order[1] = NATIVE_TAB_REPLAY_STACK_PEER;
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+    b.group.window_order[0] = NATIVE_TAB_REPLAY_STACK_PEER;
+    b.group.window_order[1] = NATIVE_TAB_REPLAY_B;
+    b.view.scaffold_primary[0] = NATIVE_TAB_REPLAY_A; // A stale physical reference.
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+    b.view.scaffold_primary[0] = NATIVE_TAB_REPLAY_B;
+
+    // A window already in the tree cannot be substituted for this group.
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &a.view, NATIVE_TAB_REPLAY_SPLIT_PEER), false);
+    // Nor can an unrelated peer disappear alongside the representative.
+    b.peer.window_list[0] = b.peer.window_order[0] = NATIVE_TAB_REPLAY_A;
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+});
+
+TEST_FUNC(mocked_upstream_native_tab_replay_order_changes_do_not_imply_identity,
+{
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) { .update_windows = ordered_bsp_update }));
+    TEST_OVERRIDE(scripting_addition_transport, ordered_bsp_transport);
+    TEST_OVERRIDE(g_space_manager.window_placement, CHILD_SECOND);
+    TEST_OVERRIDE(g_space_manager.window_zoom_persist, false);
+    struct window_manager wm = {0};
+    struct space_manager sm = {0};
+    struct window_node root = { .area = { .w = 1000, .h = 700 } };
+    struct view view = { .sid = TEST_ORDERED_SID, .root = &root, .layout = VIEW_BSP,
+                         .split_type = SPLIT_X, .split_ratio = 0.68f };
+    struct application same_app = {0};
+    struct window a, b, peer;
+    test_ordered_window_init(&a, &same_app, NATIVE_TAB_REPLAY_A);
+    test_ordered_window_init(&b, &same_app, NATIVE_TAB_REPLAY_B);
+    test_ordered_window_init(&peer, &same_app, NATIVE_TAB_REPLAY_SPLIT_PEER);
+    a.frame = b.frame = CGRectMake(0, 0, 800, 600);
+    a.title = b.title = CFSTR("synthetic twin");
+    a.layer = b.layer = peer.layer = LAYER_NORMAL;
+    table_init(&sm.view, 4, hash_view, compare_view);
+    table_init(&wm.window, 4, hash_wm, compare_wm);
+    table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+    table_add(&sm.view, &view.sid, &view);
+    TEST_CHECK(window_manager_add_window(&wm, &a), true);
+    TEST_CHECK(window_manager_add_window(&wm, &b), true);
+    TEST_CHECK(window_manager_add_window(&wm, &peer), true);
+
+    TEST_CHECK(window_manager_tile_window_on_space(&sm, &wm, &a, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    TEST_CHECK(view_find_window_node(&view, a.id), &root);
+    TEST_CHECK(view_find_window_node(&view, b.id), NULL);
+    TEST_CHECK(wm.managed_window.count, 1);
+
+    // Detach exposes a second physical window; opening an unrelated lookalike
+    // has the same independent-window effect. This replay accepts no alias.
+    TEST_CHECK(window_manager_tile_window_on_space(&sm, &wm, &b, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    TEST_CHECK(wm.managed_window.count, 2);
+    TEST_CHECK(view_find_window_node(&view, a.id), root.left);
+    TEST_CHECK(view_find_window_node(&view, b.id), root.right);
+    TEST_CHECK(root.split, SPLIT_X);
+    TEST_CHECK(root.ratio, 0.68f);
+
+    // Merge removes the detached member's tile, not the surviving member.
+    window_manager_window_did_order_out(&wm, &b, false);
+    TEST_CHECK(wm.managed_window.count, 1);
+    TEST_CHECK(view_find_window_node(&view, a.id), &root);
+    TEST_CHECK(view_find_window_node(&view, b.id), NULL);
+    TEST_CHECK(window_manager_find_managed_window(&wm, &a), &view);
+    TEST_CHECK(window_manager_find_managed_window(&wm, &b), NULL);
+    TEST_CHECK(window_manager_find_window(&wm, a.id), &a);
+    TEST_CHECK(window_manager_find_window(&wm, b.id), &b);
+    TEST_CHECK(window_check_flag(&a, WINDOW_ORDERED_OUT), false);
+    TEST_CHECK(window_check_flag(&b, WINDOW_ORDERED_OUT), true);
+
+    // The current uncorrelated order-out/insert path can put the next visible
+    // member on the wrong side and drop the previous leaf's zoom.
+    TEST_CHECK(window_manager_tile_window_on_space(&sm, &wm, &peer, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    TEST_CHECK(view_find_window_node(&view, a.id), root.left);
+    if (root.left) root.left->zoom = &root;
+    window_manager_window_did_order_out(&wm, &a, false);
+    window_clear_flag(&b, WINDOW_ORDERED_OUT); // Synthetic confirmed order-in, unchanged physical ID.
+    TEST_CHECK(window_manager_tile_window_on_space(&sm, &wm, &b, view.sid, 0, false), MANAGED_WINDOW_SUCCESS);
+    TEST_CHECK(wm.managed_window.count, 2);
+    TEST_CHECK(view_find_window_node(&view, peer.id), root.left);
+    TEST_CHECK(view_find_window_node(&view, b.id), root.right);
+    TEST_CHECK(root.right && root.right->zoom == NULL, true);
+    TEST_CHECK(window_manager_find_window(&wm, a.id), &a);
+    TEST_CHECK(window_manager_find_window(&wm, b.id), &b);
+
+    window_manager_window_did_order_out(&wm, &b, false);
+    window_manager_window_did_order_out(&wm, &peer, false);
+    table_free(&wm.managed_window);
+    table_free(&wm.window);
+    table_free(&sm.view);
 });

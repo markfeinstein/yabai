@@ -71,6 +71,42 @@ TEST_FUNC(window_constraints_tolerance_and_absent_ax_are_explicit,
     TEST_CHECK(constraints.validity & WINDOW_CONSTRAINT_DECORATION_DELTA, 0);
 });
 
+TEST_FUNC(window_constraints_bsp_fit_minimum_requires_recent_corroborated_frame,
+{
+    struct window_constraint_observation observation = {
+        .minimum = { 320.5, 240 }, .maximum = { 1920, 1080 }, .current = { 800, 600 }
+    };
+    struct window_constraints constraints = {0};
+    CGSize frame = observation.current;
+    CGSize minimum = CGSizeZero;
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, 0);
+    TEST_CHECK(constraints.observed_at, 0ULL);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, window_constraints_now(), &minimum), false);
+    uint64_t observed_at = 10;
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, observed_at);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), true);
+    TEST_CHECK(minimum.width, 320.5);
+    TEST_CHECK(minimum.height, 240.0);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at - 1, &minimum), false);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at + UINT64_C(5000000001), &minimum), false);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, CGSizeMake(NAN, 600), observed_at, &minimum), false);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, CGSizeMake(801, 600), observed_at, &minimum), false);
+    window_constraints_invalidate(&constraints);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), false);
+
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_PACKAGES, &frame, observed_at);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), false);
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, NULL, observed_at);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), false);
+    frame.height = 624;
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, observed_at);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), false);
+    frame.height = 600;
+    observation.minimum.height = 700;
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, observed_at);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), false);
+});
+
 static int window_constraints_benchmark_compare(const void *left, const void *right)
 {
     uint64_t a = *(const uint64_t *) left;

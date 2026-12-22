@@ -785,6 +785,7 @@ TEST_FUNC(window_create_reuses_matching_server_record_and_falls_back_by_field,
         TEST_CHECK(window->constraints.decoration_delta.width, 20.0);
         TEST_CHECK(window->constraints.decoration_delta.height, 24.0);
         TEST_CHECK(window->constraints.source, WINDOW_CONSTRAINT_SOURCE_ITERATOR);
+        TEST_CHECK(window->constraints.observed_at, 0ULL);
         window_destroy(window);
     }
     TEST_CHECK(window_create_test_parent_calls, 0);
@@ -793,6 +794,8 @@ TEST_FUNC(window_create_reuses_matching_server_record_and_falls_back_by_field,
     window_create_test_parent_calls = 0;
     window_create_test_shadow_calls = 0;
     record.id = 81;
+    record.constraints_observed_at = 123;
+    record.constraints.current = CGSizeMake(300, 200);
     record.parent_id = 0;
     record.tags = 0;
     window = window_create_with_server_record(
@@ -801,6 +804,11 @@ TEST_FUNC(window_create_reuses_matching_server_record_and_falls_back_by_field,
     if (window) {
         TEST_CHECK(window->is_root, true);
         TEST_CHECK(window_check_flag(window, WINDOW_SHADOW), true);
+        TEST_CHECK(window->constraints.observed_at, 123ULL);
+        CGSize minimum = CGSizeZero;
+        TEST_CHECK(window_constraints_bsp_minimum(&window->constraints, record.constraints.current, 123, &minimum), true);
+        TEST_CHECK(window_constraints_bsp_minimum(&window->constraints, record.constraints.current,
+                                                  123 + UINT64_C(6000000000), &minimum), false);
         window_destroy(window);
     }
     TEST_CHECK(window_create_test_parent_calls, 0);

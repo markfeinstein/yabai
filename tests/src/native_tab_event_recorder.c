@@ -45,9 +45,9 @@ static bool native_tab_test_begin(struct native_tab_test_trace *trace, const cha
     trace->start = UINT64_C(10000000000);
     trace->stream = open_memstream(&trace->output, &trace->length);
     struct native_tab_recorder_metadata metadata = {
-        .os_version = "27.0.1", .os_build = "26A434",
-        .architecture = "arm64", .fixture_token = "controlled-tabs",
-        .batch_id = "batch-1", .direction = scenario,
+        .os_version = "synthetic", .os_build = "SYNTHETIC-OS-BUILD",
+        .architecture = "synthetic-arch", .fixture_token = "synthetic-tabs",
+        .batch_id = "synthetic-batch", .direction = scenario,
         .expectation = "candidate", .planned_repeat = 1,
         .ax_available = true
     };
@@ -63,20 +63,31 @@ static bool native_tab_test_end(struct native_tab_test_trace *trace, uint64_t el
     return success;
 }
 
-static bool native_tab_test_jsonl_is_parseable(const char *output)
+static NSArray<NSDictionary *> *native_tab_test_jsonl_records(const char *output)
 {
-    if (!output) return false;
-    char *copy = strdup(output);
-    if (!copy) return false;
-    bool valid = true;
-    char *save = NULL;
-    for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        NSData *data = [NSData dataWithBytes:line length:strlen(line)];
+    if (!output) return nil;
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    for (const char *line = output; *line;) {
+        const char *end = strchr(line, '\n');
+        if (!end) return nil;
+        NSData *data = [NSData dataWithBytes:line length:(size_t)(end - line)];
         id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        valid &= [value isKindOfClass:[NSDictionary class]];
+        if (![value isKindOfClass:[NSDictionary class]]) return nil;
+        [records addObject:value];
+        line = end + 1;
     }
-    free(copy);
-    return valid;
+    return records.count ? records : nil;
+}
+
+static NSDictionary *native_tab_test_only_resolution(const char *output)
+{
+    NSDictionary *resolution = nil;
+    for (NSDictionary *row in native_tab_test_jsonl_records(output)) {
+        if (![row[@"type"] isEqual:@"resolution"]) continue;
+        if (resolution) return nil;
+        resolution = row;
+    }
+    return resolution;
 }
 
 static size_t native_tab_test_count(const char *text, const char *needle)
@@ -114,10 +125,11 @@ static bool native_tab_test_terminal(
                                          action_ns + NATIVE_TAB_ACTION_SEPARATION_NS, terminal);
 }
 
-static bool native_tab_test_switch_case(bool visible_first, char **output)
+static bool native_tab_test_singleton_pair(const char *scenario, bool visible_first,
+                                           bool acknowledged_close, char **output)
 {
     struct native_tab_test_trace trace;
-    if (!native_tab_test_begin(&trace, visible_first ? "visible-first" : "invisible-first")) return false;
+    if (!native_tab_test_begin(&trace, scenario)) return false;
     struct native_tab_window_fact old_fact = native_tab_test_fact(
         424242, 0, 7, 11, 100, 100, 800, 600, 1);
     struct native_tab_window_fact new_fact = native_tab_test_fact(
@@ -126,6 +138,10 @@ static bool native_tab_test_switch_case(bool visible_first, char **output)
     struct native_tab_inventory terminal = native_tab_test_inventory(&new_fact, 1, true);
     if (!native_tab_recorder_baseline(&trace.recorder, trace.start, &baseline)) return false;
     uint64_t action = trace.start + NATIVE_TAB_ACTION_SEPARATION_NS;
+    if (acknowledged_close) {
+        struct native_tab_event marker = { .type = NATIVE_TAB_EVENT_CONTROL_CLOSE, .time_ns = action };
+        if (!native_tab_recorder_event(&trace.recorder, &marker)) return false;
+    }
     struct native_tab_event invisible = native_tab_test_sls(
         NATIVE_TAB_EVENT_SLS_INVISIBLE, action + (visible_first ? 10 : 0),
         old_fact.window_id, false, 1);
@@ -149,7 +165,8 @@ TEST_FUNC(native_tab_event_recorder_pairs_both_switch_event_orders_without_ident
 {
     for (int visible_first = 0; visible_first < 2; ++visible_first) {
         char *output = NULL;
-        TEST_CHECK(native_tab_test_switch_case(visible_first != 0, &output), true);
+        TEST_CHECK(native_tab_test_singleton_pair(visible_first ? "visible-first" : "invisible-first",
+                                                  visible_first != 0, false, &output), true);
         TEST_CHECK(output != NULL, true);
         if (output) {
             TEST_CHECK(strstr(output, "\"schema\":\"yabai.native-tab-event-trace/v2\"") != NULL, true);
@@ -166,11 +183,68 @@ TEST_FUNC(native_tab_event_recorder_pairs_both_switch_event_orders_without_ident
             TEST_CHECK(strstr(output, "replace_window_identity") == NULL, true);
             TEST_CHECK(strstr(output, "424242") == NULL, true);
             TEST_CHECK(strstr(output, "525252") == NULL, true);
-            TEST_CHECK(native_tab_test_jsonl_is_parseable(output), true);
+            TEST_CHECK(native_tab_test_jsonl_records(output) != nil, true);
         }
         free(output);
     }
 })
+
+TEST_FUNC(native_tab_event_recorder_replays_unrelated_singleton_with_same_tab_signature,
+{
+    // Fixture truth differs, but WindowServer can show a distinct same-app
+    // window as the old one disappears, with no delivered close callback.
+    char *tab = NULL, *unrelated = NULL, *acknowledged = NULL;
+    TEST_CHECK(native_tab_test_singleton_pair("synthetic-switch", false, false, &tab), true);
+    TEST_CHECK(native_tab_test_singleton_pair("synthetic-unrelated-close-open", false, false, &unrelated), true);
+    TEST_CHECK(native_tab_test_singleton_pair("synthetic-marked-close-open", false, true, &acknowledged), true);
+    NSDictionary *tab_resolution = native_tab_test_only_resolution(tab);
+    NSDictionary *unrelated_resolution = native_tab_test_only_resolution(unrelated);
+    NSDictionary *acknowledged_resolution = native_tab_test_only_resolution(acknowledged);
+    TEST_CHECK(tab_resolution != nil && unrelated_resolution != nil && acknowledged_resolution != nil, true);
+    for (NSString *field in @[@"comparisons", @"disappeared", @"appeared", @"sls_815", @"sls_816", @"event_order"]) {
+        TEST_CHECK([tab_resolution[field] isEqual:unrelated_resolution[field]], true);
+    }
+    TEST_CHECK([tab_resolution[@"outcome"] isEqual:@"singleton-observational-candidate"], true);
+    TEST_CHECK([unrelated_resolution[@"outcome"] isEqual:tab_resolution[@"outcome"]], true);
+    TEST_CHECK([tab_resolution[@"gate_eligible"] isEqual:@YES], true);
+    TEST_CHECK([unrelated_resolution[@"gate_eligible"] isEqual:@YES], true);
+    TEST_CHECK([acknowledged_resolution[@"outcome"] isEqual:@"lifecycle-excluded"], true);
+    TEST_CHECK([acknowledged_resolution[@"gate_eligible"] isEqual:@NO], true);
+    if (unrelated) {
+        TEST_CHECK(native_tab_test_count(unrelated, "\"production_identity_mutation\":false"), 2U);
+    }
+    free(tab); free(unrelated); free(acknowledged);
+});
+
+TEST_FUNC(native_tab_event_recorder_replays_detach_merge_as_one_sided_not_identity_pairs,
+{
+    struct native_tab_window_fact facts[] = {
+        native_tab_test_fact(710001, 0, 9, 1, 0, 0, 100, 100, 0),
+        native_tab_test_fact(710002, 0, 9, 1, 0, 0, 100, 100, 1)
+    };
+    const char *scenarios[] = { "synthetic-detach", "synthetic-merge",
+                                "synthetic-unrelated-open", "synthetic-unrelated-order-out" };
+    for (size_t i = 0; i < array_count(scenarios); ++i) {
+        bool appears = i % 2 == 0;
+        struct native_tab_inventory baseline = native_tab_test_inventory(facts, appears ? 1 : 2, true);
+        struct native_tab_inventory terminal = native_tab_test_inventory(facts, appears ? 2 : 1, true);
+        struct native_tab_test_trace trace;
+        bool started = native_tab_test_begin(&trace, scenarios[i]);
+        TEST_CHECK(started, true);
+        if (!started) return result;
+        TEST_CHECK(native_tab_recorder_baseline(&trace.recorder, trace.start, &baseline), true);
+        TEST_CHECK(native_tab_test_terminal(&trace, trace.start + NATIVE_TAB_ACTION_SEPARATION_NS, &terminal), true);
+        TEST_CHECK(native_tab_test_end(&trace, UINT64_C(1300000000)), true);
+        NSDictionary *resolution = native_tab_test_only_resolution(trace.output);
+        TEST_CHECK([resolution[@"outcome"] isEqual:(appears ? @"appearance-only" : @"disappearance-only")], true);
+        TEST_CHECK([resolution[@"event_order"] isEqual:@"neither"], true);
+        TEST_CHECK([resolution[@"appeared"] isEqual:(appears ? @[@1] : @[])], true);
+        TEST_CHECK([resolution[@"disappeared"] isEqual:(appears ? @[] : @[@1])], true);
+        TEST_CHECK([resolution[@"comparisons"] isEqual:@[]], true);
+        TEST_CHECK([resolution[@"gate_eligible"] isEqual:@NO], true);
+        free(trace.output);
+    }
+});
 
 TEST_FUNC(native_tab_event_recorder_separates_quiescent_inventory_episodes_and_tracks_reappearance,
 {
@@ -363,7 +437,7 @@ TEST_FUNC(native_tab_event_recorder_marks_incomplete_inventory_and_secures_outpu
     TEST_CHECK(native_tab_test_end(&trace, UINT64_C(1700000000)), true);
     TEST_CHECK(strstr(trace.output, "\"outcome\":\"inventory-incomplete\"") != NULL, true);
     TEST_CHECK(strstr(trace.output, "\"inventory_complete\":false") != NULL, true);
-    TEST_CHECK(native_tab_test_jsonl_is_parseable(trace.output), true);
+    TEST_CHECK(native_tab_test_jsonl_records(trace.output) != nil, true);
     free(trace.output);
 
     TEST_CHECK(native_tab_scenario_is_valid("active-to-inactive"), true);

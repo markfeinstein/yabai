@@ -14,6 +14,7 @@
 #include "misc/hashtable.h"
 
 struct bucket;
+struct declarative_topology_display;
 struct table;
 struct view;
 struct window;
@@ -54,12 +55,16 @@ struct declarative_space_defaults
     float split_ratio;
     enum window_node_child window_placement;
     enum window_insertion_point window_insertion_point;
+    enum split_overflow split_overflow;
+    int minimum_tile_width;
+    int minimum_tile_height;
     uint32_t focused_window_id;
     bool window_zoom_persist;
 };
 
 struct declarative_space_effective
 {
+    enum view_type inherited_layout; /* before the runtime Space override */
     struct declarative_runtime_cell fields[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
 };
 
@@ -73,6 +78,7 @@ struct declarative_space_target
     struct declarative_space_identity identity;
     bool imperative_layout_target;
     bool is_last_desktop;
+    const struct declarative_topology_display *display; /* borrowed for policy resolution */
 };
 
 /* Immutable Mission Control topology captured for the same event turn. */
@@ -83,6 +89,7 @@ struct declarative_space_topology_entry
     const char *uuid;
     bool is_user_space;
     struct declarative_space_identity identity;
+    const struct declarative_topology_display *display; /* borrowed from the captured topology */
 };
 
 struct declarative_space_table_contract
@@ -110,7 +117,7 @@ struct declarative_space_inventory
 {
     struct declarative_space_inventory_entry *entries;
     size_t count;
-    /* Sorted once after capture; entries remain in per-space capture order. */
+    /* Sorted once after capture; entries remain grouped by Space in capture order. */
     struct declarative_space_inventory_index_entry *wid_index;
 };
 

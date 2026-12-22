@@ -190,6 +190,7 @@ static union declarative_runtime_scalar declarative_test_expected_scalar(enum de
     case DECLARATIVE_VALUE_INT: expected.integer = value->integer; break;
     case DECLARATIVE_VALUE_UINT: expected.u32 = value->u32; break;
     case DECLARATIVE_VALUE_FLOAT: expected.real = value->real; break;
+    case DECLARATIVE_VALUE_TRACK_WEIGHTS: break;
     case DECLARATIVE_VALUE_STRUCTURED:
         expected.external_bar = (struct declarative_runtime_external_bar) { value->external_bar.mode, value->external_bar.top_padding, value->external_bar.bottom_padding };
         break;
@@ -257,7 +258,12 @@ static const struct declarative_command_case declarative_command_cases[DECLARATI
     { DECLARATIVE_CONFIG_MOUSE_DROP_ACTION, "stack", "stack\n", DECLARATIVE_TEST_EFFECT_MOUSE_DROP },
     { DECLARATIVE_CONFIG_EXTERNAL_BAR, "main:2:3", "main:2:3\n", DECLARATIVE_TEST_EFFECT_EXTERNAL_INVALIDATE },
     { DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH, "on", "on\n", -1 },
-    { DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION, "on", "on\n", -1 }
+    { DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION, "on", "on\n", -1 },
+    { DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH, "640", "640\n", -1 },
+    { DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT, "480", "480\n", -1 },
+    { DECLARATIVE_CONFIG_SPLIT_OVERFLOW, "stack", "stack\n", -1 },
+    { DECLARATIVE_CONFIG_TRACK_LIMIT, "3", "3\n", -1 },
+    { DECLARATIVE_CONFIG_TRACK_WEIGHTS, "3, 2,1", "3,2,1\n", -1 }
 };
 
 static char *declarative_test_config_message(const char *command, const char *value)
@@ -281,6 +287,116 @@ static char *declarative_test_run_config(const char *command, const char *value)
     free(message);
     return output;
 }
+
+TEST_FUNC(declarative_bsp_fit_runtime_set_query_and_invalid_values,
+{
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
+    TEST_SAVE(g_declarative_runtime_state);
+    g_space_manager.minimum_tile_width = g_space_manager.minimum_tile_height = 0;
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_SPLIT;
+    const char *keys[] = { "minimum_tile_width", "minimum_tile_height", "split_overflow" };
+    const char *defaults[] = { "0\n", "0\n", "split\n" };
+    const char *values[] = { "640", "480", "stack" };
+    const char *expected[] = { "640\n", "480\n", "stack\n" };
+    const char *invalid[] = { "-1", "3.5", "auto" };
+    for (size_t i = 0; i < array_count(keys); ++i) {
+        char *out = declarative_test_run_config(keys[i], NULL);
+        TEST_CHECK(strcmp(out, defaults[i]), 0);
+        free(out);
+        out = declarative_test_run_config(keys[i], values[i]);
+        TEST_CHECK(out[0], '\0');
+        free(out);
+        out = declarative_test_run_config(keys[i], invalid[i]);
+        TEST_CHECK(strstr(out, "unknown value") != NULL, true);
+        free(out);
+        out = declarative_test_run_config(keys[i], NULL);
+        TEST_CHECK(strcmp(out, expected[i]), 0);
+        free(out);
+    }
+});
+
+struct declarative_test_track_redraw
+{
+    struct view *expected;
+    unsigned updates, flushes;
+    bool visible;
+};
+
+static bool declarative_test_tracks_visible(uint64_t sid, void *context)
+{
+    struct declarative_test_track_redraw *track = context;
+    return track->visible && sid == track->expected->sid;
+}
+
+static void declarative_test_tracks_update(struct view *view, void *context)
+{
+    struct declarative_test_track_redraw *track = context;
+    if (track->expected != view) return;
+    ++track->updates;
+    view_update_tracks(view, &g_space_manager.tracks);
+}
+
+static void declarative_test_tracks_flush(struct window_node *root, void *context)
+{
+    struct declarative_test_track_redraw *track = context;
+    if (track->expected->root == root) ++track->flushes;
+}
+
+TEST_FUNC(weighted_tracks_runtime_settings_redraw_only_track_spaces,
+{
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) {0}));
+    TEST_OVERRIDE(g_space_manager.view, ((struct table) {0}));
+    TEST_SAVE(g_declarative_runtime_state);
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+    struct window_node root = { .area = { 0, 0, 800, 600 }, .window_count = 3 };
+    struct view columns = { .sid = 11, .root = &root, .layout = VIEW_COLUMNS, .flags = VIEW_IS_VALID };
+    struct view legacy = { .sid = 12, .layout = VIEW_BSP, .flags = VIEW_IS_VALID };
+    table_add(&g_space_manager.view, &columns.sid, &columns);
+    table_add(&g_space_manager.view, &legacy.sid, &legacy);
+    struct declarative_test_track_redraw redraw = { .expected = &columns, .visible = true };
+    struct view_test_platform_ops ops = { .space_is_visible = declarative_test_tracks_visible,
+        .update_windows = declarative_test_tracks_update, .flush_windows = declarative_test_tracks_flush, .context = &redraw };
+    TEST_OVERRIDE(view_test_platform_ops, ops);
+
+    const char *commands[] = { "track_limit", "track_weights" };
+    const char *defaults[] = { "0\n", "default\n" };
+    const char *values[] = { "2", "3, 1" };
+    const char *invalid[] = { "-1", "1,0" };
+    const char *expected[] = { "2\n", "3,1\n" };
+    for (size_t i = 0; i < array_count(commands); ++i) {
+        char *output = declarative_test_run_config(commands[i], NULL);
+        TEST_CHECK(strcmp(output, defaults[i]), 0);
+        free(output);
+        output = declarative_test_run_config(commands[i], values[i]);
+        TEST_CHECK(output[0], '\0');
+        free(output);
+        output = declarative_test_run_config(commands[i], invalid[i]);
+        TEST_CHECK(strstr(output, "unknown value") != NULL, true);
+        free(output);
+        output = declarative_test_run_config(commands[i], NULL);
+        TEST_CHECK(strcmp(output, expected[i]), 0);
+        free(output);
+    }
+    TEST_CHECK(root.window_area[0].w, 600.0f);
+    TEST_CHECK(root.window_area[2].w, 200.0f);
+    TEST_CHECK(redraw.updates, 2U);
+    TEST_CHECK(redraw.flushes, 2U);
+    TEST_CHECK(legacy.flags, (uint64_t) VIEW_IS_VALID);
+    TEST_CHECK(g_declarative_runtime_state.global[DECLARATIVE_CONFIG_TRACK_WEIGHTS].present, true);
+
+    redraw.visible = false;
+    char *output = declarative_test_run_config("track_weights", "default");
+    TEST_CHECK(output[0], '\0');
+    free(output);
+    TEST_CHECK(redraw.updates, 3U);
+    TEST_CHECK(redraw.flushes, 2U);
+    TEST_CHECK(view_is_dirty(&columns), true);
+    TEST_CHECK(root.window_area[0].w, 400.0f);
+    TEST_CHECK(root.window_area[2].w, 400.0f);
+    table_free(&g_space_manager.view);
+})
 
 static char *declarative_test_run_space_layout_surface(bool config_surface)
 {
@@ -326,8 +442,11 @@ static char *declarative_test_run_scoped_config(const char *command, const char 
 
 static struct declarative_value declarative_test_value(enum declarative_config_id id)
 {
+    static struct view_track_weights weights = { .values = { 3, 2, 1 } };
     struct declarative_value value = { .present = true };
     switch (id) {
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: value.integer = 3; break;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS: value.track_weights = &weights; break;
     case DECLARATIVE_CONFIG_FFM: value.enumeration = FFM_DISABLED; break;
     case DECLARATIVE_CONFIG_DISPLAY_ORDER: value.enumeration = DISPLAY_ARRANGEMENT_ORDER_DEFAULT; break;
     case DECLARATIVE_CONFIG_WINDOW_ORIGIN: value.enumeration = WINDOW_ORIGIN_DEFAULT; break;
@@ -399,6 +518,10 @@ TEST_FUNC(declarative_runtime_preparation_covers_all_settings_without_live_mutat
 
 TEST_FUNC(declarative_command_matrix_covers_all_settings_query_invalid_and_mutation_paths,
     TEST_CHECK(sizeof(declarative_command_cases) / sizeof(declarative_command_cases[0]), DECLARATIVE_CONFIG_COUNT);
+    TEST_SAVE(g_space_manager.tracks);
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
     TEST_SAVE(g_window_manager.disable_management);
     TEST_SAVE(g_window_manager.disable_window_sublayer_auto);
     struct declarative_animation_permission_ops permissions = { declarative_test_permission_yes, declarative_test_permission_yes, declarative_test_permission_request };
@@ -869,7 +992,11 @@ TEST_FUNC(declarative_scoped_missing_view_fails_before_query_preflight_or_batch_
 )
 
 TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 53);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 58);
+    TEST_SAVE(g_space_manager.tracks);
+    TEST_SAVE(g_space_manager.minimum_tile_width);
+    TEST_SAVE(g_space_manager.minimum_tile_height);
+    TEST_SAVE(g_space_manager.split_overflow);
     bool initialized_application_table = false;
     if (!g_window_manager.application.buckets) {
         table_init(&g_window_manager.application, 23, hash_wm, compare_wm);
@@ -896,6 +1023,7 @@ TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
         case DECLARATIVE_VALUE_INT: value.integer = typed.integer; break;
         case DECLARATIVE_VALUE_UINT: value.u32 = typed.u32; break;
         case DECLARATIVE_VALUE_FLOAT: value.real = typed.real; break;
+        case DECLARATIVE_VALUE_TRACK_WEIGHTS: value.track_weights = typed.track_weights; break;
         case DECLARATIVE_VALUE_STRUCTURED: value.external_bar = typed.external_bar; break;
         }
         uint64_t target_sid = declarative_config_descriptors[i].scope == DECLARATIVE_SCOPE_SPACE ? sid : 0;

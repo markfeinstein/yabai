@@ -34,6 +34,7 @@ struct window_server_window_record
     uint64_t tags;
     uint64_t attributes;
     struct window_constraint_observation constraints;
+    uint64_t constraints_observed_at; // Monotonic nanoseconds, zero if unknown.
     struct window_corner_geometry corner_geometry;
     float alpha;
     int space_count;

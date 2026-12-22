@@ -408,6 +408,15 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
 
 bool mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window)
 {
+    if (src_node == dst_node && view_layout_is_tracks(src_view->layout)) {
+        struct layout_history_image before;
+        layout_history_begin(wm, src_view, &before);
+        window_node_swap_window_slots(src_node, src_window->id, dst_window->id, false);
+        view_update(src_view);
+        view_flush(src_view);
+        layout_history_record(wm, src_view, &before);
+        return true;
+    }
     if (src_view->sid != dst_view->sid &&
         !window_manager_move_node_windows_between_spaces(wm, src_node, src_view->sid, dst_node, dst_view->sid)) {
         return false;
@@ -515,7 +524,7 @@ void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, st
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node)
 {
     if (src_view->sid == dst_view->sid) {
-        if (view_layout_is_accordion(src_view->layout)) view_update(src_view);
+        if (view_layout_has_window_areas(src_view->layout)) view_update(src_view);
         window_node_flush(node);
     } else {
         (void) sm;

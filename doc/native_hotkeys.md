@@ -125,6 +125,70 @@ A successful configuration reload installs the complete new keymap atomically
 and resets keyboard mode to `default`. A rejected reload retains both the old
 keymap and its active mode. Process restart also begins in `default`.
 
+### Inspecting shortcuts
+
+- `yabai -m keyboard --list` returns JSON with `enabled`, `mode`,
+  `capture_unbound`, `timeout_ms` (zero when unset), and `bindings` in loaded
+  order for the active mode. Each binding includes its resolved numeric
+  `keycode`, normalized `modifiers`, `repeat`, and ordered `cases`. A case
+  shows its configured application and window conditions, disposition, actions,
+  and transition (a mode name or `null`). Empty conditions are wildcards.
+- `yabai -m keyboard --explain ctrl+h` evaluates a hypothetical fresh key-down
+  against the loaded keymap, current mode, and the same cached application and
+  focused-window context used by the event tap. It returns JSON.
+
+A chord is one argument: zero or more `+`-separated modifiers followed by a
+named key or hexadecimal hardware keycode such as `0x04`. Use the configuration
+modifier names, including `hyper` and `left_`/`right_` variants. Generic
+modifiers do not assume a side; to inspect both sides pressed together use
+both sided names, e.g. `left_ctrl+right_ctrl+h`. Use `space` and `keypad_plus`
+for those keys. Named keys use the same resolver as the config loader and the
+current input source; if it changed since reload, hexadecimal keycodes from
+`--list` still refer to the installed bindings. To model a navigation event
+carrying SecondaryFn, include `fn`; the matcher tries the exact binding first,
+then the ordinary navigation binding if no exact binding owns the chord.
+
+An explanation gives `matched`, `outcome` (`matched`, `no_matching_case`,
+`unbound`, or `disabled`), and `delivery` (`consumed` or `passed_through`).
+A mode with `capture_unbound` can consume a chord even when `matched` is false
+and `disposition` is `null`. `binding_index` and `case_index` are zero-based
+and `null` when no binding or case was selected. `case_reasons` follows the
+binding's case order: each entry is `matched`, `not_reached` (after a match),
+or the first rejecting condition (`bundle_id_mismatch`,
+`application_name_mismatch`, `window_title_unavailable`, `title_mismatch`,
+`title_prefix_mismatch`). `implicit_fn_fallback` indicates that a binding was
+found after removing SecondaryFn. The explanation shows the selected
+`disposition`, ordered `actions`, and `transition` without executing them or
+changing the mode, focus, or key delivery. It does not print the actual
+focused window's title or the running application's identity. `--list` only
+includes predicates and action arguments that were written in the config.
+
+### Shortcut cheat sheet
+
+`yabai -m keyboard --show` queues a scrollable panel on the display under the
+pointer. It shows the active mode's `--list` bindings, with readable key labels
+from the current layout where available, physical keycodes, and each binding's
+cases in priority order. The panel does not activate yabai or take keyboard
+focus. Use its **Close** button to dismiss it, or let it close after 20 seconds
+or when the mode or keymap changes. Running `--show` again rebuilds the panel
+on the display currently under the pointer, reads the current keyboard layout,
+and starts a fresh timeout. No dismissal key is intercepted.
+
+To bind the panel, add a binding like this to the mode where you want it (choose
+an unused chord):
+
+```jsonc
+{
+  "key": "/",
+  "modifiers": ["ctrl", "alt"],
+  "repeat": false,
+  "cases": [{
+    "disposition": "consume",
+    "action": { "type": "yabai_command", "arguments": ["keyboard", "--show"] }
+  }]
+}
+```
+
 ### Native actions
 
 An `action` is either one typed object or an ordered array of typed objects.
@@ -162,6 +226,11 @@ Supported primitives and workflows are:
 | `restart_service` | `label` | Spawn `/bin/launchctl kickstart -k gui/UID/LABEL`; launchd owns replacement. |
 | `yabai_command` | `arguments` | Execute any ordinary yabai message in process, without a client subprocess; arguments start with the domain. |
 | `synthesize_key` | key/keycode and modifiers | Post a tagged synthetic chord to the active GUI session. |
+| `focus_or_launch` | `bundle_id` | Focus a running app or queue an asynchronous launch. |
+| `focus_or_hide` | `bundle_id` | Hide the app if it is frontmost; otherwise focus it if running. |
+| `cycle` | `bundle_id` | Focus the next eligible window of a running app. |
+| `summon` | `bundle_id` | Focus an eligible existing window on the active Desktop, moving it there if necessary. |
+| `new_window` | `bundle_id` | Ask an already-running app to make a window via a native Apple event. |
 
 Directions are `west`, `south`, `north`, and `east`. Adaptive resize directions
 also include `shrink` and `grow`. Resize handles are `top`, `bottom`, `left`,
@@ -192,6 +261,68 @@ The frontmost bundle identifier and display name are refreshed from
 No arbitrary typed key data or unrelated keyboard activity is logged.
 
 ## Higher-level behavior
+
+### Application actions
+
+These actions take only `type` and `bundle_id`. The identifier is required,
+case-sensitive, and must contain 1–255 ASCII letters, digits, hyphens, or
+periods, including at least one letter or digit. Display names, paths, glob
+patterns, and command arguments are not accepted. For example:
+
+```jsonc
+"action": { "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }
+```
+
+If multiple processes have that exact identifier, yabai targets the frontmost
+matching process, or the lowest matching PID when none is frontmost. To focus a
+window, yabai prefers an eligible window on the active Space, then one on a
+visible Space on another display, then one on another Space. Within each group,
+it prefers the app's last AX-focused window, then yabai's previously focused
+window, then the lowest window ID. Candidates must be tracked and eligible
+under the normal window rules, with known Space membership. Window selection
+skips minimized, ordered-out, and scratchpad windows. Focusing a window is
+verified against actual Accessibility focus; an unconfirmed focus fails and
+does not launch another instance. Native fullscreen windows can be focused
+and cycled normally when macOS permits it; these actions do not toggle
+fullscreen or explicitly switch Spaces.
+
+- `focus_or_launch` launches only if the app is not running. For a hidden app,
+  or one with no eligible window, the two focus actions instead unhide (if
+  needed) and activate the running app, verifying its PID became frontmost.
+  They do not explicitly deminimize, reopen, or create windows.
+- `focus_or_hide` sends a hide request only to the currently frontmost matching
+  app. If the app is not running, the action fails without launching it.
+- `cycle` starts with the usual focus preference if there is no eligible
+  focused window of the target app. Otherwise it visits eligible windows in
+  ascending window-ID order with wraparound, regardless of Space. A single
+  eligible window focuses normally and stays focused on subsequent presses.
+- `summon` uses the same preference among summonable windows. Its destination
+  is the active user Desktop. If the window is already there it only focuses
+  it. Otherwise the window must belong to one user Desktop and not be sticky
+  or in native fullscreen. The normal Space move path preserves tiling and
+  rule settings; yabai reads back actual destination membership before raising
+  the window. A failed or unverified move stops the action without focusing
+  the window or attempting a second move. Summon does not override rules on
+  newly created windows or change any Space settings.
+- `cycle` and `summon` fail without side effects if the app is not running, is
+  hidden, or has no eligible window.
+- `new_window` sends only the standard Apple-event “make window” request to
+  the matching running process. New window creation is app-dependent; success
+  means the app acknowledged the request, not that a window is already
+  visible. No launch, reopen, focus, or synthetic shortcut is used as a
+  fallback. If macOS does not confirm Automation permission, yabai sends no
+  event. A denied or unsupported request or a missing reply fails without
+  prompting or retrying. The bounded reply wait runs on the action worker,
+  never the main or tap thread.
+
+Launches use macOS's async application-open API and do not request a new
+instance. Repeated requests for the same bundle ID while a launch is pending
+are coalesced. Success in an action sequence means the launch was queued (or
+already pending); subsequent actions do not wait for the app, a window, or
+focus. The completion owns its identifier independently of the current
+keymap and releases pending-launch state even when macOS reports an error.
+Use `"repeat": false` for app toggles or window creation to avoid repeated
+requests when a key is held.
 
 ### Robust focus
 
@@ -251,6 +382,20 @@ field is focused; `yabai --doctor` reports its current state.
 current daemon never attempts to exec its own successor. launchd's single job
 instance plus yabai's existing lock file prevents duplicate daemons.
 
+### Automation for new-window shortcuts
+
+Automation is separate from Accessibility. The signed Yabai app can request
+Automation access, but its signature does not grant it. If the target is
+already listed under Yabai in System Settings → Privacy & Security →
+Automation, enable it there separately from using the hotkey. The grant
+applies to this signed Yabai identity and the selected target app; granting
+access to Terminal or another helper does not grant it to Yabai.
+
+If the target is not listed and access is not already granted by managed
+policy, initial authorization needs a separate, explicit request from the
+signed Yabai app. Yabai does not currently offer that request; pressing the
+hotkey will neither show a consent dialog nor send the window request.
+
 ## Migration from skhd and shell helpers
 
 1. Merge `examples/native-hotkeys.jsonc`'s `keyboard` object into the deployed
@@ -285,6 +430,8 @@ Automated tests cover:
 - synchronous mode entry/exit, capture-unbound behavior, and synthetic-event
   recursion avoidance;
 - ordered action execution and stop-on-failure semantics;
+- application action validation, reload ownership, inspector descriptions,
+  focus and Space verification, and native requests using mocks;
 - complete repository core tests and Apple Silicon debug compilation.
 
 Real macOS acceptance should use the signed application bundle, with skhd
@@ -300,3 +447,21 @@ stopped, and verify:
 8. reload failure preserves the old keymap and successful reload resets mode;
 9. launchd restart restores the tap without creating a duplicate process;
 10. synthetic Cmd-H remapping does not recurse.
+
+For `new_window`, use an already-running app that handles “make window.”
+Verify that the signed Yabai app can send the request with an existing grant,
+and that with access denied or not yet granted, no window opens and no
+Automation dialog appears.
+
+On a signed, running test installation, also open the cheat sheet from a
+terminal and from a `yabai_command` binding. Check that its rows agree with
+`keyboard --list` and that the front app and focused window stay unchanged.
+Scroll a long list, then click **Close**; verify that typing still goes to the
+same window and that normal shortcuts continue to work while the panel is
+visible. Reopen in a capture mode and verify that the displayed mode and cases
+change, and that exiting the mode, reloading the keymap, or waiting 20 seconds
+closes the panel. With the panel already open, repeat `--show` after moving the
+pointer to a second display or changing the input source; placement and labels
+should update while hardware keycodes stay stable. Also check a fullscreen
+Space. Automated tests exercise the model and lifecycle decisions without
+opening a panel.

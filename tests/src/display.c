@@ -1,5 +1,6 @@
 @interface display_identity_test_public_screen : NSObject
 @property(nonatomic) CGDirectDisplayID modernDisplayID;
+@property(nonatomic, assign) NSString *localizedName;
 @end
 
 @implementation display_identity_test_public_screen
@@ -38,6 +39,115 @@ TEST_FUNC(display_identity_treats_null_and_nonmatching_ids_as_unresolved,
     screen.modernDisplayID = 41;
     TEST_CHECK(workspace_screen_matches_display((NSScreen *) screen, 42), false);
     [screen release];
+});
+
+static CFMutableDictionaryRef display_name_test_snapshot(uint32_t did, CFStringRef uuid, CFStringRef name)
+{
+    CFMutableDictionaryRef snapshot = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    const void *values[] = { uuid, name ? name : CFSTR("") };
+    CFArrayRef entry = CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks);
+    CFDictionarySetValue(snapshot, (void *)(uintptr_t) did, entry);
+    CFRelease(entry);
+    return snapshot;
+}
+
+static void display_name_test_add(CFMutableDictionaryRef snapshot, uint32_t did, CFStringRef uuid, CFStringRef name)
+{
+    CFMutableDictionaryRef entry = display_name_test_snapshot(did, uuid, name);
+    const void *key = (void *)(uintptr_t) did;
+    CFDictionarySetValue(snapshot, key, CFDictionaryGetValue(entry, key));
+    CFRelease(entry);
+}
+
+TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
+{
+    TEST_OVERRIDE(display_names, NULL);
+    TEST_SAVE(display_names_revision);
+    TEST_SAVE(display_names_pending);
+    uint64_t revision = display_names_revision;
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), true);
+    CFStringRef name = NULL;
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("display-a"), &name), true);
+    TEST_CHECK(name && CFEqual(name, CFSTR("Panel A")), true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), false);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_copy_localized_name_if_current(43, CFSTR("DISPLAY-A"), &name), false);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+
+    display_names_invalidate();
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), false);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-A"), &name), false);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_names_replace(NULL, revision + 1), false);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-A"), &name), false);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-B"), NULL), revision + 1), true);
+    TEST_CHECK(display_copy_localized_name_if_current(42, CFSTR("DISPLAY-B"), &name), true);
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    if (display_names) CFRelease(display_names);
+});
+
+static bool display_label_test_id_reused;
+
+static CFUUIDRef display_label_test_uuid(uint32_t did)
+{
+    if (did == 41 && display_label_test_id_reused) {
+        return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000044"));
+    }
+    return did == 41 || did == 43 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000041")) : NULL;
+}
+
+TEST_FUNC(display_label_assignment_requires_uuid_and_replaces_same_physical_display,
+{
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_label_test_uuid);
+    TEST_OVERRIDE(display_label_test_id_reused, false);
+    TEST_SAVE(g_test_buffer_realloc_fail);
+    struct display_manager dm = {0};
+    char *first = strdup("first");
+    g_test_buffer_realloc_fail = true;
+    TEST_CHECK(display_manager_set_label_for_display(&dm, 41, first), false);
+    TEST_CHECK(dm.labels == NULL, true);
+    g_test_buffer_realloc_fail = false;
+    bool bound = display_manager_set_label_for_display(&dm, 41, first);
+    TEST_CHECK(bound, true);
+    if (!bound) { free(first); return false; }
+
+    char *unidentified = strdup("first");
+    bound = display_manager_set_label_for_display(&dm, 42, unidentified);
+    TEST_CHECK(bound, false);
+    if (!bound) free(unidentified);
+    struct display_label *label = display_manager_get_label_for_display(&dm, 41);
+    TEST_CHECK(label && strcmp(label->label, "first") == 0, true);
+
+    display_label_test_id_reused = true;
+    TEST_CHECK(display_manager_get_display_for_label(&dm, "first"), NULL);
+    TEST_CHECK(display_manager_remove_label_for_display(&dm, 41), false);
+    TEST_CHECK(buf_len(dm.labels), 1);
+    char *unrelated = strdup("reused-id");
+    bound = display_manager_set_label_for_display(&dm, 41, unrelated);
+    TEST_CHECK(bound, true);
+    if (!bound) free(unrelated);
+    TEST_CHECK(buf_len(dm.labels), 2);
+
+    char *replacement = strdup("renumbered");
+    bound = display_manager_set_label_for_display(&dm, 43, replacement);
+    TEST_CHECK(bound, true);
+    if (!bound) free(replacement);
+    TEST_CHECK(buf_len(dm.labels), 2);
+    label = display_manager_get_label_for_display(&dm, 41);
+    TEST_CHECK(label && strcmp(label->label, "reused-id") == 0, true);
+    label = display_manager_get_label_for_display(&dm, 43);
+    TEST_CHECK(label && strcmp(label->label, "renumbered") == 0, true);
+    TEST_CHECK(display_manager_remove_label_for_display(&dm, 41), true);
+    TEST_CHECK(buf_len(dm.labels), 1);
+    for (int i = 0; i < buf_len(dm.labels); ++i) free(dm.labels[i].label);
+    buf_free(dm.labels);
 });
 
 struct display_visible_frame_fixture

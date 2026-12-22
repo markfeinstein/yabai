@@ -154,6 +154,8 @@ struct declarative_space_defaults declarative_startup_view_defaults(const struct
     NATIVE_INT(ACCORDION_PADDING, accordion_padding);
     NATIVE_INT(SINGLE_WINDOW_MAX_WIDTH, single_window_max_width);
     NATIVE_INT(SINGLE_WINDOW_MIN_WIDTH, single_window_min_width);
+    NATIVE_INT(MINIMUM_TILE_WIDTH, minimum_tile_width);
+    NATIVE_INT(MINIMUM_TILE_HEIGHT, minimum_tile_height);
 #undef NATIVE_INT
     if (model->config[DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO].present) defaults.single_window_width_ratio = model->config[DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO].real;
     if (model->config[DECLARATIVE_CONFIG_LAYOUT].present) defaults.layout = model->config[DECLARATIVE_CONFIG_LAYOUT].enumeration;
@@ -162,13 +164,18 @@ struct declarative_space_defaults declarative_startup_view_defaults(const struct
     if (model->config[DECLARATIVE_CONFIG_SPLIT_RATIO].present) defaults.split_ratio = model->config[DECLARATIVE_CONFIG_SPLIT_RATIO].real;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_PLACEMENT].present) defaults.window_placement = model->config[DECLARATIVE_CONFIG_WINDOW_PLACEMENT].enumeration;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_INSERT_POINT].present) defaults.window_insertion_point = model->config[DECLARATIVE_CONFIG_WINDOW_INSERT_POINT].enumeration;
+    if (model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW].present) defaults.split_overflow = model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW].enumeration;
     if (model->config[DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST].present) defaults.window_zoom_persist = model->config[DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST].boolean;
     return defaults;
 }
 
 static struct declarative_topology_bounds_config declarative_startup_topology_bounds_config(const struct declarative_config_model *model)
 {
-    struct declarative_topology_bounds_config result = { .external_bar_mode = EXTERNAL_BAR_OFF };
+    struct declarative_topology_bounds_config result = {
+        .external_bar_mode = EXTERNAL_BAR_OFF,
+        .capture_display_facts = model && model->display_count != 0,
+        .capture_display_names = declarative_config_needs_display_names(model)
+    };
     if (model && model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].present) {
         const struct declarative_external_bar *external_bar =
             &model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].external_bar;
@@ -188,18 +195,27 @@ bool declarative_startup_prepare_runtime(struct declarative_startup_state *state
     if (!event_loop_is_worker_thread(&g_event_loop)) return false;
 
     struct declarative_topology_bounds_config bounds_config = declarative_startup_topology_bounds_config(state->model);
+    /* No existing trees can be lost at bootstrap. Use available names and
+     * let the observer reconcile missing names after the main queue starts. */
+    bounds_config.allow_unsampled_display_names = true;
+    struct declarative_topology_capture_ops startup_ops;
+    if (ops) {
+        startup_ops = *ops;
+        startup_ops.allow_unsampled_display_names = true;
+        ops = &startup_ops;
+    }
 
     struct declarative_topology topology = {0};
     struct declarative_detached_view_table views = {0};
     bool wait_for_topology = declarative_config_needs_live_space_topology(state->model);
-    bool has_slot = declarative_config_has_last_space_selector(state->model);
+    bool confirm_topology = declarative_config_needs_topology_confirmation(state->model);
     for (unsigned attempt = 0; ; ++attempt) {
         enum declarative_topology_result capture = ops ? declarative_topology_capture_result(ops, &topology)
             : declarative_topology_capture_system_result(&bounds_config, &topology);
         if (capture == DECLARATIVE_TOPOLOGY_OK) {
             if (!declarative_detached_view_table_prepare(&topology, defaults, &views)) {
                 capture = DECLARATIVE_TOPOLOGY_RESOURCE;
-            } else if (has_slot) {
+            } else if (confirm_topology) {
                 struct declarative_topology confirmation = {0};
                 capture = ops ? declarative_topology_capture_result(ops, &confirmation)
                     : declarative_topology_capture_system_result(&bounds_config, &confirmation);

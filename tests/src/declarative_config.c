@@ -1,5 +1,5 @@
 TEST_FUNC(declarative_inventory_is_canonical,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 53);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 58);
     TEST_CHECK(DECLARATIVE_RULE_FIELD_COUNT, 18);
     for (int i = 0; i < DECLARATIVE_CONFIG_COUNT; ++i) {
         const char *name = declarative_config_descriptors[i].name;
@@ -41,6 +41,29 @@ TEST_FUNC(declarative_jsonc_rejects_encoding_duplicates_and_surrogates,
     uint8_t bad[] = {'{','/', '/', 0xff, '\n','}'};
     TEST_CHECK(declarative_config_parse_bytes(bad, sizeof(bad), "x", &model, &error), false);
     TEST_CHECK(error.stage, DECLARATIVE_ERROR_ENCODING);
+)
+
+TEST_FUNC(declarative_bsp_fit_jsonc_settings_are_global_and_validated,
+    const struct { const char *key, *value; bool valid; } cases[] = {
+        { "minimum_tile_width", "0", true }, { "minimum_tile_width", "2147483647", true },
+        { "minimum_tile_width", "-1", false }, { "minimum_tile_width", "2147483648", false },
+        { "minimum_tile_height", "400", true }, { "minimum_tile_height", "0.5", false },
+        { "minimum_tile_height", "true", false },
+        { "split_overflow", "\"split\"", true }, { "split_overflow", "\"stack\"", true },
+        { "split_overflow", "\"float\"", false }, { "split_overflow", "0", false }
+    };
+    for (size_t i = 0; i < array_count(cases); ++i) {
+        char json[256];
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        snprintf(json, sizeof(json), "{\"version\":1,\"config\":{\"%s\":%s}}", cases[i].key, cases[i].value);
+        TEST_CHECK(declarative_config_parse_bytes((uint8_t *) json, strlen(json), "fit.jsonc", &model, &error), cases[i].valid);
+        declarative_config_destroy(model);
+        model = NULL;
+        snprintf(json, sizeof(json), "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"%s\":%s}}]}", cases[i].key, cases[i].value);
+        TEST_CHECK(declarative_config_parse_bytes((uint8_t *) json, strlen(json), "fit.jsonc", &model, &error), false);
+        declarative_config_destroy(model);
+    }
 )
 
 TEST_FUNC(declarative_json_numeric_domain_table_matches_documented_contract,
@@ -146,6 +169,110 @@ TEST_FUNC(declarative_exact_schema_builds_owned_model,
     TEST_CHECK(declarative_config_parse_bytes((uint8_t *)conflict, strlen(conflict), "x", &model, &error), false);
 )
 
+#define REJECT_DISPLAY_SELECTOR(key, json) \
+    { "[{\"match\":{\"" key "\":" json "},\"settings\":{\"layout\":\"bsp\"}}]", "$.displays[0].match." key }
+TEST_FUNC(declarative_display_policies_schema_and_compatibility,
+    const char *accepted[] = {
+        "{\"version\":1}", "{\"version\":2,\"displays\":[]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"builtin\":false,\"main\":true,\"uuid\":\"DISPLAY-1\",\"name\":\"Panel\",\"min_width\":1280.0,\"max_width\":128e1,\"orientation\":\"landscape\"},\"settings\":{\"layout\":\"stack\",\"window_gap\":4e0}}]}",
+        "{\"version\":3,/* JSONC */\"displays\":[{\"match\":{\"orientation\":\"portrait\"},\"settings\":{\"split_ratio\":0.6}}],\"keyboard\":{\"enabled\":false}}"
+    };
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    for (size_t i = 0; i < array_count(accepted); ++i) {
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) accepted[i], strlen(accepted[i]),
+                                                  "display-policies.jsonc", &model, &error), true);
+        declarative_config_destroy(model);
+    }
+
+    struct { const char *value, *path; } rejected[] = {
+        { "{}", "$.displays" },
+        { "[null]", "$.displays[0]" },
+        { "[{\"settings\":{\"layout\":\"bsp\"}}]", "$.displays[0].match" },
+        { "[{\"match\":[]}]", "$.displays[0].match" },
+        { "[{\"match\":{}}]", "$.displays[0].match" },
+        { "[{\"match\":{\"builtin\":false}}]", "$.displays[0].settings" },
+        { "[{\"match\":{\"builtin\":false},\"settings\":{}}]", "$.displays[0].settings" },
+        { "[{\"match\":{\"builtin\":false},\"settings\":{\"debug_output\":true}}]", "$.displays[0].settings.debug_output" },
+        { "[{\"match\":{\"builtin\":false},\"settings\":{\"window_gap\":1.000000000000000001}}]", "$.displays[0].settings.window_gap" },
+        { "[{\"match\":{\"builtin\":false},\"settings\":{\"layout\":\"bsp\"},\"scaffold\":[]}]", "$.displays[0].<unknown>" },
+        REJECT_DISPLAY_SELECTOR("builtin", "0"),
+        REJECT_DISPLAY_SELECTOR("main", "\"false\""),
+        REJECT_DISPLAY_SELECTOR("uuid", "\"\""),
+        REJECT_DISPLAY_SELECTOR("name", "null"),
+        REJECT_DISPLAY_SELECTOR("orientation", "\"square\""),
+        REJECT_DISPLAY_SELECTOR("min_width", "0"),
+        REJECT_DISPLAY_SELECTOR("min_width", "1.000000000000000001"),
+        REJECT_DISPLAY_SELECTOR("max_width", "2147483648"),
+        REJECT_DISPLAY_SELECTOR("max_width", "true"),
+        { "[{\"match\":{\"min_width\":1200,\"max_width\":1199},\"settings\":{\"layout\":\"bsp\"}}]", "$.displays[0].match.max_width" },
+        { "[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"bsp\"}}]", "$.displays[0].match.<unknown>" }
+    };
+    for (size_t i = 0; i < array_count(rejected); ++i) {
+        char json[512];
+        snprintf(json, sizeof(json), "{\"version\":3,\n\"displays\":%s}", rejected[i].value);
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json),
+                                                  "display-policies.jsonc", &model, &error), false);
+        TEST_CHECK(model == NULL, true);
+        TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+        TEST_CHECK(strcmp(error.json_path, rejected[i].path), 0);
+        TEST_CHECK(error.line, 2U);
+        declarative_config_destroy(model);
+    }
+)
+
+#undef REJECT_DISPLAY_SELECTOR
+
+TEST_FUNC(declarative_display_policies_respect_array_and_numeric_index_limits,
+    NSMutableString *json = [NSMutableString stringWithString:@"{\"version\":1,\"displays\":["];
+    for (size_t i = 0; i < DECLARATIVE_CONFIG_MAX_DISPLAYS; ++i) {
+        [json appendFormat:@"%s{\"match\":{\"min_width\":%zu},\"settings\":{\"window_gap\":%zu}}", i ? "," : "", i + 1, i];
+    }
+    [json appendString:@"]}"];
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes(data.bytes, data.length, "display-policies.jsonc", &model, &error), true);
+    if (model) {
+        TEST_CHECK(model->display_count, DECLARATIVE_CONFIG_MAX_DISPLAYS);
+        const struct declarative_display_policy *last = &model->displays[model->display_count - 1];
+        TEST_CHECK(last->min_width, DECLARATIVE_CONFIG_MAX_DISPLAYS);
+        TEST_CHECK(last->settings[DECLARATIVE_CONFIG_WINDOW_GAP].integer, DECLARATIVE_CONFIG_MAX_DISPLAYS - 1);
+    }
+    TEST_CHECK(declarative_config_get_structural_traversal_count() <= 2, true);
+    declarative_config_destroy(model);
+
+    [json replaceCharactersInRange:NSMakeRange(json.length - 2, 2) withString:@",{\"match\":{\"main\":false},\"settings\":{\"window_gap\":1}}]}"];
+    data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    TEST_CHECK(declarative_config_parse_bytes(data.bytes, data.length, "display-policies.jsonc", &model, &error), false);
+    TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+    TEST_CHECK_STRING(error.json_path, "$.displays");
+    declarative_config_destroy(model);
+)
+
+TEST_FUNC(declarative_display_policies_are_reported_in_reload_summary,
+    const char *json[] = {
+        "{\"version\":1}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"builtin\":false,\"max_width\":1000},\"settings\":{\"window_gap\":2}}]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"max_width\":1000.0,\"builtin\":false},\"settings\":{\"window_gap\":2}}]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"builtin\":false,\"max_width\":1010},\"settings\":{\"window_gap\":2}}]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"builtin\":false,\"max_width\":1010},\"settings\":{\"window_gap\":3}}]}"
+    };
+    struct declarative_config_model *models[array_count(json)] = {0};
+    for (size_t i = 0; i < array_count(json); ++i) {
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json[i], strlen(json[i]),
+                                                  "display-policies.jsonc", &models[i], NULL), true);
+    }
+    struct declarative_reload_summary summary;
+    for (size_t i = 1; i < array_count(json); ++i) {
+        declarative_reload_summary_build(&summary, models[i-1], models[i]);
+        TEST_CHECK(summary.change_count, i == 2 ? 0U : 1U);
+        TEST_CHECK_STRING(summary.text, i == 2 ? "Configuration reloaded. No changes detected."
+                                               : "Configuration reloaded. Changed: displays.");
+    }
+    for (size_t i = 0; i < array_count(json); ++i) declarative_config_destroy(models[i]);
+)
+
 TEST_FUNC(declarative_split_ratio_is_valid_globally_and_in_space_policy,
     const char *accepted[] = {
         "{\"version\":1,\"config\":{\"split_ratio\":0.5}}",
@@ -199,6 +326,7 @@ TEST_FUNC(declarative_enums_are_runtime_values,
         {"menubar_space_filter","occupied",MENU_BAR_SPACE_FILTER_OCCUPIED},{"menubar_space_filter","all",MENU_BAR_SPACE_FILTER_ALL},
         {"layout","bsp",VIEW_BSP},{"layout","stack",VIEW_STACK},{"layout","float",VIEW_FLOAT},
         {"layout","accordion_horizontal",VIEW_ACCORDION_HORIZONTAL},{"layout","accordion_vertical",VIEW_ACCORDION_VERTICAL},
+        {"layout","columns",VIEW_COLUMNS},{"layout","rows",VIEW_ROWS},
         {"split_type","vertical",SPLIT_Y},{"split_type","horizontal",SPLIT_X},{"split_type","auto",SPLIT_AUTO},
         {"auto_balance","off",SPLIT_NONE},{"auto_balance","on",SPLIT_X|SPLIT_Y},{"auto_balance","x-axis",SPLIT_X},{"auto_balance","y-axis",SPLIT_Y},
         {"mouse_modifier","alt",MOUSE_MOD_ALT},{"mouse_modifier","shift",MOUSE_MOD_SHIFT},{"mouse_modifier","cmd",MOUSE_MOD_CMD},{"mouse_modifier","ctrl",MOUSE_MOD_CTRL},{"mouse_modifier","fn",MOUSE_MOD_FN},
@@ -223,6 +351,39 @@ TEST_FUNC(declarative_enums_are_runtime_values,
     struct enum_case layers[]={{"sub_layer","below",LAYER_BELOW},{"sub_layer","normal",LAYER_NORMAL},{"sub_layer","above",LAYER_ABOVE},{"sub_layer","auto",LAYER_AUTO}};
     for(size_t i=0;i<4;++i){char json[256];snprintf(json,sizeof(json),"{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"x\"}},\"effects\":{\"sub_layer\":\"%s\"}}]}",layers[i].spelling);struct declarative_config_model*m=NULL;struct declarative_error e={0};TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"layer",&m,&e),true);if(m)TEST_CHECK(m->rules[0].layer,layers[i].value);declarative_config_destroy(m);}
 )
+
+TEST_FUNC(declarative_columns_and_rows_config_accepts_only_global_track_settings,
+{
+    const char *accepted[] = {
+        "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"3, 1,4294967295\"}}",
+        "{\"version\":1,\"config\":{\"track_limit\":0,\"track_weights\":\"default\"},"
+        "\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"rows\"}}]}"
+    };
+    for (size_t i = 0; i < array_count(accepted); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) accepted[i], strlen(accepted[i]),
+                                                  "tracks.jsonc", &model, &error), true);
+        declarative_config_destroy(model);
+    }
+    const char *rejected[] = {
+        "{\"version\":1,\"config\":{\"track_limit\":-1}}",
+        "{\"version\":1,\"config\":{\"track_limit\":1.5}}",
+        "{\"version\":1,\"config\":{\"track_weights\":[3,1]}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"4294967296\"}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"1,0\"}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"1,\"}}",
+        "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"track_limit\":2}}]}"
+    };
+    for (size_t i = 0; i < array_count(rejected); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) rejected[i], strlen(rejected[i]),
+                                                  "tracks.jsonc", &model, &error), false);
+        TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+        declarative_config_destroy(model);
+    }
+})
 
 TEST_FUNC(declarative_window_focus_fallback_schema_is_strict_and_global_only,
     const char *accepted[] = {
@@ -381,9 +542,10 @@ TEST_FUNC(declarative_last_desktop_selector_is_exact_in_rules_spaces_and_modes,
 })
 
 TEST_FUNC(declarative_model_allocator_is_transactional,
-    const char json[]="{\"version\":1,\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"layout\":\"bsp\"},\"scaffold\":[{\"pattern\":\"m\"},{\"pattern\":\"c\"},{\"pattern\":\"s\"}]}],\"rules\":[{\"label\":\"l\",\"match\":{\"app\":{\"pattern\":\"a\"},\"title\":{\"pattern\":\"t\"},\"role\":{\"pattern\":\"r\"},\"subrole\":{\"pattern\":\"s\"},\"identifier\":{\"pattern\":\"i\"}},\"effects\":{\"scratchpad\":\"p\"}}]}";
+    const char json[]="{\"version\":1,\"displays\":[{\"match\":{\"uuid\":\"d\",\"name\":\"n\",\"min_width\":1},\"settings\":{\"window_gap\":4}}],"
+        "\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"layout\":\"bsp\"},\"scaffold\":[{\"pattern\":\"m\"},{\"pattern\":\"c\"},{\"pattern\":\"s\"}]}],\"rules\":[{\"label\":\"l\",\"match\":{\"app\":{\"pattern\":\"a\"},\"title\":{\"pattern\":\"t\"},\"role\":{\"pattern\":\"r\"},\"subrole\":{\"pattern\":\"s\"},\"identifier\":{\"pattern\":\"i\"}},\"effects\":{\"scratchpad\":\"p\"}}]}";
     struct declarative_allocator_ops ops={declarative_test_calloc,declarative_test_free};declarative_config_set_allocator_ops(&ops);
-    declarative_alloc_call=declarative_alloc_fail=declarative_alloc_live=0;struct declarative_config_model*m=NULL;struct declarative_error e={0};TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"alloc",&m,&e),true);size_t total=declarative_alloc_call;size_t expected=sizeof(*m)+sizeof(*m->spaces)+2+2+2+2+sizeof(*m->rules)+2+2+2+2+2+2+2;if(m)TEST_CHECK(m->allocated_bytes,expected);declarative_config_destroy(m);TEST_CHECK(declarative_alloc_live,0);
+    declarative_alloc_call=declarative_alloc_fail=declarative_alloc_live=0;struct declarative_config_model*m=NULL;struct declarative_error e={0};TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"alloc",&m,&e),true);size_t total=declarative_alloc_call;size_t expected=sizeof(*m)+sizeof(*m->displays)+2+2+sizeof(*m->spaces)+2+2+2+2+sizeof(*m->rules)+2+2+2+2+2+2+2;if(m)TEST_CHECK(m->allocated_bytes,expected);declarative_config_destroy(m);TEST_CHECK(declarative_alloc_live,0);
     for(size_t fail=1;fail<=total;++fail){declarative_alloc_call=declarative_alloc_live=0;declarative_alloc_fail=fail;m=(void*)1;memset(&e,0,sizeof(e));TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"alloc",&m,&e),false);TEST_CHECK(m==NULL,true);TEST_CHECK(e.stage,DECLARATIVE_ERROR_ALLOCATION);TEST_CHECK(declarative_alloc_live,0);}
     declarative_config_set_allocator_ops(NULL);size_t used=DECLARATIVE_CONFIG_MAX_MODEL_BYTES-1;TEST_CHECK(declarative_model_budget_charge(&used,1),true);TEST_CHECK(used,DECLARATIVE_CONFIG_MAX_MODEL_BYTES);TEST_CHECK(declarative_model_budget_charge(&used,1),false);used=SIZE_MAX;TEST_CHECK(declarative_model_budget_charge(&used,1),false);
 )

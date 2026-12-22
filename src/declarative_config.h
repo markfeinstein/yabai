@@ -13,6 +13,7 @@
 #define DECLARATIVE_CONFIG_MAX_FILE_SIZE (1024u * 1024u)
 #define DECLARATIVE_CONFIG_MAX_DEPTH 64u
 #define DECLARATIVE_CONFIG_MAX_OBJECT_MEMBERS 256u
+#define DECLARATIVE_CONFIG_MAX_DISPLAYS 1024u
 #define DECLARATIVE_CONFIG_MAX_SPACES 1024u
 #define DECLARATIVE_CONFIG_MAX_MODES 64u
 #define DECLARATIVE_CONFIG_MAX_RULES 1024u
@@ -75,7 +76,12 @@
     X(MOUSE_DROP_ACTION,     COMMAND_CONFIG_MOUSE_DROP_ACTION,     "mouse_drop_action",              ENUM,       GLOBAL, DROP_ACTION,      MOUSE_DROP_ACTION) \
     X(EXTERNAL_BAR,          COMMAND_CONFIG_EXTERNAL_BAR,          "external_bar",                  STRUCTURED, GLOBAL, EXTERNAL_BAR,     EXTERNAL_BAR) \
     X(DIRECT_SPACE_SWITCH,   COMMAND_CONFIG_DIRECT_SPACE_SWITCH,   "direct_space_switch",           BOOL,       GLOBAL, BOOL,             DIRECT_SPACE_SWITCH) \
-    X(SKIP_SPACE_ANIMATION,  COMMAND_CONFIG_SKIP_SPACE_ANIMATION,  "skip_window_focus_animation",   BOOL,       GLOBAL, BOOL,             SKIP_SPACE_ANIMATION)
+    X(SKIP_SPACE_ANIMATION,  COMMAND_CONFIG_SKIP_SPACE_ANIMATION,  "skip_window_focus_animation",   BOOL,       GLOBAL, BOOL,             SKIP_SPACE_ANIMATION) \
+    X(MINIMUM_TILE_WIDTH,    COMMAND_CONFIG_MINIMUM_TILE_WIDTH,     "minimum_tile_width",            INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_WIDTH) \
+    X(MINIMUM_TILE_HEIGHT,   COMMAND_CONFIG_MINIMUM_TILE_HEIGHT,    "minimum_tile_height",           INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_HEIGHT) \
+    X(SPLIT_OVERFLOW,        COMMAND_CONFIG_SPLIT_OVERFLOW,         "split_overflow",                ENUM,       GLOBAL, SPLIT_OVERFLOW,   SPLIT_OVERFLOW) \
+    X(TRACK_LIMIT,           COMMAND_CONFIG_TRACK_LIMIT,            "track_limit",                   INT,        GLOBAL, NONNEGATIVE_INT,  TRACK_LIMIT) \
+    X(TRACK_WEIGHTS,         COMMAND_CONFIG_TRACK_WEIGHTS,          "track_weights",                 TRACK_WEIGHTS, GLOBAL, TRACK_WEIGHTS, TRACK_WEIGHTS)
 
 #define RULE_FIELD_LIST(X) \
     X(LABEL,       ARGUMENT_RULE_KEY_LABEL,      "label",               "label",             "label",               METADATA) \
@@ -97,7 +103,7 @@
     X(FULLSCREEN,  ARGUMENT_RULE_KEY_FULLSCR,    "native_fullscreen",   "native-fullscreen", "native-fullscreen",   EFFECT) \
     X(SCRATCHPAD,  ARGUMENT_RULE_KEY_SCRATCHPAD, "scratchpad",          "scratchpad",        "scratchpad",           EFFECT)
 
-enum declarative_value_kind { DECLARATIVE_VALUE_BOOL, DECLARATIVE_VALUE_ENUM, DECLARATIVE_VALUE_INT, DECLARATIVE_VALUE_UINT, DECLARATIVE_VALUE_FLOAT, DECLARATIVE_VALUE_STRUCTURED };
+enum declarative_value_kind { DECLARATIVE_VALUE_BOOL, DECLARATIVE_VALUE_ENUM, DECLARATIVE_VALUE_INT, DECLARATIVE_VALUE_UINT, DECLARATIVE_VALUE_FLOAT, DECLARATIVE_VALUE_STRUCTURED, DECLARATIVE_VALUE_TRACK_WEIGHTS };
 enum declarative_scope { DECLARATIVE_SCOPE_GLOBAL, DECLARATIVE_SCOPE_SPACE };
 enum declarative_config_id {
 #define X(id, compat, name, kind, scope, validator, setter) DECLARATIVE_CONFIG_##id,
@@ -130,12 +136,24 @@ RULE_FIELD_LIST(X)
 enum declarative_error_stage { DECLARATIVE_ERROR_NONE, DECLARATIVE_ERROR_PATH, DECLARATIVE_ERROR_OPEN, DECLARATIVE_ERROR_READ, DECLARATIVE_ERROR_FILE, DECLARATIVE_ERROR_ENCODING, DECLARATIVE_ERROR_JSONC, DECLARATIVE_ERROR_JSON, DECLARATIVE_ERROR_SCHEMA, DECLARATIVE_ERROR_REGEX, DECLARATIVE_ERROR_ALLOCATION, DECLARATIVE_ERROR_RUNTIME };
 struct declarative_error { enum declarative_error_stage stage; size_t line; size_t column; char path[PATH_MAX * 4]; char json_path[256]; char message[160]; };
 struct declarative_external_bar { int mode; int top_padding; int bottom_padding; };
-struct declarative_value { bool present; union { bool boolean; int integer; uint32_t u32; float real; int enumeration; struct declarative_external_bar external_bar; }; };
+struct view_track_weights;
+struct declarative_value { bool present; union { bool boolean; int integer; uint32_t u32; float real; int enumeration; struct declarative_external_bar external_bar; struct view_track_weights *track_weights; }; };
 struct declarative_matcher { char *pattern; bool exclude; };
+
+enum declarative_display_boolean { DECLARATIVE_DISPLAY_UNKNOWN, DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES };
+enum declarative_display_orientation { DECLARATIVE_DISPLAY_ANY_ORIENTATION, DECLARATIVE_DISPLAY_LANDSCAPE, DECLARATIVE_DISPLAY_PORTRAIT };
+struct declarative_display_policy {
+    enum declarative_display_boolean builtin, main;
+    char *uuid, *name;
+    int min_width, max_width;
+    enum declarative_display_orientation orientation;
+    struct declarative_value settings[DECLARATIVE_CONFIG_COUNT];
+};
+
 struct declarative_space_policy { bool by_index, by_last; int index; char *uuid; struct declarative_value settings[DECLARATIVE_CONFIG_COUNT]; struct declarative_matcher scaffold[DECLARATIVE_CONFIG_MAX_SCAFFOLD_SLOTS]; size_t scaffold_count; bool scaffold_present; };
 struct declarative_mode_model { char *name; struct declarative_space_policy *spaces; size_t space_count; };
 struct declarative_rule_model { char *label; bool one_shot; bool matcher_present[5]; struct declarative_matcher matchers[5]; bool display_present, space_present, follow_present, follow; int display_index, space_index; char *space_uuid; bool space_by_last; bool grid_present; unsigned grid[6]; bool opacity_present; float opacity; bool manage_present, manage, sticky_present, sticky, mff_present, mff, layer_present; int layer; bool fullscreen_present, fullscreen; char *scratchpad; };
-struct declarative_config_model { int version; struct declarative_value config[DECLARATIVE_CONFIG_COUNT]; struct declarative_space_policy *spaces; size_t space_count; struct declarative_mode_model *modes; size_t mode_count; char *active_mode; struct declarative_rule_model *rules; size_t rule_count; struct hotkey_config_model keyboard; size_t allocated_bytes; void (*allocator_free)(void *); };
+struct declarative_config_model { int version; struct declarative_value config[DECLARATIVE_CONFIG_COUNT]; struct declarative_display_policy *displays; size_t display_count; struct declarative_space_policy *spaces; size_t space_count; struct declarative_mode_model *modes; size_t mode_count; char *active_mode; struct declarative_rule_model *rules; size_t rule_count; struct hotkey_config_model keyboard; size_t allocated_bytes; void (*allocator_free)(void *); };
 
 enum declarative_file_result { DECLARATIVE_FILE_OK, DECLARATIVE_FILE_ABSENT, DECLARATIVE_FILE_ERROR };
 bool declarative_config_validate_path(const char *path, struct declarative_error *error);
@@ -144,6 +162,8 @@ bool declarative_config_parse_file(const char *path, struct declarative_config_m
 bool declarative_config_parse_bytes(const uint8_t *bytes, size_t length, const char *public_path, struct declarative_config_model **model, struct declarative_error *error);
 void declarative_config_destroy(struct declarative_config_model *model);
 bool declarative_config_has_last_space_selector(const struct declarative_config_model *model);
+bool declarative_config_needs_display_names(const struct declarative_config_model *model);
+bool declarative_config_needs_topology_confirmation(const struct declarative_config_model *model);
 bool declarative_config_needs_live_space_topology(const struct declarative_config_model *model);
 
 struct declarative_file_ops { int (*open_fn)(const char *, int); ssize_t (*read_fn)(int, void *, size_t); int (*fstat_fn)(int, struct stat *); int (*close_fn)(int); };

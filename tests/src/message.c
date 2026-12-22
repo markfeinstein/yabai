@@ -3,6 +3,1018 @@ static struct token message_test_token(char *text)
     return (struct token) { .text = text, .length = (int) strlen(text) };
 }
 
+static uint64_t message_test_layout_history_active(void)
+{
+    return 987654;
+}
+
+static bool message_test_layout_history_response(char *wire, const char *expected)
+{
+    FILE *response = tmpfile();
+    if (!response) return false;
+    handle_domain_space(response, message_test_token("space"), wire);
+    rewind(response);
+    char output[512] = {0};
+    fread(output, 1, sizeof(output) - 1, response);
+    fclose(response);
+    return expected ? strstr(output, expected) != NULL : output[0] == '\0';
+}
+
+TEST_FUNC(message_layout_history_commands_report_empty_history,
+{
+    TEST_OVERRIDE(message_space_active, message_test_layout_history_active);
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(undo, "no layout history to undo"), true);
+    TEST_CHECK(message_test_layout_history_response(redo, "no layout history to redo"), true);
+});
+
+struct message_test_layout
+{
+    struct table saved_views, saved_windows, saved_managed;
+    struct view_test_platform_ops saved_platform;
+    struct view view;
+    struct application application;
+    struct window windows[3];
+    struct area area;
+    unsigned updates, flushes;
+    bool owns_tables;
+};
+
+static void message_test_layout_update(struct view *view, void *context)
+{
+    struct message_test_layout *test = context;
+    ++test->updates;
+    view->root->area = test->area;
+    if (view_layout_is_tracks(view->layout)) view_update_tracks(view, &g_space_manager.tracks);
+    else window_node_update(view, view->root);
+}
+
+static void message_test_layout_flush(struct window_node *root, void *context)
+{
+    (void) root;
+    struct message_test_layout *test = context;
+    ++test->flushes;
+}
+
+static bool message_test_layout_visible(uint64_t sid, void *context)
+{
+    struct message_test_layout *test = context;
+    return sid == test->view.sid;
+}
+
+static bool message_test_layout_feedback(struct window_node *node, void *context)
+{
+    (void) node; (void) context;
+    return true;
+}
+
+static void message_test_layout_destroy(struct message_test_layout *test)
+{
+    if (!test->owns_tables) return;
+    layout_history_clear_space(test->view.sid);
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        legacy_allocation_free(layout_history_snapshots[i].image);
+        layout_history_snapshots[i] = (struct layout_history_snapshot) {0};
+    }
+    layout_history_release_tree(test->view.root);
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.window);
+    table_free(&g_window_manager.managed_window);
+    g_space_manager.view = test->saved_views;
+    g_window_manager.window = test->saved_windows;
+    g_window_manager.managed_window = test->saved_managed;
+    view_test_set_platform_ops(&test->saved_platform);
+}
+
+static bool message_test_layout_init(struct message_test_layout *test)
+{
+    test->view = (struct view) {
+        .sid = message_test_layout_history_active(), .layout = VIEW_BSP,
+        .uuid = CFSTR("F1004321-4321-1234-ABCD-000000000000"),
+        .split_ratio = 0.31f, .window_gap = 8, .flags = VIEW_ENABLE_GAP,
+    };
+    test->saved_views = g_space_manager.view;
+    test->saved_windows = g_window_manager.window;
+    test->saved_managed = g_window_manager.managed_window;
+    test->saved_platform = view_test_platform_ops;
+    test->owns_tables = true;
+    g_space_manager.view = (struct table) {0};
+    g_window_manager.window = (struct table) {0};
+    g_window_manager.managed_window = (struct table) {0};
+    if (!table_try_init(&g_space_manager.view, 8, hash_view, compare_view) ||
+        !table_try_init(&g_window_manager.window, 8, hash_wm, compare_wm) ||
+        !table_try_init(&g_window_manager.managed_window, 8, hash_wm, compare_wm) ||
+        !table_try_add(&g_space_manager.view, &test->view.sid, &test->view)) return false;
+
+    test->area = (struct area) {.w = 800.0f, .h = 500.0f};
+    view_test_set_platform_ops(&(struct view_test_platform_ops) {
+        .update_windows = message_test_layout_update,
+        .flush_windows = message_test_layout_flush,
+        .space_is_visible = message_test_layout_visible,
+        .feedback_show_observer = message_test_layout_feedback,
+        .feedback_destroy_observer = message_test_layout_feedback,
+        .context = test,
+    });
+    test->application = (struct application) {.pid = 12345, .psn = {.lowLongOfPSN = 555}};
+    for (unsigned i = 0; i < array_count(test->windows); ++i) {
+        struct window *window = &test->windows[i];
+        window->application = &test->application;
+        window->id = 12300 + i;
+        window->id_ptr = &window->id;
+        if (!window_manager_add_window(&g_window_manager, window) ||
+            !table_try_add(&g_window_manager.managed_window, &window->id, &test->view)) return false;
+    }
+    struct window_node *root = test->view.root = legacy_allocation_calloc(1, sizeof(*root));
+    if (!root) return false;
+    root->left = legacy_allocation_calloc(1, sizeof(*root->left));
+    root->right = legacy_allocation_calloc(1, sizeof(*root->right));
+    if (!root->left || !root->right) return false;
+    root->split = SPLIT_Y;
+    root->ratio = test->view.split_ratio;
+    *root->left = (struct window_node) {
+        .parent = root, .window_count = 2,
+        .window_list = {test->windows[0].id, test->windows[1].id},
+        .window_order = {test->windows[1].id, test->windows[0].id},
+    };
+    *root->right = (struct window_node) {
+        .parent = root, .window_count = 1,
+        .window_list = {test->windows[2].id}, .window_order = {test->windows[2].id},
+    };
+    view_update(&test->view);
+    return true;
+}
+
+static enum layout_history_result message_test_layout_live_space(uint64_t sid, const char *uuid)
+{
+    return sid && uuid[0] ? LAYOUT_HISTORY_OK : LAYOUT_HISTORY_UNAVAILABLE;
+}
+
+static enum layout_history_result message_test_layout_live_window(uint64_t sid, const struct layout_history_window *identity)
+{
+    return sid && identity->wid && identity->pid > 0 ? LAYOUT_HISTORY_OK : LAYOUT_HISTORY_UNAVAILABLE;
+}
+
+static enum layout_history_result message_test_layout_unavailable(uint64_t sid, const char *uuid)
+{
+    (void) sid; (void) uuid;
+    return LAYOUT_HISTORY_UNAVAILABLE;
+}
+
+static void message_test_layout_animate(struct window_capture *captures, int count)
+{
+    (void) captures; (void) count;
+}
+
+static uint64_t message_test_layout_window_space(uint32_t wid)
+{
+    return wid ? message_test_layout_history_active() : 0;
+}
+
+static bool message_test_layout_is_user(uint64_t sid)
+{
+    return sid == message_test_layout_history_active();
+}
+
+/* The existing layout transaction has its own coverage. Use a deterministic
+ * replacement here to exercise the actual runtime ownership writer and parser. */
+static bool message_test_layout_set_stack(void *manager, void *target, int layout)
+{
+    struct view *view = target;
+    if (manager != &g_space_manager || layout != VIEW_STACK || view->layout != VIEW_BSP) return false;
+    struct window_node *root = legacy_allocation_calloc(1, sizeof(*root));
+    if (!root) return false;
+    root->window_count = 3;
+    root->window_list[0] = view->root->left->window_list[0];
+    root->window_list[1] = view->root->left->window_list[1];
+    root->window_list[2] = view->root->right->window_list[0];
+    memcpy(root->window_order, root->window_list, sizeof(root->window_order));
+    layout_history_release_tree(view->root);
+    view->root = root;
+    view->layout = VIEW_STACK;
+    return true;
+}
+
+static CFStringRef message_test_layout_parent(int cid, uint64_t sid)
+{
+    return CFRetain(CFSTR("00000000-0000-0000-0000-000000000007"));
+}
+
+#define MESSAGE_TEST_LAYOUT_FIXTURE \
+    TEST_OVERRIDE(test_space_platform.copy_space_display, message_test_layout_parent); \
+    struct message_test_layout fixture __attribute__((cleanup(message_test_layout_destroy))) = {0}; \
+    bool initialized = message_test_layout_init(&fixture); \
+    TEST_CHECK(initialized, true); \
+    if (!initialized) return false; \
+    TEST_OVERRIDE(message_space_active, message_test_layout_history_active); \
+    TEST_OVERRIDE(layout_history_live_space, message_test_layout_live_space); \
+    TEST_OVERRIDE(layout_history_live_window, message_test_layout_live_window); \
+    TEST_OVERRIDE(window_manager_test_animate_observer, message_test_layout_animate); \
+    TEST_OVERRIDE(window_test_space_for_id, message_test_layout_window_space); \
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
+
+TEST_FUNC(message_layout_history_round_trip_uses_current_bounds_and_managed_owners,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    view->root->left->zoom = view->root;
+    view->insertion_point = fixture.windows[0].id;
+    view->root->left->insert_dir = DIR_WEST;
+    view->root->left->split = SPLIT_Y;
+    view->root->left->child = CHILD_FIRST;
+    struct bucket **managed = g_window_manager.managed_window.buckets;
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_X);
+    TEST_CHECK(view->root->left->window_list[0], fixture.windows[2].id);
+    TEST_CHECK(view->root->right->zoom, view->root);
+
+    TEST_OVERRIDE(window_manager_test_focused_window, &fixture.windows[0]);
+    struct hotkey_action ratio = {
+        .type = HOTKEY_ACTION_CHANGE_WINDOW_RATIO, .data.change_window_ratio.delta = 0.1f,
+    };
+    TEST_CHECK(hotkey_execute_action(&ratio), true);
+    TEST_CHECK(fabsf(view->root->ratio - 0.79f) < 0.001f, true);
+    fixture.area = (struct area) {.x = 700.0f, .y = 30.0f, .w = 700.0f, .h = 400.0f};
+    TEST_CHECK(window_node_make_window_order_head(view->root->right, fixture.windows[0].id), true);
+
+    struct hotkey_action hotkey_undo = { .type = HOTKEY_ACTION_YABAI_COMMAND };
+    const char wire[] = "space\0--undo\0";
+    memcpy(hotkey_undo.data.yabai_command.bytes, wire, sizeof(wire));
+    hotkey_undo.data.yabai_command.length = sizeof(wire);
+    TEST_CHECK(hotkey_execute_action(&hotkey_undo), true);
+    TEST_CHECK(fabsf(view->root->ratio - 0.69f) < 0.001f, true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_Y);
+    TEST_CHECK(view->root->ratio, 0.31f);
+    TEST_CHECK(view->root->left->window_list[0], fixture.windows[0].id);
+    TEST_CHECK(view->root->left->window_order[0], fixture.windows[1].id);
+    TEST_CHECK(view->root->left->zoom, view->root);
+    TEST_CHECK(view->root->left->insert_dir, DIR_WEST);
+    TEST_CHECK(view->root->left->child, CHILD_FIRST);
+    TEST_CHECK(view->root->left->area.x, 700.0f);
+    TEST_CHECK(view->root->left->area.w, truncf((700.0f - 8.0f) * 0.31f));
+    TEST_CHECK(view->insertion_point, fixture.windows[0].id);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed);
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &fixture.windows[1]), view);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(fabsf(view->root->ratio - 0.79f) < 0.001f, true);
+});
+
+TEST_FUNC(message_layout_history_preflight_failure_keeps_root_geometry_and_cursor,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *live_root = fixture.view.root;
+    unsigned updates = fixture.updates, flushes = fixture.flushes;
+    size_t outstanding = legacy_allocation_test_outstanding();
+    TEST_OVERRIDE(layout_history_live_space, message_test_layout_unavailable);
+    TEST_CHECK(message_test_layout_history_response(undo, "could not be verified"), true);
+    TEST_RESTORE(layout_history_live_space);
+    TEST_OVERRIDE(g_temp_storage.used, g_temp_storage.size);
+    TEST_CHECK(message_test_layout_history_response(undo, "could not allocate a replacement layout"), true);
+    TEST_RESTORE(g_temp_storage.used);
+    for (size_t i = 1; i <= 3; ++i) {
+        legacy_allocation_test_fail_at(i);
+        TEST_CHECK(message_test_layout_history_response(undo, "could not allocate a replacement layout"), true);
+        legacy_allocation_test_reset();
+        TEST_CHECK(fixture.view.root, live_root);
+        TEST_CHECK(fixture.updates, updates);
+        TEST_CHECK(fixture.flushes, flushes);
+        TEST_CHECK(legacy_allocation_test_outstanding(), outstanding);
+        TEST_CHECK(message_test_layout_history_response(redo, "no layout history to redo"), true);
+    }
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+
+    /* Same WIDs and tree, different process lifetime. */
+    live_root = fixture.view.root;
+    ++fixture.application.psn.lowLongOfPSN;
+    TEST_CHECK(message_test_layout_history_response(undo, "layout history is stale"), true);
+    TEST_CHECK(fixture.view.root, live_root);
+    --fixture.application.psn.lowLongOfPSN;
+    TEST_CHECK(message_test_layout_history_response(undo, "no layout history to undo"), true);
+});
+
+TEST_FUNC(message_layout_history_redo_survives_noop_but_not_new_edit,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char rotate[] = "--rotate\0" "90\0";
+    char rotate_invalid[] = "--rotate\0" "45\0";
+    char equalize[] = "--equalize\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    char invalid_undo[] = "--undo\0trailing\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(invalid_undo, "does not take arguments"), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(equalize, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate_invalid, "unknown value '45'"), true);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    window_manager_toggle_window_zoom_parent(&g_window_manager, &fixture.windows[2]);
+    TEST_CHECK(fixture.view.root->right->zoom, fixture.view.root);
+    TEST_CHECK(message_test_layout_history_response(redo, "no layout history to redo"), true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->right->zoom == NULL, true);
+
+    /* Editing still succeeds on allocation failure, but cannot bridge an unrecorded edit. */
+    legacy_allocation_test_fail_at(1);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    legacy_allocation_test_reset();
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+    TEST_CHECK(message_test_layout_history_response(undo, "no layout history to undo"), true);
+    TEST_CHECK(message_test_layout_history_response(redo, "no layout history to redo"), true);
+});
+
+TEST_FUNC(message_layout_history_rejects_unrepresented_or_retired_inventory_and_bounds_depth,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    for (unsigned i = 0; i < LAYOUT_HISTORY_DEPTH + 3; ++i) {
+        TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    }
+    for (unsigned i = 0; i < LAYOUT_HISTORY_DEPTH; ++i) {
+        TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    }
+    TEST_CHECK(message_test_layout_history_response(undo, "no layout history to undo"), true);
+
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = fixture.view.root;
+    uint32_t extra = 54321;
+    TEST_CHECK(table_try_add(&g_window_manager.managed_window, &extra, &fixture.view), true);
+    TEST_CHECK(message_test_layout_history_response(undo, "layout history is stale"), true);
+    TEST_CHECK(fixture.view.root, root);
+    table_remove(&g_window_manager.managed_window, &extra);
+
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    window_manager_remove_window(&g_window_manager, fixture.windows[0].id);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &fixture.windows[0]), true);
+    TEST_CHECK(message_test_layout_history_response(undo, "no layout history to undo"), true);
+});
+
+TEST_FUNC(message_layout_history_reversible_tiled_mode_restores_layout_ownership,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    TEST_OVERRIDE(declarative_runtime_operation_ops.space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(declarative_runtime_operation_ops.set_layout_for_view, message_test_layout_set_stack);
+    char stack[] = "--layout\0stack\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(stack, NULL), true);
+    TEST_CHECK(fixture.view.layout, VIEW_STACK);
+    TEST_CHECK(fixture.view.root->window_count, 3);
+    TEST_CHECK(view_check_flag(&fixture.view, VIEW_LAYOUT), VIEW_LAYOUT);
+    TEST_CHECK(fixture.view.runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].present, true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.layout, VIEW_BSP);
+    TEST_CHECK(fixture.view.root->left && fixture.view.root->right, true);
+    TEST_CHECK(fixture.view.root->left->window_order[0], fixture.windows[1].id);
+    TEST_CHECK(view_check_flag(&fixture.view, VIEW_LAYOUT), 0);
+    TEST_CHECK(fixture.view.runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].present, false);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(fixture.view.layout, VIEW_STACK);
+    TEST_CHECK(fixture.view.root->window_count, 3);
+    TEST_CHECK(fixture.view.runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer, VIEW_STACK);
+    TEST_CHECK(fixture.view.runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].source, DECLARATIVE_SETTING_RUNTIME_SPACE);
+});
+
+static uint32_t *message_test_weighted_tracks_inventory(uint64_t *sids, int sid_count, int cid,
+                                                        int *count, bool mode, bool *succeeded)
+{
+    static uint32_t reversed[] = { 12302, 12301, 12300 };
+    *succeeded = sid_count == 1 && message_test_layout_is_user(*sids);
+    *count = *succeeded ? (int) array_count(reversed) : 0;
+    return reversed;
+}
+
+static CFArrayRef message_test_weighted_tracks_not_sticky(int cid, int selector, CFArrayRef windows)
+{
+    return NULL;
+}
+
+static bool message_test_weighted_tracks_transport(char *message, size_t length)
+{
+    (void) message; (void) length;
+    return true;
+}
+
+static uint32_t *message_test_layout_single_inventory(uint64_t *sids, int sid_count, int cid,
+                                                      int *count, bool mode, bool *succeeded)
+{
+    static uint32_t wid = 12300;
+    *succeeded = sid_count == 1 && message_test_layout_is_user(*sids);
+    *count = *succeeded ? 1 : 0;
+    return &wid;
+}
+
+TEST_FUNC(message_layout_history_does_not_cross_layout_policy_or_inventory_changes,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    TEST_OVERRIDE(declarative_runtime_operation_ops.space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_window_list, message_test_layout_single_inventory);
+    TEST_OVERRIDE(space_manager_test_active_space_id, view->sid);
+    TEST_OVERRIDE(scripting_addition_transport, message_test_weighted_tracks_transport);
+    TEST_OVERRIDE(test_space_platform.copy_window_spaces, message_test_weighted_tracks_not_sticky);
+    TEST_OVERRIDE(g_space_manager.layout, VIEW_BSP);
+    TEST_SAVE(g_declarative_runtime_state);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(g_window_manager.disable_window_sublayer_auto, true);
+    fixture.windows[0].is_root = true;
+    window_set_rule_flag(&fixture.windows[0], WINDOW_RULE_MANAGED);
+    for (unsigned i = 1; i < array_count(fixture.windows); ++i) {
+        table_remove(&g_window_manager.managed_window, &fixture.windows[i].id);
+    }
+    layout_history_release_tree(view->root->left);
+    layout_history_release_tree(view->root->right);
+    *view->root = (struct window_node) { .window_count = 1, .window_list = {12300}, .window_order = {12300} };
+
+    struct declarative_value floating = { .present = true, .enumeration = VIEW_FLOAT };
+    struct declarative_value stack = { .present = true, .enumeration = VIEW_STACK };
+    char command[] = "--layout\0stack\0";
+    TEST_CHECK(message_test_layout_history_response(command, NULL), true);
+    TEST_CHECK(layout_history_find_journal(view->sid) != NULL, true);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &floating, 0), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(view->layout, VIEW_STACK);
+    struct window_node *root = view->root;
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(view->layout, VIEW_STACK);
+    TEST_CHECK(view_check_flag(view, VIEW_LAYOUT), VIEW_LAYOUT);
+
+    TEST_CHECK(layout_history_set_space_layout(view->sid, VIEW_BSP), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(layout_history_set_space_layout(view->sid, VIEW_STACK), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(layout_history_find_journal(view->sid) != NULL, true);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &floating, view->sid), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(g_window_manager.managed_window.count, 0);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &stack, view->sid), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(g_window_manager.managed_window.count, 1);
+    root = view->root;
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(view->layout, VIEW_STACK);
+});
+
+TEST_FUNC(weighted_tracks_window_query_stack_index_is_local_to_overflow,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    if (!message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK)) return false;
+    fixture.view.layout = VIEW_COLUMNS;
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    const char *expected[] = { "{\n\t\"stack-index\":0\n}", "{\n\t\"stack-index\":1\n}", "{\n\t\"stack-index\":2\n}" };
+    for (size_t i = 0; i < array_count(fixture.windows); ++i) {
+        char *output = NULL;
+        size_t length = 0;
+        FILE *response = open_memstream(&output, &length);
+        if (!response) return false;
+        window_serialize(response, &fixture.windows[i], WINDOW_PROPERTY_STACK_INDEX);
+        fclose(response);
+        TEST_CHECK(strcmp(output, expected[i]), 0);
+        free(output);
+    }
+})
+
+TEST_FUNC(weighted_tracks_mouse_swap_keeps_focus_recency_and_records_slots,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    if (!message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK)) return false;
+    struct view *view = &fixture.view;
+    view->layout = VIEW_COLUMNS;
+    struct window *first = &fixture.windows[0], *last = &fixture.windows[2];
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    g_window_manager.focused_window_id = first->id;
+    unsigned updates = fixture.updates;
+    TEST_CHECK(mouse_drop_action_swap(&g_window_manager, view, view->root, first, view, view->root, last), true);
+    TEST_CHECK(fixture.updates, updates + 1);
+    TEST_CHECK(view->root->window_list[0], last->id);
+    TEST_CHECK(view->root->window_list[2], first->id);
+    TEST_CHECK(view_track_top_window(view, 1), first->id);
+
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->window_list[0], first->id);
+    TEST_CHECK(view->root->window_list[2], last->id);
+})
+
+TEST_FUNC(weighted_tracks_slot_edits_and_undo_preserve_overflow_focus,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    if (!message_test_layout_set_stack(&g_space_manager, view, VIEW_STACK)) return false;
+    view->layout = VIEW_COLUMNS;
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    struct window *a = &fixture.windows[0], *b = &fixture.windows[1], *c = &fixture.windows[2];
+    g_window_manager.focused_window_id = a->id;
+    TEST_CHECK(window_node_make_window_order_head(view->root, b->id), true);
+    TEST_CHECK(window_node_make_window_order_head(view->root, a->id), true);
+    TEST_CHECK(window_manager_swap_window(&g_space_manager, &g_window_manager, b, c), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(view->root->window_list[1], c->id);
+    TEST_CHECK(view_track_top_window(view, 1), b->id);
+    g_window_manager.focused_window_id = c->id;
+    TEST_CHECK(window_node_make_window_order_head(view->root, c->id), true);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view->root->window_list[1], b->id);
+    TEST_CHECK(view_track_top_window(view, 1), c->id);
+    TEST_CHECK(window_node_make_window_order_head(view->root, b->id), true);
+    g_window_manager.focused_window_id = b->id;
+    TEST_CHECK(layout_history_step(view->sid, true), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view->root->window_list[1], c->id);
+    TEST_CHECK(view_track_top_window(view, 1), b->id);
+})
+
+TEST_FUNC(weighted_tracks_reject_explicit_cross_space_stack_without_mutation,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    if (!message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK)) return false;
+    struct view *destination = &fixture.view;
+    struct window *incoming = &fixture.windows[2];
+    struct window_node source_root = { .window_count = 1, .window_list = { incoming->id }, .window_order = { incoming->id } };
+    struct view source = { .sid = destination->sid + 1, .layout = VIEW_BSP, .root = &source_root };
+    destination->root->window_count = 2;
+    TEST_OVERRIDE(g_window_manager.disable_window_sublayer_auto, true);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(declarative_installed.has_scaffold, false);
+    TEST_OVERRIDE(scripting_addition_transport, message_test_weighted_tracks_transport);
+    const struct window_node original_source = source_root, original_destination = *destination->root;
+    const enum view_type layouts[] = { VIEW_COLUMNS, VIEW_ROWS, VIEW_BSP, VIEW_STACK };
+    for (size_t i = 0; i < array_count(layouts); ++i) {
+        source_root = original_source;
+        *destination->root = original_destination;
+        TEST_CHECK(table_replace(&g_window_manager.managed_window, &incoming->id, &source), true);
+        destination->layout = layouts[i];
+        char message[] = "12300\0--stack\0" "12302\0";
+        char *output = NULL;
+        size_t length = 0;
+        FILE *rsp = open_memstream(&output, &length);
+        if (!rsp) return false;
+        handle_domain_window(rsp, message_test_token("window"), message);
+        fclose(rsp);
+        if (view_layout_is_tracks(destination->layout)) {
+            TEST_CHECK(strstr(output, "columns and rows only stack overflow automatically") != NULL, true);
+            TEST_CHECK(memcmp(&source_root, &original_source, sizeof(source_root)), 0);
+            TEST_CHECK(memcmp(destination->root, &original_destination, sizeof(*destination->root)), 0);
+            TEST_CHECK(window_manager_find_managed_window(&g_window_manager, incoming), &source);
+        } else {
+            TEST_CHECK(length, 0UL);
+            TEST_CHECK(source_root.window_count, 0);
+            TEST_CHECK(destination->root->window_count, 3);
+            TEST_CHECK(window_manager_find_managed_window(&g_window_manager, incoming), destination);
+        }
+        free(output);
+    }
+})
+
+TEST_FUNC(weighted_tracks_cli_native_actions_focus_and_history_use_live_settings,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    struct window *first = &fixture.windows[0], *second = &fixture.windows[1], *last = &fixture.windows[2];
+    TEST_OVERRIDE(declarative_runtime_operation_ops.space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_window_list, message_test_weighted_tracks_inventory);
+    TEST_OVERRIDE(space_manager_test_active_space_id, view->sid);
+    TEST_OVERRIDE(scripting_addition_transport, message_test_weighted_tracks_transport);
+    TEST_OVERRIDE(test_space_platform.copy_window_spaces, message_test_weighted_tracks_not_sticky);
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2, .weights.values = { 3, 1 } }));
+    for (size_t i = 0; i < array_count(fixture.windows); ++i) {
+        fixture.windows[i].is_root = true;
+        window_set_rule_flag(&fixture.windows[i], WINDOW_RULE_MANAGED);
+    }
+    char columns[] = "--layout\0columns\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(columns, NULL), true);
+    TEST_CHECK(view->layout, VIEW_COLUMNS);
+    if (view->layout != VIEW_COLUMNS) return false;
+    TEST_CHECK(view->root->window_count, 3);
+    const uint32_t membership[] = { first->id, second->id, last->id };
+    TEST_CHECK(memcmp(view->root->window_list, membership, sizeof(membership)), 0);
+    TEST_CHECK(view->root->window_area[0].w, 594.0f);
+    TEST_CHECK(view->root->window_area[1].w, 198.0f);
+    TEST_CHECK(window_manager_find_largest_managed_window(&g_space_manager, &g_window_manager), first);
+    TEST_CHECK(window_manager_find_smallest_managed_window(&g_space_manager, &g_window_manager), second);
+    TEST_CHECK(window_manager_find_closest_managed_window_in_direction(&g_window_manager, first, DIR_EAST), second);
+    TEST_CHECK(window_manager_find_closest_managed_window_in_direction(&g_window_manager, first, DIR_NORTH), NULL);
+    TEST_CHECK(window_manager_find_next_window_in_stack(&g_space_manager, &g_window_manager, first), NULL);
+    TEST_CHECK(window_manager_find_next_window_in_stack(&g_space_manager, &g_window_manager, second), last);
+    TEST_CHECK(window_manager_find_first_window_in_stack(&g_space_manager, &g_window_manager, last), second);
+
+    unsigned updates = fixture.updates, flushes = fixture.flushes;
+    TEST_OVERRIDE(g_mouse_state.ffm_window_id, last->id);
+    window_did_receive_focus(&g_window_manager, &g_mouse_state, last);
+    // Exercise the inventory pass queued by focus, not only the callback.
+    uint32_t present[] = { first->id, second->id, last->id };
+    TEST_CHECK(window_manager_reconcile_windows_on_space(&g_window_manager, view, present, 3, true), true);
+    TEST_CHECK(fixture.updates, updates);
+    TEST_CHECK(fixture.flushes, flushes);
+    TEST_CHECK(memcmp(view->root->window_list, membership, sizeof(membership)), 0);
+    TEST_CHECK(window_manager_find_closest_managed_window_in_direction(&g_window_manager, first, DIR_EAST), last);
+    TEST_CHECK(window_manager_find_recent_window_in_stack(&g_space_manager, &g_window_manager, last), second);
+
+    struct hotkey_action rows = { .type = HOTKEY_ACTION_SET_SPACE_LAYOUT, .data.set_space_layout.layout = HOTKEY_SPACE_LAYOUT_ROWS };
+    TEST_CHECK(hotkey_execute_action(&rows), true);
+    TEST_CHECK(view->layout, VIEW_ROWS);
+    TEST_CHECK(view->root->window_area[0].h, 369.0f);
+    TEST_CHECK(window_manager_find_closest_managed_window_in_direction(&g_window_manager, first, DIR_SOUTH), last);
+    TEST_CHECK(window_manager_find_closest_managed_window_in_direction(&g_window_manager, first, DIR_EAST), NULL);
+    TEST_CHECK(memcmp(view->root->window_list, membership, sizeof(membership)), 0);
+
+    /* Undo/redo realizes the logical layout at current bounds and weights. */
+    fixture.area.w = 1008.0f;
+    struct view_track_settings tracks = { .limit = 2, .weights.values = { 1, 1 } };
+    space_manager_set_track_settings(&g_space_manager, &tracks, true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->layout, VIEW_COLUMNS);
+    TEST_CHECK(view->root->window_area[0].w, 500.0f);
+    TEST_CHECK(view->root->window_area[2].x, 508.0f);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(view->layout, VIEW_ROWS);
+    TEST_CHECK(view->root->window_area[2].y, 254.0f);
+    TEST_CHECK(window_manager_find_managed_window(&g_window_manager, last), view);
+
+    struct hotkey_action cycle = { .type = HOTKEY_ACTION_CYCLE_SPACE_LAYOUT };
+    const enum view_type legacy_cycle[] = { VIEW_BSP, VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL, VIEW_BSP };
+    for (size_t i = 0; i < array_count(legacy_cycle); ++i) {
+        TEST_CHECK(hotkey_execute_action(&cycle), true);
+        TEST_CHECK(view->layout, legacy_cycle[i]);
+    }
+})
+
+TEST_FUNC(message_layout_history_records_split_resize_insert_swap_and_warp,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    struct window *a = &fixture.windows[0], *c = &fixture.windows[2];
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    window_manager_toggle_window_zoom_fullscreen(&g_window_manager, c);
+    TEST_CHECK(view->root->right->zoom, view->root);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->right->zoom == NULL, true);
+
+    space_manager_toggle_window_split(&g_space_manager, c);
+    TEST_CHECK(view->root->split, SPLIT_X);
+    TEST_CHECK(layout_history_resize_window(c, HANDLE_TOP, 0.0f, 50.0f), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(fabsf(view->root->ratio - 0.41f) < 0.001f, true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->ratio, 0.31f);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_Y);
+
+    TEST_CHECK(window_manager_set_window_insertion(&g_space_manager, a, DIR_EAST), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(view->root->left->insert_dir, DIR_EAST);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->left->insert_dir, 0);
+    TEST_CHECK(view->insertion_point, 0U);
+
+    TEST_CHECK(window_manager_swap_window(&g_space_manager, &g_window_manager, a, c), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(view->root->left->window_list[0], c->id);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->left->window_list[0], a->id);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(view->root->left->window_list[0], c->id);
+    TEST_CHECK(window_manager_warp_window(&g_space_manager, &g_window_manager, c, a), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(view->root->left->window_list[0], a->id);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->left->window_list[0], c->id);
+});
+
+static uint64_t message_test_layout_reconnected_space(void)
+{
+    return message_test_layout_history_active() + 1;
+}
+
+TEST_FUNC(message_layout_history_named_snapshot_recovers_on_reconnected_space,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    char snapshot[] = "--snapshot\0before-dock\0";
+    char restore[] = "--restore\0before-dock\0";
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_X);
+
+    table_remove(&g_space_manager.view, &view->sid);
+    layout_history_clear_space(view->sid);
+    view->sid = message_test_layout_reconnected_space();
+    TEST_CHECK(table_try_add(&g_space_manager.view, &view->sid, view), true);
+    fixture.area = (struct area) {.x = -1200.0f, .w = 1000.0f, .h = 700.0f};
+    TEST_OVERRIDE(message_space_active, message_test_layout_reconnected_space);
+    view_set_flag(view, VIEW_LAYOUT);
+    view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_SPACE, .value.integer = VIEW_BSP,
+    };
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_Y);
+    TEST_CHECK(view->root->ratio, 0.31f);
+    TEST_CHECK(view->root->left->area.x, -1200.0f);
+    TEST_CHECK(view->root->left->window_order[0], fixture.windows[1].id);
+    TEST_CHECK(view_check_flag(view, VIEW_LAYOUT), VIEW_LAYOUT);
+    TEST_CHECK(view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].present, true);
+
+    /* Explicit recovery also reflows an identical logical layout, without
+     * creating another undo entry. */
+    fixture.area.x = 800.0f;
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(view->root->left->area.x, 800.0f);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_X);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_rejects_invalid_names_and_trailing_tokens,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char missing[] = "--snapshot\0";
+    char invalid[] = "--snapshot\0../oops\0";
+    char extra[] = "--snapshot\0safe-name\0--undo\0";
+    char restore[] = "--restore\0safe-name\0";
+    TEST_CHECK(message_test_layout_history_response(missing, "invalid snapshot name"), true);
+    TEST_CHECK(message_test_layout_history_response(invalid, "invalid snapshot name"), true);
+    TEST_CHECK(message_test_layout_history_response(extra, "takes exactly one name"), true);
+    TEST_CHECK(message_test_layout_history_response(restore, "no named layout snapshot"), true);
+});
+
+static enum layout_history_result message_test_layout_window_moved(uint64_t sid, const struct layout_history_window *identity)
+{
+    (void) sid;
+    return identity->wid == 12301 ? LAYOUT_HISTORY_STALE : LAYOUT_HISTORY_OK;
+}
+
+static struct area message_test_layout_bounds(struct view *view, void *context)
+{
+    return ((struct message_test_layout *) context)->area;
+}
+
+TEST_FUNC(message_layout_history_defers_frame_writes_when_fit_bounds_disappear,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_STACK);
+    view_test_platform_ops.update_windows = NULL;
+    view_test_platform_ops.bsp_root_area = message_test_layout_bounds;
+    fixture.area = (struct area) {0};
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view_is_invalid(&fixture.view), true);
+    TEST_CHECK(view_is_dirty(&fixture.view), true);
+    fixture.area = (struct area) {0, 0, 1000, 700};
+    event_loop_flush_active_view(&fixture.view);
+    TEST_CHECK(view_is_dirty(&fixture.view), false);
+    TEST_CHECK(fixture.view.root->area.w, 1000.0f);
+});
+
+TEST_FUNC(message_layout_history_retires_unverified_ax_replacements,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    TEST_OVERRIDE(window_manager_test_window_observe, stale_ref_test_observe);
+    TEST_OVERRIDE(window_manager_test_window_unobserve, stale_ref_test_unobserve);
+    TEST_SAVE(stale_ref_test_observe_calls);
+    TEST_SAVE(stale_ref_test_unobserve_calls);
+    struct window *member = &fixture.windows[0];
+    member->ref = (AXUIElementRef) CFRetain(CFSTR("original"));
+    struct view *view = &fixture.view;
+    TEST_CHECK(layout_history_take_snapshot(view->sid, "before"), LAYOUT_HISTORY_OK);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_CHECK(window_manager_replace_window_ref(&g_window_manager, member,
+               (AXUIElementRef) CFRetain(CFSTR("replacement"))), true);
+    TEST_CHECK(layout_history_restore_snapshot(view->sid, "before"), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    CFRelease(member->ref);
+});
+
+TEST_FUNC(message_layout_history_stale_frame_never_rebinds_with_exact_scratch_budget,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct window *member = &fixture.windows[0];
+    TEST_OVERRIDE(stale_ref_test_old, (AXUIElementRef) CFSTR("original"));
+    TEST_OVERRIDE(stale_ref_test_fresh, (AXUIElementRef) CFSTR("replacement"));
+    member->ref = (AXUIElementRef) CFRetain(stale_ref_test_old);
+    TEST_OVERRIDE(stale_ref_test_window_id, member->id);
+    TEST_OVERRIDE(stale_ref_test_set_calls, 0);
+    TEST_OVERRIDE(stale_ref_test_observe_calls, 0);
+    TEST_SAVE(stale_ref_test_unobserve_calls);
+    TEST_OVERRIDE(window_manager_test_application_window_list, stale_ref_test_window_list);
+    TEST_OVERRIDE(window_manager_test_ax_window_id, stale_ref_test_id);
+    TEST_OVERRIDE(window_manager_test_window_observe, stale_ref_test_observe);
+    TEST_OVERRIDE(window_manager_test_window_unobserve, stale_ref_test_unobserve);
+    TEST_OVERRIDE(window_manager_test_set_attribute_value, stale_ref_test_set_attribute);
+    TEST_OVERRIDE(window_manager_test_enhanced_ui_enabled, eui_test_enabled);
+    TEST_SAVE(eui_test_reads);
+    TEST_OVERRIDE(eui_test_enabled_app, (AXUIElementRef) CFSTR("other"));
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_OVERRIDE(window_manager_test_animate_observer, window_manager_set_window_frames);
+    TEST_SAVE(g_temp_storage);
+    uint64_t start = g_temp_storage.used;
+    struct window_capture *probe = NULL;
+    TEST_CHECK(ts_buf_try_fit(probe, 3), true);
+    g_temp_storage.size = g_temp_storage.used;
+    g_temp_storage.used = start;
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(g_temp_storage.used, g_temp_storage.size);
+    TEST_CHECK(stale_ref_test_set_calls, 9);
+    TEST_CHECK(stale_ref_test_observe_calls, 0);
+    TEST_CHECK(member->ref == stale_ref_test_old, true);
+    TEST_CHECK(view_is_dirty(&fixture.view) != 0, true);
+    TEST_RESTORE(g_temp_storage);
+
+    /* Ordinary edits may repair the element between capture and record.
+     * Neither the original journal nor the edit in flight may cross this. */
+    view_test_platform_ops.flush_windows = NULL;
+    TEST_CHECK(space_manager_rotate_space(&g_space_manager, fixture.view.sid, 90), true);
+    TEST_CHECK(stale_ref_test_observe_calls, 1);
+    TEST_CHECK(member->ref == stale_ref_test_fresh, true);
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_EMPTY);
+    CFRelease(member->ref);
+});
+
+static AXError message_test_history_invalid_element(AXUIElementRef ref, uint32_t *wid)
+{
+    *wid = 0;
+    return kAXErrorInvalidUIElement;
+}
+
+TEST_FUNC(message_layout_history_validates_ax_identity_before_publishing_root,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    TEST_CHECK(layout_history_take_snapshot(view->sid, "saved"), LAYOUT_HISTORY_OK);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_OVERRIDE(layout_history_live_window, layout_history_verify_window);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, message_test_weighted_tracks_not_sticky);
+    fixture.windows[0].ref = (AXUIElementRef) CFSTR("invalid-window");
+    TEST_OVERRIDE(window_manager_test_ax_window_id_status, message_test_history_invalid_element);
+    TEST_CHECK(layout_history_restore_snapshot(view->sid, "saved"), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+    TEST_RESTORE(window_manager_test_ax_window_id_status);
+    TEST_OVERRIDE(window_manager_test_ax_window_id, stale_ref_test_id);
+    TEST_OVERRIDE(stale_ref_test_window_id, fixture.windows[1].id);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_requires_matching_live_space_and_windows,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    char snapshot[] = "--snapshot\0same-space\0";
+    char restore[] = "--restore\0same-space\0";
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_OVERRIDE(view->uuid, CFSTR("F1004321-4321-1234-ABCD-000000000001"));
+    TEST_CHECK(message_test_layout_history_response(restore, "no named layout snapshot"), true);
+    TEST_RESTORE(view->uuid);
+    TEST_OVERRIDE(layout_history_live_window, message_test_layout_window_moved);
+    TEST_CHECK(message_test_layout_history_response(restore, "window inventory is stale"), true);
+    TEST_RESTORE(layout_history_live_window);
+    TEST_OVERRIDE(view->scaffold_fingerprint, 1);
+    TEST_CHECK(message_test_layout_history_response(restore, "same layout mode and scaffold"), true);
+    TEST_RESTORE(view->scaffold_fingerprint);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+
+    /* Reusing an ID (even within the same application lifetime) must not
+     * attach an old snapshot to the new window. */
+    window_manager_remove_window(&g_window_manager, fixture.windows[1].id);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &fixture.windows[1]), true);
+    TEST_CHECK(message_test_layout_history_response(restore, "window inventory is stale"), true);
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_replacement_and_restore_are_atomic,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char snapshot[] = "--snapshot\0checkpoint\0";
+    char restore[] = "--restore\0checkpoint\0";
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = fixture.view.root;
+    size_t outstanding = legacy_allocation_test_outstanding();
+
+    legacy_allocation_test_fail_at(1);
+    TEST_CHECK(message_test_layout_history_response(snapshot, "could not allocate snapshot storage"), true);
+    legacy_allocation_test_reset();
+    TEST_CHECK(legacy_allocation_test_outstanding(), outstanding);
+    for (size_t i = 1; i <= 4; ++i) {
+        legacy_allocation_test_fail_at(i);
+        TEST_CHECK(message_test_layout_history_response(restore, "could not allocate a replacement layout"), true);
+        legacy_allocation_test_reset();
+        TEST_CHECK(fixture.view.root, root);
+        TEST_CHECK(fixture.view.root->split, SPLIT_X);
+        TEST_CHECK(legacy_allocation_test_outstanding(), outstanding);
+    }
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_bound_never_evicts_a_live_checkpoint,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "recovery-%u", i);
+        TEST_CHECK(layout_history_take_snapshot(fixture.view.sid, name), LAYOUT_HISTORY_OK);
+    }
+    char extra[] = "--snapshot\0one-more\0";
+    char replace[] = "--snapshot\0recovery-0\0";
+    char restore[] = "--restore\0recovery-0\0";
+    TEST_CHECK(message_test_layout_history_response(extra, "snapshot limit reached"), true);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(replace, NULL), true);
+    window_manager_remove_window(&g_window_manager, fixture.windows[1].id);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &fixture.windows[1]), true);
+    TEST_CHECK(message_test_layout_history_response(extra, NULL), true);
+});
+
+TEST_FUNC(message_layout_history_desktop_destruction_reclaims_only_deleted_space_snapshots,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    TEST_OVERRIDE(g_event_loop, ((struct event_loop) {0}));
+    TEST_OVERRIDE(g_display_manager, ((struct display_manager) { .current_display_id = 7 }));
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_fixture_postcommit);
+    TEST_OVERRIDE(g_space_manager.labels, NULL);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_SPACE_DESTROYED], NULL);
+    table_remove(&g_space_manager.view, &fixture.view.sid);
+    for (unsigned i = 0; i < array_count(fixture.windows); ++i) {
+        table_remove(&g_window_manager.managed_window, &fixture.windows[i].id);
+    }
+    struct view *deleted = topology_fixture_view(98);
+    struct view *detached = topology_fixture_view(99);
+    struct view *remapped = topology_fixture_view(10);
+    struct view *desktops[] = { deleted, detached, remapped };
+    for (unsigned i = 0; i < array_count(desktops); ++i) {
+        desktops[i]->layout = VIEW_BSP;
+        table_add(&g_space_manager.view, &desktops[i]->sid, desktops[i]);
+        TEST_CHECK(layout_history_take_snapshot(desktops[i]->sid, "saved"), LAYOUT_HISTORY_OK);
+    }
+    for (unsigned i = 3; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "empty-%u", i);
+        TEST_CHECK(layout_history_take_snapshot(98, name), LAYOUT_HISTORY_OK);
+    }
+    TEST_CHECK(layout_history_take_snapshot(10, "new"), LAYOUT_HISTORY_LIMIT);
+    detached->declarative_identity.parent_did = 8;
+    strlcpy(detached->declarative_identity.parent_display_uuid, "detached-display",
+            sizeof(detached->declarative_identity.parent_display_uuid));
+    detached->declarative_identity.fingerprint = declarative_space_identity_fingerprint(&detached->declarative_identity);
+    // Destruction can arrive before creation of 20 with the same UUID as 10.
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 10, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(layout_history_find_snapshot("space-A", "saved")->retired, false);
+    g_event_loop.topology_resync_pending = 1;
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 99, 0);
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 98, 0);
+    TEST_OVERRIDE(topology_fixture_fail_capture, true);
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+    TEST_CHECK(layout_history_snapshot_slot(), NULL);
+    topology_fixture_fail_capture = false;
+    TEST_CHECK(event_loop_consume_topology_resync(&g_event_loop), true);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), remapped);
+    TEST_CHECK(layout_history_find_snapshot("space-A", "saved")->retired, false);
+    TEST_CHECK(layout_history_find_snapshot("space-B", "saved")->retired, false);
+    TEST_CHECK(layout_history_find_snapshot("space-D", "saved")->retired, true);
+    TEST_CHECK(layout_history_take_snapshot(20, "new"), LAYOUT_HISTORY_OK);
+    table_for (struct view *owned, g_space_manager.view, {
+        view_destroy(owned);
+        legacy_allocation_free(owned);
+    })
+});
+
+#undef MESSAGE_TEST_LAYOUT_FIXTURE
+
 static bool message_test_parse_rule_grid(char *grid)
 {
     char buffer[256];
@@ -2429,6 +3441,214 @@ TEST_FUNC(message_keyboard_mode_query_is_strict_and_json_safe,
         hotkey_manager_install_config(NULL);
         declarative_config_destroy(model);
     }
+})
+
+static NSDictionary *message_test_keyboard_json(const char *wire, size_t length)
+{
+    char *message = malloc(length);
+    if (!message) return nil;
+    memcpy(message, wire, length);
+    char *output = NULL;
+    size_t size = 0;
+    FILE *response = open_memstream(&output, &size);
+    if (response) handle_message(response, message, length);
+    free(message);
+    NSDictionary *json = nil;
+    if (response && fclose(response) == 0 && size && output[0] != DAEMON_MESSAGE_FAILURE_MARKER) {
+        id object = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:output length:size] options:0 error:NULL];
+        if ([object isKindOfClass:[NSDictionary class]]) json = object;
+    }
+    free(output);
+    return json;
+}
+
+#define TEST_KEYBOARD_JSON(wire) message_test_keyboard_json(wire, sizeof(wire))
+
+TEST_FUNC(message_keyboard_inspector_explains_overrides_and_lists_loaded_bindings,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"h\",\"modifiers\":[\"ctrl\"],\"repeat\":false,\"cases\":["
+        "{\"application\":{\"name\":\"Rex Beta\"},\"window\":{\"title_prefix\":\"Settings - \"},"
+        "\"disposition\":\"consume\",\"transition\":\"resize\\\"mode\",\"action\":["
+        "{\"type\":\"focus_window\",\"direction\":\"west\",\"robust\":true},"
+        "{\"type\":\"yabai_command\",\"arguments\":[\"rule\",\"literal=\\\"a\\\\b\\n\"]}]},"
+        "{\"application\":{\"name\":\"Rex Beta\"},\"disposition\":\"pass_through\"},"
+        "{\"disposition\":\"consume_only\"}]}],"
+        "\"modes\":[{\"name\":\"resize\\\"mode\",\"capture_unbound\":true,\"timeout_ms\":400,\"bindings\":["
+        "{\"key\":\"escape\",\"cases\":[{\"disposition\":\"consume\",\"transition\":\"default\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "inspector.jsonc", &model, &error), true);
+    if (!model) return false;
+    hotkey_manager_install_config(&model->keyboard);
+    TEST_SAVE(hotkey_manager.front_pid);
+    TEST_SAVE(hotkey_manager.front_name);
+    TEST_SAVE(hotkey_manager.front_bundle_id);
+    TEST_SAVE(hotkey_manager.front_window_title);
+    hotkey_manager_set_frontmost(123, "com.example.rex", "Rex Beta");
+    hotkey_manager_update_focused_window_title(123, "Settings - PRIVATE-TITLE");
+
+    NSDictionary *list = TEST_KEYBOARD_JSON("keyboard\0--list\0");
+    TEST_CHECK([list[@"mode"] isEqual:@"default"], true);
+    TEST_CHECK([list[@"bindings"] count], 1U);
+    NSDictionary *binding = [list[@"bindings"] firstObject];
+    TEST_CHECK([binding[@"keycode"] unsignedIntValue], kVK_ANSI_H);
+    TEST_CHECK([binding[@"modifiers"] isEqual:@[@"ctrl"]], true);
+    NSArray *cases = binding[@"cases"];
+    TEST_CHECK([cases count], 3U);
+    NSDictionary *first = [cases firstObject];
+    TEST_CHECK([first[@"transition"] isEqual:@"resize\"mode"], true);
+    TEST_CHECK([first[@"window"][@"title_prefix"] isEqual:@"Settings - "], true);
+    NSDictionary *focus = [first[@"actions"] firstObject];
+    TEST_CHECK([focus[@"type"] isEqual:@"focus_window"], true);
+    TEST_CHECK([focus[@"direction"] isEqual:@"west"], true);
+    TEST_CHECK([focus[@"robust"] boolValue], true);
+    NSDictionary *command = [first[@"actions"] lastObject];
+    TEST_CHECK([command[@"arguments"] isEqual:(@[@"rule", @"literal=\"a\\b\n"])], true);
+
+    NSDictionary *explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"matched"] boolValue], true);
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 0U);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume"], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"consumed"], true);
+    TEST_CHECK([explain[@"actions"] isEqual:first[@"actions"]], true);
+    TEST_CHECK([explain[@"transition"] isEqual:first[@"transition"]], true);
+    TEST_CHECK([[explain description] containsString:@"PRIVATE-TITLE"], false);
+    TEST_CHECK([[list description] containsString:@"PRIVATE-TITLE"], false);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"matched", @"not_reached", @"not_reached"])], true);
+
+    hotkey_manager_update_focused_window_title(123, "Terminal - ANOTHER-PRIVATE-TITLE");
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 1U);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"pass_through"], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"passed_through"], true);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"title_prefix_mismatch", @"matched", @"not_reached"])], true);
+    TEST_CHECK([[explain description] containsString:@"ANOTHER-PRIVATE-TITLE"], false);
+    hotkey_manager_set_frontmost(124, "com.example.mail", "Mail");
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+0x04\0");
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 2U);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"application_name_mismatch", @"application_name_mismatch", @"matched"])], true);
+
+    TEST_OVERRIDE(hotkey_manager.active_mode, 0);
+    list = TEST_KEYBOARD_JSON("keyboard\0--list\0");
+    TEST_CHECK([list[@"mode"] isEqual:@"resize\"mode"], true);
+    TEST_CHECK([list[@"capture_unbound"] boolValue], true);
+    TEST_CHECK([list[@"timeout_ms"] unsignedIntValue], 400U);
+    TEST_CHECK([list[@"bindings"] count], 1U);
+    binding = [list[@"bindings"] firstObject];
+    TEST_CHECK([binding[@"keycode"] unsignedIntValue], kVK_Escape);
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([explain[@"matched"] boolValue], false);
+    TEST_CHECK([explain[@"capture_unbound"] boolValue], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"consumed"], true);
+    TEST_CHECK([explain[@"disposition"] isEqual:[NSNull null]], true);
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0escape\0");
+    TEST_CHECK([explain[@"transition"] isEqual:@"default"], true);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+})
+
+#define BAD_KEYBOARD_WIRE(wire, error) { wire, sizeof(wire), error }
+TEST_FUNC(message_keyboard_inspector_rejects_bad_frames_and_chords,
+{
+    static const struct { const char *wire; size_t length; const char *error; } bad[] = {
+        BAD_KEYBOARD_WIRE("keyboard\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--list\0extra\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--list\0\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0h\0extra\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--unknown\0", "unknown keyboard command"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl++h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+cmd+ctrl+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0hyper+left_ctrl+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x10000\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x+1\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x 1\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+ h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+\xff\0", "invalid keyboard chord"),
+    };
+    for (size_t i = 0; i < array_count(bad); ++i) {
+        char wire[128];
+        memcpy(wire, bad[i].wire, bad[i].length);
+        char *output = NULL;
+        size_t length = 0;
+        FILE *response = open_memstream(&output, &length);
+        if (!response) return false;
+        handle_message(response, wire, bad[i].length);
+        TEST_CHECK(fclose(response), 0);
+        TEST_CHECK(length > 0 && output[0] == DAEMON_MESSAGE_FAILURE_MARKER, true);
+        TEST_CHECK(output && strstr(output, bad[i].error) != NULL, true);
+        free(output);
+    }
+    hotkey_manager_install_config(NULL);
+    NSDictionary *disabled = TEST_KEYBOARD_JSON("keyboard\0--explain\0h\0");
+    TEST_CHECK([disabled[@"outcome"] isEqual:@"disabled"], true);
+    TEST_CHECK([disabled[@"delivery"] isEqual:@"passed_through"], true);
+})
+
+#undef BAD_KEYBOARD_WIRE
+#undef TEST_KEYBOARD_JSON
+
+TEST_FUNC(message_keyboard_show_checks_arity_and_lifecycle_before_requesting_ui,
+{
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    char show[] = "keyboard\0--show\0";
+    char trailing[] = "keyboard\0--show\0extra\0";
+    struct { char *wire; size_t length; const char *error; } requests[] = {
+        { show, sizeof(show), "keyboard cheat sheet is unavailable" },
+        { trailing, sizeof(trailing), "invalid or trailing arguments" }
+    };
+    for (size_t i = 0; i < array_count(requests); ++i) {
+        char *output = NULL;
+        size_t size = 0;
+        FILE *response = open_memstream(&output, &size);
+        if (!response) return false;
+        handle_message(response, requests[i].wire, requests[i].length);
+        TEST_CHECK(fclose(response), 0);
+        TEST_CHECK(size && output[0] == DAEMON_MESSAGE_FAILURE_MARKER, true);
+        TEST_CHECK(output && strstr(output, requests[i].error) != NULL, true);
+        free(output);
+    }
+})
+
+static dispatch_function_t message_test_keyboard_show_callback;
+static int message_test_keyboard_show_submissions;
+
+static void message_test_keyboard_show_submit(dispatch_function_t callback)
+{
+    message_test_keyboard_show_callback = callback;
+    ++message_test_keyboard_show_submissions;
+}
+
+TEST_FUNC(message_keyboard_show_yabai_command_queues_one_main_thread_request,
+{
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, true);
+    TEST_OVERRIDE(hotkey_cheat_sheet_submit, message_test_keyboard_show_submit);
+    TEST_OVERRIDE(hotkey_cheat_sheet_pending, false);
+    TEST_OVERRIDE(message_test_keyboard_show_callback, NULL);
+    TEST_OVERRIDE(message_test_keyboard_show_submissions, 0);
+    struct hotkey_action show = { .type = HOTKEY_ACTION_YABAI_COMMAND };
+    const char arguments[] = "keyboard\0--show\0";
+    memcpy(show.data.yabai_command.bytes, arguments, sizeof(arguments));
+    show.data.yabai_command.length = sizeof(arguments);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), true);
+    TEST_CHECK(message_test_keyboard_show_callback, hotkey_cheat_sheet_show_main);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), true);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
+    TEST_CHECK(hotkey_cheat_sheet_panel, nil);
+
+    const char bad_arguments[] = "keyboard\0--show\0extra\0";
+    memcpy(show.data.yabai_command.bytes, bad_arguments, sizeof(bad_arguments));
+    show.data.yabai_command.length = sizeof(bad_arguments);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), false);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
 })
 
 struct message_hotkey_action_capture

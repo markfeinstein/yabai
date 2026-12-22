@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #define HOTKEY_MAX_BINDINGS 512u
@@ -12,6 +13,7 @@
 #define HOTKEY_MAX_ACTIONS 16u
 #define HOTKEY_MAX_SERVICE_LABEL_BYTES 127u
 #define HOTKEY_MAX_COMMAND_BYTES 1024u
+#define HOTKEY_MAX_BUNDLE_ID_BYTES 255u
 
 #define HOTKEY_TRANSITION_NONE    (-2)
 #define HOTKEY_TRANSITION_DEFAULT (-1)
@@ -76,8 +78,32 @@ enum hotkey_action_type
     HOTKEY_ACTION_RELOAD_CONFIGURATION,
     HOTKEY_ACTION_RESTART_SERVICE,
     HOTKEY_ACTION_YABAI_COMMAND,
-    HOTKEY_ACTION_SYNTHESIZE_KEY
+    HOTKEY_ACTION_SYNTHESIZE_KEY,
+    HOTKEY_ACTION_APPLICATION
 };
+
+enum hotkey_application_action
+{
+    HOTKEY_APPLICATION_FOCUS_OR_LAUNCH,
+    HOTKEY_APPLICATION_FOCUS_OR_HIDE,
+    HOTKEY_APPLICATION_CYCLE,
+    HOTKEY_APPLICATION_SUMMON,
+    HOTKEY_APPLICATION_NEW_WINDOW,
+    HOTKEY_APPLICATION_ACTION_COUNT
+};
+
+static inline const char *hotkey_application_action_name(enum hotkey_application_action action)
+{
+    switch (action) {
+    case HOTKEY_APPLICATION_FOCUS_OR_LAUNCH: return "focus_or_launch";
+    case HOTKEY_APPLICATION_FOCUS_OR_HIDE: return "focus_or_hide";
+    case HOTKEY_APPLICATION_CYCLE: return "cycle";
+    case HOTKEY_APPLICATION_SUMMON: return "summon";
+    case HOTKEY_APPLICATION_NEW_WINDOW: return "new_window";
+    case HOTKEY_APPLICATION_ACTION_COUNT: break;
+    }
+    return NULL;
+}
 
 enum hotkey_adaptive_resize
 {
@@ -95,7 +121,9 @@ enum hotkey_space_layout
     HOTKEY_SPACE_LAYOUT_STACK,
     HOTKEY_SPACE_LAYOUT_FLOAT,
     HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL,
-    HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL
+    HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL,
+    HOTKEY_SPACE_LAYOUT_COLUMNS,
+    HOTKEY_SPACE_LAYOUT_ROWS
 };
 
 enum hotkey_occupied_space_direction
@@ -126,6 +154,10 @@ struct hotkey_action
         struct { char label[HOTKEY_MAX_SERVICE_LABEL_BYTES + 1]; } restart_service;
         struct { uint16_t length; char bytes[HOTKEY_MAX_COMMAND_BYTES]; } yabai_command;
         struct hotkey_keystroke synthesize_key;
+        struct {
+            enum hotkey_application_action action;
+            char bundle_id[HOTKEY_MAX_BUNDLE_ID_BYTES + 1];
+        } application;
     } data;
 };
 
@@ -199,6 +231,17 @@ bool hotkey_post_synthetic_keystroke(struct hotkey_keystroke keystroke);
 void hotkey_action_job_destroy(void *context);
 bool hotkey_action_execute_sequence(const struct hotkey_action *actions, size_t count);
 bool hotkey_manager_copy_active_mode(char *buffer, size_t capacity);
+
+enum hotkey_explain_result
+{
+    HOTKEY_EXPLAIN_OK,
+    HOTKEY_EXPLAIN_INVALID_CHORD,
+    HOTKEY_EXPLAIN_OUTPUT_ERROR
+};
+
+bool hotkey_manager_list(FILE *response);
+bool hotkey_manager_show(void);
+enum hotkey_explain_result hotkey_manager_explain(FILE *response, const char *chord);
 
 #ifdef TESTS
 bool hotkey_test_match(const struct hotkey_config_model *config, int active_mode,

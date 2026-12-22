@@ -155,6 +155,9 @@ static bool declarative_install_test_candidate_value_applied(
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: return (int) bundle->window_manager.window_focus_fallback == value->enumeration;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: return (int) bundle->space_manager.window_placement == value->enumeration;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: return (int) bundle->space_manager.window_insertion_point == value->enumeration;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: return (int) bundle->space_manager.split_overflow == value->enumeration;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return bundle->space_manager.minimum_tile_width == value->integer;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return bundle->space_manager.minimum_tile_height == value->integer;
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: return bundle->space_manager.window_zoom_persist == value->boolean;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: return bundle->space_manager.direct_space_switch == value->boolean;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: return bundle->space_manager.skip_window_focus_animation == value->boolean;
@@ -184,6 +187,10 @@ static bool declarative_install_test_candidate_value_applied(
     case DECLARATIVE_CONFIG_RIGHT_PADDING: return bundle->space_manager.right_padding == value->integer;
     case DECLARATIVE_CONFIG_WINDOW_GAP: return bundle->space_manager.window_gap == value->integer;
     case DECLARATIVE_CONFIG_ACCORDION_PADDING: return bundle->space_manager.accordion_padding == value->integer;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: return bundle->space_manager.tracks.limit == value->integer;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS:
+        return memcmp(bundle->space_manager.tracks.weights.values, value->track_weights->values,
+                      sizeof(value->track_weights->values)) == 0;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH: return bundle->space_manager.single_window_max_width == value->integer;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return bundle->space_manager.single_window_min_width == value->integer;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO: return bundle->space_manager.single_window_width_ratio == value->real;
@@ -212,12 +219,14 @@ TEST_FUNC(declarative_startup_install_candidate_mapping_covers_all_settings,
     for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
         struct declarative_startup_bundle bundle = {0};
         struct declarative_value value = { .present = true };
+        struct view_track_weights weights = { .values = { 2, 1 } };
         switch (declarative_config_descriptors[id].kind) {
         case DECLARATIVE_VALUE_BOOL: value.boolean = true; break;
         case DECLARATIVE_VALUE_INT: value.integer = 7; break;
         case DECLARATIVE_VALUE_UINT: value.u32 = 7; break;
         case DECLARATIVE_VALUE_FLOAT: value.real = 0.25f; break;
         case DECLARATIVE_VALUE_ENUM: value.enumeration = 1; break;
+        case DECLARATIVE_VALUE_TRACK_WEIGHTS: value.track_weights = &weights; break;
         case DECLARATIVE_VALUE_STRUCTURED:
             value.external_bar = (struct declarative_external_bar) {
                 .mode = EXTERNAL_BAR_MAIN, .top_padding = 7, .bottom_padding = 3
@@ -319,6 +328,8 @@ TEST_FUNC(declarative_startup_install_retains_unavailable_rules_and_dormant_poli
     TEST_CHECK(effects.sid, 0ULL);
     TEST_CHECK(rule_effects_check_flag(&effects, RULE_FOLLOW_SPACE), false);
     TEST_CHECK(fixture.observation, 4);
+    TEST_CHECK_STRING(g_display_manager.current_display_uuid, "display-a");
+    TEST_CHECK_STRING(g_display_manager.last_display_uuid, "display-a");
     uint64_t current_sids[] = { 11, 12, 22 };
     for (size_t i = 0; i < array_count(current_sids); ++i) {
         struct view *view = table_find(&g_space_manager.view, &current_sids[i]);
@@ -394,6 +405,11 @@ TEST_FUNC(declarative_startup_install_publishes_owned_generation_atomically,
     };
     snprintf(startup.path, sizeof(startup.path), "%s", "/tmp/install.jsonc");
     TEST_CHECK(startup.model != NULL, true);
+    if (startup.model) {
+        startup.model->config[DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH] = (struct declarative_value) { .present = true, .integer = 620 };
+        startup.model->config[DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT] = (struct declarative_value) { .present = true, .integer = 440 };
+        startup.model->config[DECLARATIVE_CONFIG_SPLIT_OVERFLOW] = (struct declarative_value) { .present = true, .enumeration = SPLIT_OVERFLOW_STACK };
+    }
     struct declarative_install_test_context context = { .startup = &startup, .ops = &ops };
     declarative_install_test_mutex_init_calls = 0;
     declarative_install_test_mutex_destroy_calls = 0;
@@ -417,6 +433,9 @@ TEST_FUNC(declarative_startup_install_publishes_owned_generation_atomically,
     TEST_CHECK(g_space_manager.single_window_max_width, 1800);
     TEST_CHECK(g_space_manager.single_window_min_width, 1200);
     TEST_CHECK(g_space_manager.single_window_width_ratio, 0.9f);
+    TEST_CHECK(g_space_manager.minimum_tile_width, 620);
+    TEST_CHECK(g_space_manager.minimum_tile_height, 440);
+    TEST_CHECK(g_space_manager.split_overflow, SPLIT_OVERFLOW_STACK);
     uint64_t policy_sid = 12;
     struct view *policy_view = table_find(&g_space_manager.view, &policy_sid);
     TEST_CHECK(policy_view != NULL, true);

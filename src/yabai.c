@@ -512,6 +512,7 @@ int main(int argc, char **argv)
         error("yabai: could not initialize menu bar manager! abort..\n");
     }
     menu_bar_manager_startup_staging_open();
+    display_names_initialize();
 
     if (!event_loop_begin_bootstrap(&g_event_loop, declarative_startup_bootstrap, &g_declarative_startup)) {
         menu_bar_manager_startup_staging_abort();

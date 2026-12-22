@@ -13,12 +13,20 @@
 #include "declarative_space_identity.h"
 #include "view.h"
 
+struct declarative_display_facts
+{
+    enum declarative_display_boolean builtin, main;
+    CGSize logical_size; /* full display, not tiling bounds; zero denotes an unknown dimension */
+};
+
 struct declarative_topology_display
 {
     uint32_t did;
     char *uuid;
     CGRect bounds;
     int managed_ordinal;
+    char *name;
+    struct declarative_display_facts facts;
 };
 
 struct declarative_topology_space
@@ -47,6 +55,9 @@ struct declarative_topology_bounds_config
     int external_bar_mode;
     int external_bar_top_padding;
     int external_bar_bottom_padding;
+    bool capture_display_facts;
+    bool capture_display_names;
+    bool allow_unsampled_display_names;
 };
 
 enum declarative_topology_result
@@ -69,6 +80,10 @@ struct declarative_topology_capture_ops
     CFStringRef (*copy_space_uuid)(uint64_t sid, void *context);
     bool (*space_kind)(uint64_t sid, int *kind, void *context);
     void *context;
+    struct declarative_display_facts (*display_facts)(uint32_t did, void *context);
+    /* False means unsampled; true returns a retained name or NULL if absent. */
+    bool (*copy_display_name_if_current)(uint32_t did, CFStringRef uuid, CFStringRef *name, void *context);
+    bool allow_unsampled_display_names;
 };
 
 struct declarative_detached_view_table
@@ -88,6 +103,8 @@ enum declarative_topology_result declarative_topology_capture_system_result(
 bool declarative_topology_capture_system(const struct declarative_topology_bounds_config *bounds_config,
                                          struct declarative_topology *out);
 void declarative_topology_destroy(struct declarative_topology *topology);
+uint32_t declarative_topology_display_id_for_uuid(const struct declarative_topology *topology, const char *uuid);
+const char *declarative_topology_display_uuid_for_id(const struct declarative_topology *topology, uint32_t did);
 const struct declarative_space_identity *declarative_topology_last_desktop(const struct declarative_topology *topology);
 bool declarative_topology_equal(const struct declarative_topology *a,
                                 const struct declarative_topology *b);

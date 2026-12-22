@@ -4,6 +4,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 
 enum window_constraint_source
 {
@@ -51,5 +52,15 @@ void window_constraints_invalidate(struct window_constraints *constraints);
 bool window_constraints_has_limits(const struct window_constraints *constraints);
 bool window_constraints_has_current(const struct window_constraints *constraints);
 bool window_constraints_has_ax_corroboration(const struct window_constraints *constraints);
+
+static inline uint64_t window_constraints_now(void)
+{
+    struct timespec value = {0};
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (uint64_t) value.tv_sec * UINT64_C(1000000000) + (uint64_t) value.tv_nsec;
+}
+
+bool window_constraints_bsp_minimum(const struct window_constraints *constraints,
+                                    CGSize frame_size, uint64_t now, CGSize *minimum);
 
 #endif

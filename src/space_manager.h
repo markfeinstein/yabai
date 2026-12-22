@@ -22,6 +22,7 @@ struct space_manager
     int right_padding;
     int window_gap;
     int accordion_padding;
+    struct view_track_settings tracks;
     int single_window_max_width;
     int single_window_min_width;
     float single_window_width_ratio;
@@ -29,6 +30,9 @@ struct space_manager
     enum window_node_split split_type;
     enum window_node_child window_placement;
     enum window_insertion_point window_insertion_point;
+    enum split_overflow split_overflow;
+    int minimum_tile_width;
+    int minimum_tile_height;
     bool window_zoom_persist;
     uint32_t auto_balance;
     struct space_label *labels;
@@ -93,6 +97,7 @@ void space_manager_toggle_show_desktop(uint64_t sid);
 bool space_manager_set_layout_for_all_spaces(struct space_manager *sm, enum view_type layout);
 void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int window_gap);
 void space_manager_set_accordion_padding_for_all_spaces(struct space_manager *sm, int accordion_padding);
+void space_manager_set_track_settings(struct space_manager *sm, const struct view_track_settings *settings, bool flush);
 void space_manager_set_single_window_max_width_for_all_spaces(struct space_manager *sm, int single_window_max_width);
 void space_manager_set_single_window_min_width_for_all_spaces(struct space_manager *sm, int single_window_min_width);
 void space_manager_set_single_window_width_ratio_for_all_spaces(struct space_manager *sm, float single_window_width_ratio);
@@ -109,6 +114,9 @@ bool space_manager_rotate_space(struct space_manager *sm, uint64_t sid, int degr
 bool space_manager_mirror_space(struct space_manager *sm, uint64_t sid, enum window_node_split axis);
 bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count);
 bool space_manager_move_window_to_space(uint64_t sid, struct window *window);
+/* A direct singleton membership query, without the display-Space fallback. */
+uint64_t space_manager_observe_window_single_space(uint32_t wid);
+bool space_manager_move_window_to_space_verified(uint64_t sid, struct window *window);
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid);
 void space_manager_complete_gesture(uint64_t observed_sid);
 enum space_op_error space_manager_focus_space(uint64_t sid);

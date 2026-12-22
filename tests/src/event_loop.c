@@ -3246,9 +3246,20 @@ TEST_FUNC(window_minimize_events_resolve_stable_ids,
     table_free(&g_window_manager.window_lost_focused_event);
 });
 
+static CFUUIDRef display_change_test_copy_uuid(uint32_t did)
+{
+    if (did == 7) return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000007"));
+    return did == 3 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000003")) : NULL;
+}
+
 TEST_FUNC(display_change_rejects_invalid_pairs_before_commit,
 {
-    struct display_manager dm = { .last_display_id = 1, .current_display_id = 2 };
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_change_test_copy_uuid);
+    struct display_manager dm = {
+        .last_display_id = 1, .current_display_id = 2,
+        .last_display_uuid = "00000000-0000-0000-0000-000000000001",
+        .current_display_uuid = "00000000-0000-0000-0000-000000000002"
+    };
     struct space_manager sm = { .last_space_id = 10, .current_space_id = 20 };
 
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 0, 30, 0), false);
@@ -3256,12 +3267,16 @@ TEST_FUNC(display_change_rejects_invalid_pairs_before_commit,
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 3, 30, 4), false);
     TEST_CHECK(dm.last_display_id, 1U);
     TEST_CHECK(dm.current_display_id, 2U);
+    TEST_CHECK(strcmp(dm.last_display_uuid, "00000000-0000-0000-0000-000000000001"), 0);
+    TEST_CHECK(strcmp(dm.current_display_uuid, "00000000-0000-0000-0000-000000000002"), 0);
     TEST_CHECK(sm.last_space_id, 10ULL);
     TEST_CHECK(sm.current_space_id, 20ULL);
 
     TEST_CHECK(event_loop_commit_display_change(&dm, &sm, 3, 30, 3), true);
     TEST_CHECK(dm.last_display_id, 2U);
     TEST_CHECK(dm.current_display_id, 3U);
+    TEST_CHECK(strcmp(dm.last_display_uuid, "00000000-0000-0000-0000-000000000002"), 0);
+    TEST_CHECK(strcmp(dm.current_display_uuid, "00000000-0000-0000-0000-000000000003"), 0);
     TEST_CHECK(sm.last_space_id, 20ULL);
     TEST_CHECK(sm.current_space_id, 30ULL);
 });
@@ -3271,6 +3286,20 @@ static uint32_t display_change_test_active_display_id(void)
     return 7;
 }
 
+TEST_FUNC(event_loop_topology_matches_uncaptured_space_uuid_before_sid,
+{
+    struct event_loop_topology_space space = { .sid = 31, .published_uuid = CFSTR("space-a") };
+    struct view view = { .sid = 11, .uuid = CFSTR("space-a") };
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), true);
+    view.sid = 31;
+    view.uuid = CFSTR("space-replaced");
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), false);
+    view.uuid = NULL;
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), true);
+    view.sid = 11;
+    TEST_CHECK(event_loop_topology_space_matches(&view, &space), false);
+});
+
 TEST_FUNC(duplicate_display_change_does_not_reserve_topology_recovery,
 {
     uint32_t (*saved_active_display_id)(void) = event_loop_test_active_display_id;
@@ -3278,8 +3307,11 @@ TEST_FUNC(duplicate_display_change_does_not_reserve_topology_recovery,
     uint32_t saved_topology_resync_pending = g_event_loop.topology_resync_pending;
     sem_t *saved_semaphore = g_event_loop.semaphore;
 
+    TEST_SAVE(g_display_manager);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_change_test_copy_uuid);
     event_loop_test_active_display_id = display_change_test_active_display_id;
     g_display_manager.current_display_id = 7;
+    TEST_CHECK(display_manager_read_uuid_string(7, g_display_manager.current_display_uuid), true);
     g_event_loop.topology_resync_pending = 0;
     g_event_loop.semaphore = NULL;
 

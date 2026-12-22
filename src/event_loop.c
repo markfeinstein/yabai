@@ -1,3 +1,4 @@
+#include <strings.h>
 #include <syslog.h>
 
 extern struct event_loop g_event_loop;
@@ -901,7 +902,8 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
     // restored windows need not be sampled again in this pass.
     int window_count = 0;
     const uint32_t *window_list = NULL;
-    if (view->layout == VIEW_BSP && view->root && !view_is_invalid(view) && !mission_control_is_active()) {
+    if ((view->layout == VIEW_BSP || view_layout_is_tracks(view->layout)) &&
+        view->root && !view_is_invalid(view) && !mission_control_is_active()) {
         window_list = view_find_window_list(view, &window_count);
     }
     // Live visibility state is independent of whether this Space tiles windows.
@@ -921,7 +923,10 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
     }
     // Inventory reconciliation normally flushes the dirty view. An inventory
     // failure must not prevent confirmed order-outs from updating the layout.
-    if (ordered_out && view_is_dirty(view)) view_flush(view);
+    if (ordered_out && view_is_dirty(view)) {
+        if (view_layout_is_tracks(view->layout)) view_update(view);
+        view_flush(view);
+    }
     if (restored || focused_ordered_out) {
 #ifdef TESTS
         if (event_loop_test_window_reconcile_refresh_highlight) {
@@ -994,7 +999,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     }
 
     struct window_node *node = view_find_window_node(view, window->id);
-    if (node->window_count <= 1) return;
+    if (!node || node->window_count <= 1) return;
 
     window_node_make_window_order_head(node, window->id);
 }
@@ -1135,7 +1140,7 @@ static void event_loop_flush_batched_views(struct view **views, int count)
     for (int i = 0; i < count; ++i) {
         struct view *view = views[i];
         if (!view_is_dirty(view)) continue;
-        if (view_layout_is_accordion(view->layout)) event_loop_batched_view_update(view);
+        if (view_layout_has_window_areas(view->layout)) event_loop_batched_view_update(view);
         event_loop_batched_view_flush(view);
     }
 }
@@ -2166,8 +2171,12 @@ static EVENT_HANDLER(WINDOW_MOVED)
         if (!g_mouse_state.window || g_mouse_state.window != window) {
             struct view *view = window_manager_find_managed_window(&g_window_manager, window);
             struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
-            bool differs = node &&
-                (AX_DIFF(node->area.x, new_origin.x) || AX_DIFF(node->area.y, new_origin.y)) &&
+            const struct area *area = node ? &node->area : NULL;
+            if (node && node->has_window_areas && view_layout_is_tracks(view->layout)) {
+                area = &node->window_area[window_node_index_of_window(node, window->id)];
+            }
+            bool differs = area &&
+                (AX_DIFF(area->x, new_origin.x) || AX_DIFF(area->y, new_origin.y)) &&
                 (!node->zoom || AX_DIFF(node->zoom->area.x, new_origin.x) ||
                                AX_DIFF(node->zoom->area.y, new_origin.y));
             bool native_owned = false;
@@ -2295,15 +2304,16 @@ static EVENT_HANDLER(WINDOW_RESIZED)
             if (!g_mouse_state.window || g_mouse_state.window != window) {
                 struct view *view = window_manager_find_managed_window(&g_window_manager, window);
                 struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
-                bool differs = node &&
-                    (AX_DIFF(node->area.x, new_frame.origin.x)   ||
-                     AX_DIFF(node->area.y, new_frame.origin.y)   ||
-                     AX_DIFF(node->area.w, new_frame.size.width) ||
-                     AX_DIFF(node->area.h, new_frame.size.height)) &&
-                    (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
-                                   AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
-                                   AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
-                                   AX_DIFF(node->zoom->area.h, new_frame.size.height));
+                bool differs = node && (view_layout_is_tracks(view->layout)
+                    ? managed_window_frame_differs(node, window->id, new_frame)
+                    : (AX_DIFF(node->area.x, new_frame.origin.x)   ||
+                       AX_DIFF(node->area.y, new_frame.origin.y)   ||
+                       AX_DIFF(node->area.w, new_frame.size.width) ||
+                       AX_DIFF(node->area.h, new_frame.size.height)) &&
+                      (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
+                                     AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
+                                     AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
+                                     AX_DIFF(node->zoom->area.h, new_frame.size.height)));
                 bool native_owned = false;
                 if (g_mouse_state.native_resize.window_id == window->id) {
                     native_owned = native_resize_observe(window, view, node, new_frame, true);
@@ -2676,8 +2686,42 @@ static EVENT_HANDLER(SLS_WINDOW_DESTROYED)
 static void event_loop_reserve_topology_resync(struct event_loop *event_loop);
 #ifdef TESTS
 static int (*event_loop_test_space_type)(uint64_t);
+static CFStringRef (*event_loop_test_copy_space_uuid)(uint64_t);
 static uint32_t (*event_loop_test_active_display_id)(void);
 #endif
+
+static bool event_loop_space_uuid_exists_at_another_sid(uint64_t sid, CFStringRef uuid)
+{
+    if (!uuid || !CFStringGetLength(uuid)) return false;
+    table_for (struct view *view, g_space_manager.view, {
+        if (view->sid != sid && view->uuid && CFEqual(view->uuid, uuid)) return true;
+    })
+    return false;
+}
+
+static bool event_loop_space_creation_needs_remap(uint64_t sid)
+{
+#ifdef TESTS
+    CFStringRef uuid = event_loop_test_copy_space_uuid ? event_loop_test_copy_space_uuid(sid)
+                                                     : SLSSpaceCopyName(g_connection, sid);
+#else
+    CFStringRef uuid = SLSSpaceCopyName(g_connection, sid);
+#endif
+    struct view *known = space_manager_lookup_view(&g_space_manager, sid);
+    bool identified = uuid && CFStringGetLength(uuid);
+    /* A newly observed SID with no UUID is not proof of a new Space.
+     * Let the two-sample repair establish it, including UUID-less Spaces. */
+    const struct declarative_space_identity *identity = known ? &known->declarative_identity : NULL;
+    bool needs_remap;
+    if (!identified) {
+        needs_remap = !declarative_space_identity_valid(identity) || identity->has_uuid || identity->sid != sid;
+    } else {
+        needs_remap = event_loop_space_uuid_exists_at_another_sid(sid, uuid) ||
+            (known && known->uuid && CFStringGetLength(known->uuid) && !CFEqual(known->uuid, uuid));
+    }
+    if (uuid) CFRelease(uuid);
+    return needs_remap;
+}
 
 static void event_loop_topology_lifecycle_failed(void)
 {
@@ -2697,7 +2741,9 @@ static EVENT_HANDLER(SLS_SPACE_CREATED)
 
     if (type == 0 || type == 4) {
         debug("%s: %lld, %d\n", __FUNCTION__, sid, type);
-        if (!space_manager_find_view(&g_space_manager, sid)) {
+        /* A new SID can name an existing Space. Let topology repair rekey it
+         * instead of installing a second view before its parent has settled. */
+        if (event_loop_space_creation_needs_remap(sid) || !space_manager_find_view(&g_space_manager, sid)) {
             event_loop_topology_lifecycle_failed();
             return;
         }
@@ -2718,10 +2764,20 @@ static EVENT_HANDLER(SLS_SPACE_DESTROYED)
     struct view *view = table_find(&g_space_manager.view, &sid);
     if (view) {
         debug("%s: %lld\n", __FUNCTION__, sid);
-        space_manager_remove_label_for_space(&g_space_manager, sid);
-        table_remove(&g_space_manager.view, &sid);
-        view_destroy(view);
-        legacy_allocation_free(view);
+        bool repair_pending = __atomic_load_n(&g_event_loop.topology_resync_pending, __ATOMIC_ACQUIRE) != 0;
+        bool has_snapshots = layout_history_defer_retirement(view);
+        layout_history_clear_space(sid);
+        if (view->uuid && CFStringGetLength(view->uuid) &&
+            (has_snapshots || repair_pending || event_loop_space_uuid_exists_at_another_sid(sid, view->uuid))) {
+            /* Old-SID destruction can follow new-SID creation in the same
+             * batch. Let the UUID-validated plan decide whether to retire it. */
+            event_loop_reserve_topology_resync(&g_event_loop);
+        } else {
+            space_manager_remove_label_for_space(&g_space_manager, sid);
+            table_remove(&g_space_manager.view, &sid);
+            view_destroy(view);
+            legacy_allocation_free(view);
+        }
         event_signal_push(SIGNAL_SPACE_DESTROYED, context);
         menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE);
     }
@@ -2736,9 +2792,35 @@ static struct window *(*event_loop_space_focused_window)(struct window_manager *
 #define event_loop_space_focused_window window_manager_focused_window
 #endif
 
+static bool event_loop_inventory_deferred(void)
+{
+    return __atomic_load_n(&g_event_loop.topology_resync_pending, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void event_loop_flush_active_view(struct view *view)
+{
+    if (view_requires_bsp_fit_geometry(view)) {
+        if (view_is_invalid(view) || view_is_dirty(view)) view_flush(view);
+        return;
+    }
+    if (view_is_invalid(view)) view_update(view);
+    if (view_is_dirty(view)) {
+        window_node_flush(view->root);
+        view_clear_flag(view, VIEW_IS_DIRTY);
+    }
+}
+
 static void event_loop_reconcile_active_space(uint64_t sid)
 {
     space_manager_complete_gesture(sid);
+
+    /* Inventory can transfer windows out of the original tree. Recovery runs
+     * after this event batch and validates the active Space after rekeying. */
+    if (event_loop_inventory_deferred()) return;
+    if (event_loop_space_creation_needs_remap(sid)) {
+        event_loop_topology_lifecycle_failed();
+        return;
+    }
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(sid) ? 1.0f : g_window_manager.menubar_opacity;
@@ -2760,14 +2842,7 @@ static void event_loop_reconcile_active_space(uint64_t sid)
     if (view && !mission_control_is_active() && space_is_user(sid)) {
         window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, sid);
 
-        if (view_is_invalid(view)) {
-            view_update(view);
-        }
-
-        if (view_is_dirty(view)) {
-            window_node_flush(view->root);
-            view_clear_flag(view, VIEW_IS_DIRTY);
-        }
+        event_loop_flush_active_view(view);
     }
 
     window_manager_refresh_active_window_highlight(&g_window_manager);
@@ -2790,7 +2865,9 @@ static bool event_loop_commit_display_change(struct display_manager *dm, struct 
     if (!new_display_id || !new_space_id || new_display_id != space_display_id) return false;
 
     dm->last_display_id = dm->current_display_id;
+    memcpy(dm->last_display_uuid, dm->current_display_uuid, sizeof(dm->last_display_uuid));
     dm->current_display_id = new_display_id;
+    display_manager_read_uuid_string(new_display_id, dm->current_display_uuid);
     sm->last_space_id = sm->current_space_id;
     sm->current_space_id = new_space_id;
     return true;
@@ -2805,11 +2882,15 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 #else
     uint32_t new_did = display_manager_active_display_id();
 #endif
-    /* Active-display notifications can accompany Space changes without a
-     * display transition. Only a valid repeated ID is an inert duplicate. */
     if (new_did && g_display_manager.current_display_id == new_did) {
-        debug("%s: newly activated display %d was already active (%d); ignoring duplicate event..\n",
-              __FUNCTION__, g_display_manager.current_display_id, new_did);
+        char uuid[DISPLAY_UUID_STRING_CAPACITY];
+        if (display_manager_read_uuid_string(new_did, uuid) &&
+            !strcasecmp(uuid, g_display_manager.current_display_uuid)) return;
+
+        /* Another focus change can arrive before topology repair. Don't let
+         * it carry the previous occupant's identity into display recent. */
+        strlcpy(g_display_manager.current_display_uuid, uuid, sizeof(g_display_manager.current_display_uuid));
+        event_loop_topology_lifecycle_failed();
         return;
     }
 
@@ -2827,31 +2908,51 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_DISPLAY | MENU_BAR_DIRTY_FOCUS | MENU_BAR_DIRTY_SPACE);
 }
 
+static void event_loop_check_display_labels(uint32_t removed_did)
+{
+    if (display_manager_labels_need_remap(&g_display_manager, removed_did)) {
+        event_loop_reserve_topology_resync(&g_event_loop);
+    }
+}
+
 static EVENT_HANDLER(DISPLAY_ADDED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    if (!space_manager_handle_display_add(&g_space_manager, did) ||
-        !window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did)) {
+    if (!event_loop_inventory_deferred() &&
+        (!space_manager_handle_display_add(&g_space_manager, did) ||
+         !window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did))) {
         event_loop_topology_lifecycle_failed();
         return;
     }
+    event_loop_check_display_labels(0);
     window_manager_invalidate_window_constraints(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_ADDED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
 }
 
+static bool event_loop_refresh_after_display_removal(void)
+{
+    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
+                                                        display_manager_main_display_id());
+}
+
+#ifdef TESTS
+static bool (*event_loop_display_removal_inventory)(void) = event_loop_refresh_after_display_removal;
+#else
+#define event_loop_display_removal_inventory event_loop_refresh_after_display_removal
+#endif
+
 static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    display_manager_remove_label_for_display(&g_display_manager, did);
-    if (!window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
-                                                       display_manager_main_display_id())) {
+    if (!event_loop_inventory_deferred() && !event_loop_display_removal_inventory()) {
         event_loop_topology_lifecycle_failed();
         return;
     }
+    event_loop_check_display_labels(did);
     window_manager_invalidate_window_constraints(&g_window_manager);
     event_signal_push(SIGNAL_DISPLAY_REMOVED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
@@ -2866,6 +2967,7 @@ static EVENT_HANDLER(DISPLAY_MOVED)
     space_manager_mark_spaces_invalid(&g_space_manager);
     window_manager_invalidate_window_constraints(&g_window_manager);
     window_manager_refresh_active_window_highlight(&g_window_manager);
+    event_loop_check_display_labels(0);
     event_signal_push(SIGNAL_DISPLAY_MOVED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
@@ -2881,6 +2983,7 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
     space_manager_mark_spaces_invalid_for_display(&g_space_manager, did);
     window_manager_invalidate_window_constraints(&g_window_manager);
     window_manager_refresh_active_window_highlight(&g_window_manager);
+    event_loop_check_display_labels(0);
     event_signal_push(SIGNAL_DISPLAY_RESIZED, context);
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_DISPLAY);
     declarative_configuration_request_reconcile();
@@ -3214,7 +3317,14 @@ static void mouse_drag_end(int64_t button, CGPoint point)
         struct window_node *a_node = view_find_window_node(src_view, drag_window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
+        if (a_node && (view_layout_is_tracks(src_view->layout) || view_layout_is_tracks(dst_view->layout))) {
+            // Flat track roots represent several tiles, not an entire drag target.
+            if (src_view == dst_view && b_node == a_node) {
+                (void) mouse_drop_action_swap(&g_window_manager, src_view, a_node, drag_window, dst_view, b_node, window);
+            } else {
+                mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, drag_window, a_node);
+            }
+        } else if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
             if (g_mouse_state.feedback_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
@@ -3398,7 +3508,8 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         struct window_node *a_node = view_find_window_node(src_view, drag_window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (a_node && b_node && a_node != b_node) {
+        if (a_node && b_node && a_node != b_node &&
+            !view_layout_is_tracks(src_view->layout) && !view_layout_is_tracks(dst_view->layout)) {
             if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
@@ -3689,7 +3800,10 @@ static EVENT_HANDLER(MENU_BAR_ACTION)
 static EVENT_HANDLER(CONFIGURATION_RECONCILE)
 {
     (void) param1;
-    (void) declarative_configuration_reconcile_event((uint64_t) (uintptr_t) context);
+    uint64_t reservation = (uint64_t) (uintptr_t) context;
+    /* A zero token is a display notification, including under legacy config. */
+    if (!reservation) event_loop_check_display_labels(0);
+    (void) declarative_configuration_reconcile_event(reservation);
 }
 
 struct event_loop_sync
@@ -3770,13 +3884,10 @@ static size_t event_loop_topology_outstanding_allocations;
 #endif
 
 struct event_loop_topology_space {
-    uint32_t did;
     uint64_t sid;
-    const char *uuid;
     CFStringRef published_uuid;
     struct declarative_space_identity identity;
     struct view *view;
-    uint32_t old_did;
     uint64_t old_sid;
     bool created;
 };
@@ -3788,17 +3899,8 @@ struct event_loop_topology_space_label {
     bool survives;
 };
 
-struct event_loop_topology_display_label {
-    int index;
-    uint32_t old_did;
-    uint32_t new_did;
-    bool survives;
-};
-
 struct event_loop_topology_plan {
     struct declarative_topology topology;
-    uint32_t *displays;
-    int display_count;
     struct event_loop_topology_space *spaces;
     int space_count;
     uint32_t active_did;
@@ -3809,7 +3911,7 @@ struct event_loop_topology_plan {
     int stale_count;
     struct event_loop_topology_space_label *space_labels;
     int space_label_count;
-    struct event_loop_topology_display_label *display_labels;
+    uint32_t *display_label_dids;
     int display_label_count;
     uint32_t mapped_last_did;
     uint64_t mapped_last_sid;
@@ -3897,7 +3999,9 @@ static struct view *event_loop_topology_create_view(const struct declarative_top
         .w = (float) bounds.size.width - view_padding_sum(view->left_padding, view->right_padding),
         .h = (float) bounds.size.height - view_padding_sum(view->top_padding, view->bottom_padding)
     };
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_is_tracks(view->layout)) {
+        root->area = view_layout_area(view, bounds);
+    } else if (view_layout_is_accordion(view->layout)) {
         float min_x = (float) bounds.origin.x, max_x = (float) CGRectGetMaxX(bounds);
         float min_y = (float) bounds.origin.y, max_y = (float) CGRectGetMaxY(bounds);
         float x = fminf(max_x, fmaxf(min_x, root->area.x));
@@ -3936,11 +4040,10 @@ static void event_loop_topology_plan_destroy(struct event_loop_topology_plan *pl
     table_free(&plan->views);
     table_free(&plan->managed);
     declarative_topology_destroy(&plan->topology);
-    event_loop_topology_free(plan->displays);
     event_loop_topology_free(plan->spaces);
     event_loop_topology_free(plan->stale_views);
     event_loop_topology_free(plan->space_labels);
-    event_loop_topology_free(plan->display_labels);
+    event_loop_topology_free(plan->display_label_dids);
     event_loop_topology_free(plan->removed_windows);
     memset(plan, 0, sizeof(*plan));
 }
@@ -3972,6 +4075,51 @@ static void event_loop_reserve_topology_resync(struct event_loop *event_loop)
     if (event_loop->semaphore) sem_post(event_loop->semaphore);
 }
 
+static bool event_loop_topology_space_matches(const struct view *view, const struct event_loop_topology_space *space)
+{
+    if (declarative_space_identity_valid(&view->declarative_identity)) {
+        return declarative_space_identity_equal(&view->declarative_identity, &space->identity);
+    }
+    /* A view created outside topology publication can already know its Space UUID. */
+    if (view->uuid && CFStringGetLength(view->uuid)) return CFEqual(view->uuid, space->published_uuid);
+    return view->sid == space->sid;
+}
+
+static bool event_loop_topology_can_discard_placeholder(const struct view *view)
+{
+    const uint64_t default_flags = VIEW_ENABLE_PADDING | VIEW_ENABLE_GAP;
+    const uint64_t geometry_flags = VIEW_IS_VALID | VIEW_IS_DIRTY | VIEW_BSP_GEOMETRY_PENDING;
+    const struct window_node *root = view->root;
+    if (declarative_space_identity_valid(&view->declarative_identity) || !root ||
+        root->left || root->right || root->window_count || root->feedback_window.id ||
+        root->feedback_window.context || g_mouse_state.feedback_node == root || view->insertion_point ||
+        (view->flags & ~geometry_flags) != default_flags ||
+        space_manager_get_label_for_space(&g_space_manager, view->sid)) return false;
+    for (size_t i = 0; i < array_count(view->runtime_ownership); ++i) {
+        if (view->runtime_ownership[i].present) return false;
+    }
+    table_for (struct view *owner, g_window_manager.managed_window, {
+        if (owner == view) return false;
+    })
+    return true;
+}
+
+static const char *event_loop_topology_previous_display_uuid(uint32_t did)
+{
+    if (!did) return NULL;
+    const char *uuid = NULL;
+    /* Read only the old display identity, never a surviving Space's new parent. */
+    table_for (struct view *view, g_space_manager.view, {
+        const struct declarative_space_identity *identity = &view->declarative_identity;
+        if (identity->parent_did == did && identity->parent_display_uuid[0] &&
+            declarative_space_identity_valid(identity)) {
+            if (uuid && strcasecmp(uuid, identity->parent_display_uuid) != 0) return NULL;
+            uuid = identity->parent_display_uuid;
+        }
+    })
+    return uuid;
+}
+
 static enum declarative_topology_result event_loop_prepare_topology_plan(struct event_loop_topology_plan *plan)
 {
     memset(plan, 0, sizeof(*plan));
@@ -3997,22 +4145,16 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
     }
     declarative_topology_destroy(&confirmation);
 
-    if (plan->topology.display_count > INT_MAX || plan->topology.space_count > INT_MAX)
-        return DECLARATIVE_TOPOLOGY_INVALID;
-    plan->display_count = (int) plan->topology.display_count;
+    if (plan->topology.space_count > INT_MAX) return DECLARATIVE_TOPOLOGY_INVALID;
     plan->space_count = (int) plan->topology.space_count;
     plan->active_did = plan->topology.active_did;
     plan->active_sid = plan->topology.active_sid;
-    plan->displays = event_loop_topology_allocate(plan->topology.display_count, sizeof(*plan->displays));
     plan->spaces = event_loop_topology_allocate(plan->topology.space_count, sizeof(*plan->spaces));
-    if (!plan->displays || !plan->spaces) return DECLARATIVE_TOPOLOGY_RESOURCE;
-    for (int i = 0; i < plan->display_count; ++i) plan->displays[i] = plan->topology.displays[i].did;
+    if (!plan->spaces) return DECLARATIVE_TOPOLOGY_RESOURCE;
     for (int i = 0; i < plan->space_count; ++i) {
         const struct declarative_topology_space *canonical = &plan->topology.spaces[i];
-        const struct declarative_topology_display *display =
-            &plan->topology.displays[canonical->parent_display_index];
         plan->spaces[i] = (struct event_loop_topology_space) {
-            .did = display->did, .sid = canonical->sid, .uuid = canonical->uuid,
+            .sid = canonical->sid,
             .published_uuid = event_loop_topology_cf_uuid(canonical->uuid),
             .identity = canonical->identity
         };
@@ -4027,27 +4169,23 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
 
     for (int i = 0; i < plan->space_count; ++i) {
         struct event_loop_topology_space *space = &plan->spaces[i];
+        struct view *at_sid = NULL, *at_old_sid = NULL;
         table_for (struct view *candidate, g_space_manager.view, {
-            bool identified = declarative_space_identity_valid(&candidate->declarative_identity);
-            bool matches = identified
-                         ? declarative_space_identity_equal(&candidate->declarative_identity, &space->identity)
-                         : candidate->sid == space->sid;
-            if (matches) {
-                if (space->view) return DECLARATIVE_TOPOLOGY_INVALID;
-                space->view = candidate;
-                space->old_sid = candidate->sid;
-                if (identified) {
-                    space->old_did = candidate->declarative_identity.parent_did;
-                } else if (candidate->sid == g_space_manager.current_space_id) {
-                    space->old_did = g_display_manager.current_display_id;
-                } else if (candidate->sid == g_space_manager.last_space_id) {
-                    space->old_did = g_display_manager.last_display_id;
-                } else {
-                    space->old_did = space->did;
-                }
+            if (event_loop_topology_space_matches(candidate, space)) {
+                struct view **match = candidate->sid == space->sid ? &at_sid : &at_old_sid;
+                if (*match) return DECLARATIVE_TOPOLOGY_INVALID;
+                *match = candidate;
             }
         })
-        if (!space->view) {
+        /* A lifecycle/inventory placeholder at the new SID can lag an older
+         * UUID-backed view, but must never hide a second owner of that Space. */
+        if (at_sid && at_old_sid &&
+            (!space->identity.has_uuid || !event_loop_topology_can_discard_placeholder(at_sid)))
+            return DECLARATIVE_TOPOLOGY_INVALID;
+        space->view = at_old_sid ? at_old_sid : at_sid;
+        if (space->view) {
+            space->old_sid = space->view->sid;
+        } else {
             const struct declarative_topology_space *canonical = &plan->topology.spaces[i];
             const struct declarative_topology_display *display =
                 &plan->topology.displays[canonical->parent_display_index];
@@ -4080,42 +4218,25 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
     }
 
     plan->display_label_count = buf_len(g_display_manager.labels);
-    plan->display_labels = event_loop_topology_allocate((size_t) plan->display_label_count, sizeof(*plan->display_labels));
-    if (plan->display_label_count && !plan->display_labels) return DECLARATIVE_TOPOLOGY_RESOURCE;
+    plan->display_label_dids = event_loop_topology_allocate((size_t) plan->display_label_count, sizeof(*plan->display_label_dids));
+    if (plan->display_label_count && !plan->display_label_dids) return DECLARATIVE_TOPOLOGY_RESOURCE;
     for (int i = 0; i < plan->display_label_count; ++i) {
-        struct event_loop_topology_display_label *label = &plan->display_labels[i];
-        label->index = i;
-        label->old_did = g_display_manager.labels[i].did;
-        for (int j = 0; j < plan->space_count; ++j) {
-            if (!plan->spaces[j].created && plan->spaces[j].old_did == label->old_did) {
-                if (label->survives && label->new_did != plan->spaces[j].did) return DECLARATIVE_TOPOLOGY_INVALID;
-                label->survives = true;
-                label->new_did = plan->spaces[j].did;
-            }
-        }
-        if (!label->survives) {
-            for (int j = 0; j < plan->display_count; ++j) if (plan->displays[j] == label->old_did) {
-                label->survives = true;
-                label->new_did = label->old_did;
-            }
-        }
+        plan->display_label_dids[i] = declarative_topology_display_id_for_uuid(&plan->topology,
+                                                                               g_display_manager.labels[i].uuid);
     }
 
+    const char *last_display_uuid = g_display_manager.last_display_uuid;
+    if (!last_display_uuid[0]) {
+        last_display_uuid = event_loop_topology_previous_display_uuid(g_display_manager.last_display_id);
+    }
+    plan->mapped_last_did = declarative_topology_display_id_for_uuid(&plan->topology, last_display_uuid);
+    /* Without a surviving identity, do not trust a recycled numeric ID. */
+    if (!plan->mapped_last_did) plan->mapped_last_did = plan->active_did;
     plan->mapped_last_sid = plan->active_sid;
-    plan->mapped_last_did = plan->active_did;
     for (int i = 0; i < plan->space_count; ++i) {
-        if (plan->spaces[i].created) continue;
-        for (int j = 0; j < i; ++j) {
-            if (!plan->spaces[j].created && plan->spaces[i].old_did &&
-                plan->spaces[i].old_did == plan->spaces[j].old_did &&
-                plan->spaces[i].did != plan->spaces[j].did) return DECLARATIVE_TOPOLOGY_INVALID;
-        }
-        if (plan->spaces[i].old_sid == g_space_manager.last_space_id) {
+        if (!plan->spaces[i].created && plan->spaces[i].old_sid == g_space_manager.last_space_id) {
             plan->mapped_last_sid = plan->spaces[i].sid;
-            plan->mapped_last_did = plan->spaces[i].did;
-        } else if (plan->spaces[i].old_did == g_display_manager.last_display_id &&
-                   plan->mapped_last_did == plan->active_did) {
-            plan->mapped_last_did = plan->spaces[i].did;
+            break;
         }
     }
 
@@ -4140,6 +4261,23 @@ static enum declarative_topology_result event_loop_prepare_topology_plan(struct 
         }
     }
     return DECLARATIVE_TOPOLOGY_OK;
+}
+
+/* Resource-only feedback teardown from view.c, without unlinking a WID. */
+static void insert_feedback_abandon(struct window_node *node);
+
+static void event_loop_topology_retire_stale_root(struct window_node *node)
+{
+    if (!node) return;
+    event_loop_topology_retire_stale_root(node->left);
+    event_loop_topology_retire_stale_root(node->right);
+    /* The new tables are already published. Release only resources still
+     * owned by this node, without touching another node's window mappings. */
+    struct window_node *owner = node->feedback_window.id
+        ? table_find(&g_window_manager.insert_feedback, &node->window_order[0]) : NULL;
+    if (owner && owner != node) insert_feedback_abandon(node);
+    else insert_feedback_destroy(node);
+    legacy_allocation_free(node);
 }
 
 static bool event_loop_recover_topology(struct event_loop *event_loop)
@@ -4175,6 +4313,9 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
             space->view->sid = space->sid;
         }
         space->view->declarative_identity = space->identity;
+        /* A surviving Desktop can have different bounds even when its UUID
+         * and windows are identical. The next inventory must reflow tracks. */
+        if (view_layout_is_tracks(space->view->layout)) view_clear_flag(space->view, VIEW_IS_VALID);
     }
     for (int i = plan.space_label_count - 1; i >= 0; --i) {
         struct event_loop_topology_space_label *label = &plan.space_labels[i];
@@ -4186,28 +4327,33 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
         }
     }
     for (int i = plan.display_label_count - 1; i >= 0; --i) {
-        struct event_loop_topology_display_label *label = &plan.display_labels[i];
-        if (label->survives) {
-            g_display_manager.labels[label->index].did = label->new_did;
+        uint32_t did = plan.display_label_dids[i];
+        if (did) {
+            g_display_manager.labels[i].did = did;
         } else {
-            free(g_display_manager.labels[label->index].label);
-            buf_del(g_display_manager.labels, label->index);
+            free(g_display_manager.labels[i].label);
+            buf_del(g_display_manager.labels, i);
         }
     }
-    g_display_manager.last_display_id = plan.mapped_last_did;
-    g_display_manager.current_display_id = plan.active_did;
+    display_manager_set_focus_state(&g_display_manager,
+        plan.active_did, declarative_topology_display_uuid_for_id(&plan.topology, plan.active_did),
+        plan.mapped_last_did, declarative_topology_display_uuid_for_id(&plan.topology, plan.mapped_last_did));
     g_space_manager.last_space_id = plan.mapped_last_sid;
     g_space_manager.current_space_id = plan.active_sid;
     table_free(&old_views);
     table_free(&old_managed);
+    layout_history_confirm_retirements(&plan.topology);
 
     for (int i = 0; i < plan.stale_count; ++i) {
-        view_destroy(plan.stale_views[i]);
-        legacy_allocation_free(plan.stale_views[i]);
+        struct view *view = plan.stale_views[i];
+        event_loop_topology_retire_stale_root(view->root);
+        if (view->uuid) CFRelease(view->uuid);
+        legacy_allocation_free(view);
     }
     for (int i = 0; i < plan.removed_count; ++i) {
         struct window *window = window_manager_find_window(&g_window_manager, plan.removed_windows[i]);
         if (window) {
+            event_loop_cancel_managed_window_correction(window);
             window_manager_adjust_layer(window, LAYER_NORMAL);
             window_manager_purify_window(&g_window_manager, window);
         }

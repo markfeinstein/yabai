@@ -152,6 +152,7 @@ struct window
 {
     struct application *application;
     AXUIElementRef ref;
+    uint64_t ax_generation;
     uint32_t id;
     uint32_t *volatile id_ptr;
     CFStringRef role;

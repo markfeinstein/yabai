@@ -207,6 +207,8 @@ static bool hotkey_robust_focus_window_direction(enum hotkey_direction direction
     return hotkey_await_focus(best);
 }
 
+#include "hotkey_application.m"
+
 static bool hotkey_warp_window_direction(enum hotkey_direction direction)
 {
     struct window *window = window_manager_focused_window(&g_window_manager);
@@ -223,8 +225,7 @@ static bool hotkey_warp_window_direction(enum hotkey_direction direction)
 static bool hotkey_resize_window(uint8_t handle, float dx, float dy)
 {
     struct window *window = window_manager_focused_window(&g_window_manager);
-    return window && window_manager_resize_window_relative(&g_window_manager, window, handle, dx, dy, true) ==
-                     WINDOW_OP_ERROR_SUCCESS;
+    return window && layout_history_resize_window(window, handle, dx, dy) == WINDOW_OP_ERROR_SUCCESS;
 }
 
 static bool hotkey_change_window_ratio(float delta)
@@ -261,6 +262,8 @@ static enum view_type hotkey_view_layout(enum hotkey_space_layout layout)
     case HOTKEY_SPACE_LAYOUT_FLOAT: return VIEW_FLOAT;
     case HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL: return VIEW_ACCORDION_HORIZONTAL;
     case HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL: return VIEW_ACCORDION_VERTICAL;
+    case HOTKEY_SPACE_LAYOUT_COLUMNS: return VIEW_COLUMNS;
+    case HOTKEY_SPACE_LAYOUT_ROWS: return VIEW_ROWS;
     }
     return VIEW_DEFAULT;
 }
@@ -400,9 +403,12 @@ static bool hotkey_cycle_space_layout(void)
     case VIEW_ACCORDION_HORIZONTAL: next = VIEW_ACCORDION_VERTICAL; break;
     case VIEW_ACCORDION_VERTICAL:
     case VIEW_FLOAT:
-    case VIEW_DEFAULT: next = VIEW_BSP; break;
+    case VIEW_COLUMNS:
+    case VIEW_ROWS:
+    case VIEW_DEFAULT:
+    case VIEW_LAYOUT_COUNT: break;
     }
-    return declarative_apply_runtime_layout_for_space(sid, next) == DECLARATIVE_APPLY_OK;
+    return layout_history_set_space_layout(sid, next) == DECLARATIVE_APPLY_OK;
 }
 
 static bool hotkey_restart_service(const char *label)
@@ -467,7 +473,7 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         return sid && space_manager_rotate_space(&g_space_manager, sid, action->data.rotate_space.degrees);
     case HOTKEY_ACTION_SET_SPACE_LAYOUT:
         sid = space_manager_active_space();
-        return sid && declarative_apply_runtime_layout_for_space(
+        return sid && layout_history_set_space_layout(
                           sid, hotkey_view_layout(action->data.set_space_layout.layout)) == DECLARATIVE_APPLY_OK;
     case HOTKEY_ACTION_BALANCE_SPACE:
         sid = space_manager_active_space();
@@ -493,6 +499,8 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         return hotkey_execute_yabai_command(action);
     case HOTKEY_ACTION_SYNTHESIZE_KEY:
         return hotkey_post_synthetic_keystroke(action->data.synthesize_key);
+    case HOTKEY_ACTION_APPLICATION:
+        return hotkey_execute_application_action(action->data.application.action, action->data.application.bundle_id);
     }
     return false;
 }

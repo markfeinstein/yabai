@@ -615,6 +615,8 @@ TEST_FUNC(window_server_snapshot_constraints_are_optional_owned_pod,
     if (snapshot) {
         TEST_CHECK(snapshot->records[0].valid_fields & WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS,
                    WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS);
+        TEST_CHECK(snapshot->records[0].constraints_observed_at > 0, true);
+        TEST_CHECK(snapshot->records[0].constraints_observed_at, snapshot->records[1].constraints_observed_at);
         TEST_CHECK(snapshot->records[0].constraints.minimum.width, 100.0);
         TEST_CHECK(snapshot->records[0].constraints.current.height, 600.0);
         TEST_CHECK(snapshot->records[1].constraints.maximum.width, 50.0);
@@ -635,6 +637,7 @@ TEST_FUNC(window_server_snapshot_constraints_are_optional_owned_pod,
     TEST_CHECK(snapshot != NULL, true);
     if (snapshot) {
         TEST_CHECK(snapshot->records[0].valid_fields & WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS, 0ULL);
+        TEST_CHECK(snapshot->records[0].constraints_observed_at, 0ULL);
     }
     TEST_CHECK(window_server_snapshot_fake.constraints_calls, 0);
     window_server_snapshot_destroy(snapshot);

@@ -283,6 +283,9 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: wm->window_focus_fallback = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: sm->window_placement = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: sm->window_insertion_point = value->enumeration; break;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: sm->split_overflow = value->enumeration; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: sm->minimum_tile_width = value->integer; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: sm->minimum_tile_height = value->integer; break;
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: sm->window_zoom_persist = value->boolean; break;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: sm->direct_space_switch = value->boolean; break;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: sm->skip_window_focus_animation = value->boolean; break;
@@ -312,6 +315,8 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     case DECLARATIVE_CONFIG_RIGHT_PADDING: sm->right_padding = value->integer; break;
     case DECLARATIVE_CONFIG_WINDOW_GAP: sm->window_gap = value->integer; break;
     case DECLARATIVE_CONFIG_ACCORDION_PADDING: sm->accordion_padding = value->integer; break;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: sm->tracks.limit = value->integer; break;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS: sm->tracks.weights = *value->track_weights; break;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH: sm->single_window_max_width = value->integer; break;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: sm->single_window_min_width = value->integer; break;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO: sm->single_window_width_ratio = value->real; break;
@@ -334,6 +339,16 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     }
 }
 
+static struct declarative_space_target declarative_install_space_target(
+    struct view *view, const struct declarative_space_topology_entry *entry)
+{
+    return (struct declarative_space_target) {
+        .view = view, .sid = entry->sid, .index = entry->index,
+        .uuid = entry->uuid, .is_user_space = entry->is_user_space,
+        .identity = entry->identity, .display = entry->display
+    };
+}
+
 static bool declarative_install_apply_space_policy(struct declarative_startup_state *startup,
                                                     const struct declarative_space_composition *composition)
 {
@@ -349,12 +364,8 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
     const struct declarative_space_identity *last = declarative_topology_last_desktop(&startup->topology);
     for (size_t i = 0; i < count; ++i) {
         struct view *view = startup->detached_views.views[i];
-        struct declarative_space_target target = {
-            .view = view, .sid = entries[i].sid, .index = entries[i].index,
-            .uuid = entries[i].uuid, .is_user_space = entries[i].is_user_space,
-            .identity = entries[i].identity,
-            .is_last_desktop = last && entries[i].index == last->mission_control_ordinal + 1
-        };
+        struct declarative_space_target target = declarative_install_space_target(view, &entries[i]);
+        target.is_last_desktop = last && entries[i].index == last->mission_control_ordinal + 1;
         struct declarative_space_effective effective = {0};
         if (!declarative_space_resolve_effective_policy(startup->model, composition->spaces,
                                                         composition->space_count, &empty_runtime,
@@ -364,11 +375,14 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
             return false;
         }
         if (!target.is_user_space) continue;
-        struct area area = view->root->area;
-        area.x -= (float) view->left_padding;
-        area.w += view_padding_sum(view->left_padding, view->right_padding);
-        area.y -= (float) view->top_padding;
-        area.h += view_padding_sum(view->top_padding, view->bottom_padding);
+        bool was_tracks = view_layout_is_tracks(view->layout);
+        struct area area = was_tracks ? area_from_cgrect(entries[i].display->bounds) : view->root->area;
+        if (!was_tracks) {
+            area.x -= (float) view->left_padding;
+            area.w += view_padding_sum(view->left_padding, view->right_padding);
+            area.y -= (float) view->top_padding;
+            area.h += view_padding_sum(view->top_padding, view->bottom_padding);
+        }
         struct area bounds = area;
 #define APPLY_SPACE(field, id, member) do { \
     view->member = effective.fields[field].value.integer; \
@@ -391,7 +405,9 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
         area.w -= view_padding_sum(view->left_padding, view->right_padding);
         area.y += (float) view->top_padding;
         area.h -= view_padding_sum(view->top_padding, view->bottom_padding);
-        if (view_layout_is_accordion(view->layout)) {
+        if (view_layout_is_tracks(view->layout)) {
+            area = view_layout_area(view, entries[i].display->bounds);
+        } else if (view_layout_is_accordion(view->layout)) {
             float min_x = bounds.x, max_x = bounds.x + bounds.w;
             float min_y = bounds.y, max_y = bounds.y + bounds.h;
             float x = fminf(max_x, fmaxf(min_x, area.x));
@@ -438,11 +454,10 @@ static bool declarative_startup_bundle_prepare(struct declarative_startup_state 
     if (!declarative_install_window_manager_init(&bundle->window_manager)) return false;
     bundle->window_manager_initialized = true;
     declarative_install_space_defaults(&bundle->space_manager);
-    bundle->display_manager = (struct display_manager) {
-        .current_display_id = startup->topology.active_did,
-        .last_display_id = startup->topology.active_did,
-        .order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT
-    };
+    bundle->display_manager = (struct display_manager) { .order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT };
+    uint32_t active_did = startup->topology.active_did;
+    const char *active_uuid = declarative_topology_display_uuid_for_id(&startup->topology, active_did);
+    display_manager_set_focus_state(&bundle->display_manager, active_did, active_uuid, active_did, active_uuid);
     bundle->space_manager.current_space_id = startup->topology.active_sid;
     bundle->space_manager.last_space_id = startup->topology.active_sid;
     bundle->space_manager.did_begin = true;
@@ -635,7 +650,7 @@ static bool declarative_reload_capture_topology_system(const struct declarative_
     return declarative_topology_capture_system(bounds, topology);
 }
 
-struct declarative_slot_topology_guard
+struct declarative_topology_guard
 {
     bool (*capture)(const struct declarative_topology_bounds_config *, struct declarative_topology *, void *);
     void *context;
@@ -643,9 +658,9 @@ struct declarative_slot_topology_guard
     const struct declarative_topology *expected;
 };
 
-static bool declarative_slot_topology_still_current(void *context)
+static bool declarative_topology_still_current(void *context)
 {
-    struct declarative_slot_topology_guard *guard = context;
+    struct declarative_topology_guard *guard = context;
     struct declarative_topology current = {0};
     bool matches = guard->capture(&guard->bounds, &current, guard->context) &&
                    declarative_topology_equal(guard->expected, &current);
@@ -779,6 +794,7 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     g_space_manager.right_padding = bundle->space_manager.right_padding;
     g_space_manager.window_gap = bundle->space_manager.window_gap;
     g_space_manager.accordion_padding = bundle->space_manager.accordion_padding;
+    space_manager_set_track_settings(&g_space_manager, &bundle->space_manager.tracks, false);
     g_space_manager.single_window_max_width = bundle->space_manager.single_window_max_width;
     g_space_manager.single_window_min_width = bundle->space_manager.single_window_min_width;
     g_space_manager.single_window_width_ratio = bundle->space_manager.single_window_width_ratio;
@@ -787,6 +803,9 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     g_space_manager.auto_balance = bundle->space_manager.auto_balance;
     g_space_manager.window_placement = bundle->space_manager.window_placement;
     g_space_manager.window_insertion_point = bundle->space_manager.window_insertion_point;
+    g_space_manager.split_overflow = bundle->space_manager.split_overflow;
+    g_space_manager.minimum_tile_width = bundle->space_manager.minimum_tile_width;
+    g_space_manager.minimum_tile_height = bundle->space_manager.minimum_tile_height;
     g_space_manager.window_zoom_persist = bundle->space_manager.window_zoom_persist;
     g_space_manager.direct_space_switch = bundle->space_manager.direct_space_switch;
     g_space_manager.skip_window_focus_animation = bundle->space_manager.skip_window_focus_animation;
@@ -1091,11 +1110,7 @@ static bool declarative_reload_prepare(struct declarative_reload_transaction *tr
         struct declarative_space_topology_entry *entry = &transaction->space_topology[i];
         struct view *view = table_find(&g_space_manager.view, &entry->sid);
         if (!view) return declarative_reload_fail(transaction, "captured Space has no installed view");
-        transaction->targets[i] = (struct declarative_space_target) {
-            .view = view, .sid = entry->sid, .index = entry->index,
-            .uuid = entry->uuid, .is_user_space = entry->is_user_space,
-            .identity = entry->identity
-        };
+        transaction->targets[i] = declarative_install_space_target(view, entry);
     }
     return true;
 }
@@ -1130,7 +1145,9 @@ static struct declarative_topology_bounds_config declarative_live_topology_bound
     return (struct declarative_topology_bounds_config) {
         .external_bar_mode = g_display_manager.mode,
         .external_bar_top_padding = g_display_manager.top_padding,
-        .external_bar_bottom_padding = g_display_manager.bottom_padding
+        .external_bar_bottom_padding = g_display_manager.bottom_padding,
+        .capture_display_facts = declarative_installed.model && declarative_installed.model->display_count != 0,
+        .capture_display_names = declarative_config_needs_display_names(declarative_installed.model)
     };
 }
 
@@ -1140,6 +1157,9 @@ static struct declarative_space_defaults declarative_reconcile_view_defaults(voi
     defaults.split_ratio = g_space_manager.split_ratio;
     defaults.window_placement = g_space_manager.window_placement;
     defaults.window_insertion_point = g_space_manager.window_insertion_point;
+    defaults.split_overflow = g_space_manager.split_overflow;
+    defaults.minimum_tile_width = g_space_manager.minimum_tile_width;
+    defaults.minimum_tile_height = g_space_manager.minimum_tile_height;
     defaults.window_zoom_persist = g_space_manager.window_zoom_persist;
     defaults.focused_window_id = g_window_manager.focused_window_id;
 
@@ -1233,7 +1253,7 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
     };
     size_t count = 0, verification_count = 0;
     bool result = false;
-    bool has_slot = declarative_config_has_last_space_selector(declarative_installed.model);
+    bool confirm_topology = declarative_config_needs_topology_confirmation(declarative_installed.model);
     bool live_targets = declarative_config_needs_live_space_topology(declarative_installed.model);
     enum declarative_reconcile_result outcome = DECLARATIVE_RECONCILE_TRANSIENT_FAILURE;
     if (!declarative_modes_compose_selection(declarative_installed.model,
@@ -1289,11 +1309,7 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
             declarative_reconcile_diagnostic(diagnostic, diagnostic_capacity, "installed Space identity needs topology repair");
             goto out;
         }
-        targets[i] = (struct declarative_space_target) {
-            .view = view, .sid = entries[i].sid, .index = entries[i].index,
-            .uuid = entries[i].uuid, .is_user_space = entries[i].is_user_space,
-            .identity = entries[i].identity
-        };
+        targets[i] = declarative_install_space_target(view, &entries[i]);
     }
     struct declarative_space_defaults defaults = declarative_reconcile_view_defaults();
     struct declarative_space_table_contract view_contract = {
@@ -1309,8 +1325,8 @@ static enum declarative_reconcile_result declarative_configuration_reconcile_wit
         .is_eligible = ops->is_eligible,
         .context = ops->context,
         .allow_unresolved_windows = true,
-        .topology_still_current = has_slot ? declarative_slot_topology_still_current : NULL,
-        .topology_context = &(struct declarative_slot_topology_guard) {
+        .topology_still_current = confirm_topology ? declarative_topology_still_current : NULL,
+        .topology_context = &(struct declarative_topology_guard) {
             .capture = ops->capture_topology, .context = ops->context,
             .bounds = bounds, .expected = &topology
         }
@@ -1483,7 +1499,11 @@ bool declarative_configuration_reconcile(void)
 bool declarative_configuration_reconcile_event(uint64_t reservation_token)
 {
     if (!event_loop_is_worker_thread(&g_event_loop) || !declarative_installed.generation ||
-        !declarative_installed.model || !reservation_token) return false;
+        !declarative_installed.model) return false;
+    if (!reservation_token) {
+        if (declarative_installed.model->display_count) declarative_configuration_request_reconcile();
+        return true;
+    }
     pthread_mutex_lock(&declarative_reconcile_lock);
     bool owned = declarative_reconcile_active_token == reservation_token;
     pthread_mutex_unlock(&declarative_reconcile_lock);
@@ -1563,6 +1583,14 @@ void declarative_configuration_request_reconcile(void)
                                (void *) (uintptr_t) reservation_token, 0);
 }
 
+void declarative_configuration_request_display_reconcile(void)
+{
+    /* Admit the request on the worker, after any in-flight reconcile can
+     * finish. A producer calling request_reconcile directly could coalesce
+     * into a transaction that already sampled the old display facts. */
+    (void) event_loop_try_post(&g_event_loop, CONFIGURATION_RECONCILE, NULL, 0);
+}
+
 static bool declarative_config_reload_with_ops(FILE *response,
                                                const struct declarative_reload_ops *ops,
                                                struct declarative_reload_summary *summary)
@@ -1595,9 +1623,9 @@ static bool declarative_config_reload_with_ops(FILE *response,
         .is_eligible = ops->is_eligible,
         .context = ops->context,
         .allow_unresolved_windows = true,
-        .topology_still_current = declarative_config_has_last_space_selector(transaction.candidate.model)
-                                ? declarative_slot_topology_still_current : NULL,
-        .topology_context = &(struct declarative_slot_topology_guard) {
+        .topology_still_current = declarative_config_needs_topology_confirmation(transaction.candidate.model)
+                                ? declarative_topology_still_current : NULL,
+        .topology_context = &(struct declarative_topology_guard) {
             .capture = ops->capture_topology, .context = ops->context,
             .bounds = declarative_startup_topology_bounds_config(transaction.candidate.model),
             .expected = &transaction.candidate.topology
@@ -1791,7 +1819,8 @@ static bool declarative_mode_select(const char *name, bool active,
     bool result = false;
     if (!declarative_modes_compose_selection(declarative_installed.model, active ? name : NULL,
                                              false, &composition, error)) goto out;
-    if (has_slot && declarative_installed.topology_validation_only) {
+    bool confirm_topology = has_slot || declarative_installed.model->display_count;
+    if (confirm_topology && declarative_installed.topology_validation_only) {
         declarative_configuration_request_reconcile();
         declarative_mode_runtime_error(error, DECLARATIVE_MODES_ERROR_RECONCILIATION_REQUIRED,
                                        "Space topology has not committed its policy; reconciliation is required before retry");
@@ -1853,11 +1882,7 @@ static bool declarative_mode_select(const char *name, bool active,
                                            "installed topology no longer matches Space views");
             goto out;
         }
-        targets[i] = (struct declarative_space_target) {
-            .view = view, .sid = entries[i].sid, .index = entries[i].index,
-            .uuid = entries[i].uuid, .is_user_space = entries[i].is_user_space,
-            .identity = entries[i].identity
-        };
+        targets[i] = declarative_install_space_target(view, &entries[i]);
     }
     struct declarative_space_defaults defaults = declarative_reconcile_view_defaults();
     struct declarative_space_table_contract view_contract = {
@@ -1873,8 +1898,8 @@ static bool declarative_mode_select(const char *name, bool active,
         .find_window = declarative_reload_find_window,
         .is_eligible = declarative_reload_window_is_eligible,
         .allow_unresolved_windows = true,
-        .topology_still_current = has_slot ? declarative_slot_topology_still_current : NULL,
-        .topology_context = &(struct declarative_slot_topology_guard) {
+        .topology_still_current = confirm_topology ? declarative_topology_still_current : NULL,
+        .topology_context = &(struct declarative_topology_guard) {
             .capture = declarative_mode_capture_topology_for_guard,
             .bounds = bounds, .expected = &current_topology
         }

@@ -10,6 +10,10 @@ struct declarative_topology_fixture
     bool duplicate_did;
     bool zero_did;
     bool invalid_bounds;
+    uint32_t replacement_display_b_did;
+    struct declarative_display_facts display_facts[2][2];
+    CFStringRef display_names[2][2];
+    bool display_names_pending_on_confirmation;
     uint64_t missing_uuid_sid;
     uint64_t empty_uuid_sid;
     uint64_t missing_kind_sid;
@@ -166,7 +170,8 @@ static uint32_t declarative_topology_test_did(CFStringRef uuid, void *context)
     struct declarative_topology_fixture *fixture = context;
     if (fixture->zero_did) return 0;
     if (fixture->duplicate_did) return 1;
-    return CFEqual(uuid, CFSTR("display-a")) ? 1 : 2;
+    if (CFEqual(uuid, CFSTR("display-a"))) return 1;
+    return fixture->replacement_display_b_did ? fixture->replacement_display_b_did : 2;
 }
 
 static CGRect declarative_topology_test_bounds(uint32_t did, void *context)
@@ -253,6 +258,79 @@ TEST_FUNC(declarative_topology_capture_is_owned_strict_and_coherent,
     declarative_topology_test_fixture_destroy(&fixture);
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
 });
+
+static struct declarative_display_facts declarative_topology_test_display_facts(uint32_t did, void *context)
+{
+    struct declarative_topology_fixture *fixture = context;
+    return fixture->display_facts[fixture->observation > 1][did != 1];
+}
+
+static bool declarative_topology_test_display_name(uint32_t did, CFStringRef uuid, CFStringRef *name, void *context)
+{
+    (void) uuid;
+    struct declarative_topology_fixture *fixture = context;
+    bool confirmation = fixture->observation > 1;
+    if (confirmation && fixture->display_names_pending_on_confirmation) return false;
+    CFStringRef value = fixture->display_names[confirmation][did != 1];
+    *name = value ? CFRetain(value) : NULL;
+    return true;
+}
+
+TEST_FUNC(declarative_display_policies_capture_full_logical_facts_of_containing_display,
+{
+    struct declarative_topology_fixture fixture;
+    declarative_topology_test_fixture_init(&fixture, false);
+    struct declarative_topology_capture_ops ops = declarative_topology_test_ops(&fixture);
+    ops.display_facts = declarative_topology_test_display_facts;
+    ops.copy_display_name_if_current = declarative_topology_test_display_name;
+    for (size_t i = 0; i < 2; ++i) {
+        fixture.display_facts[i][0] = (struct declarative_display_facts) {
+            .builtin = DECLARATIVE_DISPLAY_YES, .main = DECLARATIVE_DISPLAY_NO, .logical_size = CGSizeMake(1280, 910)
+        };
+        fixture.display_facts[i][1] = (struct declarative_display_facts) {
+            .builtin = DECLARATIVE_DISPLAY_NO, .main = DECLARATIVE_DISPLAY_YES, .logical_size = CGSizeMake(1300, 2000)
+        };
+        fixture.display_names[i][1] = CFSTR("Portrait Panel");
+    }
+    struct declarative_topology topology = {0};
+    bool captured = declarative_topology_capture(&ops, &topology);
+    TEST_CHECK(captured, true);
+    if (captured) {
+        struct declarative_space_topology_entry *entries = NULL;
+        size_t count = 0;
+        TEST_CHECK(declarative_topology_space_snapshot(&topology, &entries, &count), true);
+        if (entries && count == 3) {
+            TEST_CHECK(entries[0].display, &topology.displays[0]);
+            TEST_CHECK(entries[0].display->facts.builtin, DECLARATIVE_DISPLAY_YES);
+            TEST_CHECK(entries[0].display->facts.main, DECLARATIVE_DISPLAY_NO);
+            TEST_CHECK(entries[0].display->name == NULL, true);
+            TEST_CHECK(entries[2].display, &topology.displays[1]);
+            TEST_CHECK(entries[2].display->bounds.size.width, 1200.0);
+            TEST_CHECK(entries[2].display->facts.logical_size.width, 1300.0);
+            TEST_CHECK(entries[2].display->facts.logical_size.height, 2000.0);
+            TEST_CHECK_STRING(entries[2].display->name, "Portrait Panel");
+        }
+        declarative_topology_space_snapshot_destroy(entries);
+    }
+    declarative_topology_destroy(&topology);
+
+    struct declarative_display_facts original = fixture.display_facts[1][1];
+    for (int change = 0; change < 5; ++change) {
+        fixture.observation = 0;
+        fixture.display_facts[1][1] = original;
+        fixture.display_names[1][1] = CFSTR("Portrait Panel");
+        if (change == 0) fixture.display_facts[1][1].logical_size.width = 1350;
+        if (change == 1) fixture.display_facts[1][1].main = DECLARATIVE_DISPLAY_NO;
+        if (change == 2) fixture.display_facts[1][1].builtin = DECLARATIVE_DISPLAY_UNKNOWN;
+        if (change == 3) fixture.display_names[1][1] = NULL;
+        if (change == 4) fixture.display_names_pending_on_confirmation = true;
+        TEST_CHECK(declarative_topology_capture_result(&ops, &topology), DECLARATIVE_TOPOLOGY_SETTLING);
+        TEST_CHECK(topology.displays == NULL, true);
+        declarative_topology_destroy(&topology);
+    }
+    declarative_topology_test_fixture_destroy(&fixture);
+    TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
+})
 
 TEST_FUNC(declarative_topology_uuidless_remap_is_never_admitted,
 {
@@ -915,6 +993,23 @@ TEST_FUNC(declarative_topology_candidate_bounds_wrapper_preserves_platform_const
     display_bounds_test_ops = (struct display_bounds_platform_ops) {0};
 });
 
+TEST_FUNC(declarative_topology_requires_appkit_names_only_for_name_selectors,
+{
+    TEST_SAVE(declarative_installed.model);
+    struct declarative_display_policy display = { .uuid = "display-a", .main = DECLARATIVE_DISPLAY_YES };
+    struct declarative_config_model model = { .displays = &display, .display_count = 1 };
+    declarative_installed.model = &model;
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_facts, true);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_facts, true);
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_names, false);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_names, false);
+    display.name = "Panel A";
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).capture_display_names, true);
+    TEST_CHECK(declarative_live_topology_bounds_config().capture_display_names, true);
+    TEST_CHECK(declarative_startup_topology_bounds_config(&model).allow_unsampled_display_names, false);
+    TEST_CHECK(declarative_live_topology_bounds_config().allow_unsampled_display_names, false);
+});
+
 TEST_FUNC(declarative_topology_candidate_external_bar_bounds_match_view_constraints,
 {
     struct declarative_config_model model = {0};
@@ -1156,6 +1251,34 @@ TEST_FUNC(declarative_topology_startup_preparation_is_worker_confined_and_transa
     TEST_CHECK(declarative_topology_window_manager_equals(&window_before), true);
     declarative_startup_destroy(&failed);
     declarative_topology_test_fixture_destroy(&changed);
+    TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
+});
+
+TEST_FUNC(declarative_topology_bootstrap_reads_preseeded_display_names_without_main_queue,
+{
+    TEST_OVERRIDE(display_names, NULL);
+    TEST_SAVE(display_names_pending);
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A")),
+                                     display_names_revision), true);
+    struct declarative_topology_fixture fixture;
+    declarative_topology_test_fixture_init(&fixture, false);
+    struct declarative_topology_capture_ops ops = declarative_topology_test_ops(&fixture);
+    ops.copy_display_name_if_current = declarative_topology_system_display_name;
+    struct declarative_topology live = {0};
+    TEST_CHECK(declarative_topology_capture_result(&ops, &live), DECLARATIVE_TOPOLOGY_SETTLING);
+    declarative_topology_destroy(&live);
+    fixture.observation = 0;
+    struct declarative_startup_state state = { .present = true };
+    struct declarative_space_defaults defaults = declarative_startup_view_defaults(NULL);
+    bool ready = declarative_topology_test_prepare_on_worker(&state, &defaults, &ops, NULL);
+    TEST_CHECK(ready, true);
+    if (ready) {
+        TEST_CHECK_STRING(state.topology.displays[0].name, "Panel A");
+        TEST_CHECK(state.topology.displays[1].name == NULL, true);
+    }
+    declarative_startup_destroy(&state);
+    declarative_topology_test_fixture_destroy(&fixture);
+    if (display_names) CFRelease(display_names);
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), 0U);
 });
 

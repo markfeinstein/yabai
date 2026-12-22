@@ -20,11 +20,51 @@ bool display_manager_query_displays(FILE *rsp, uint64_t flags)
     return true;
 }
 
+bool display_manager_read_uuid_string(uint32_t did, char value[DISPLAY_UUID_STRING_CAPACITY])
+{
+    value[0] = '\0';
+    CFStringRef uuid = did ? display_uuid(did) : NULL;
+    if (!uuid) return false;
+    bool copied = CFStringGetCString(uuid, value, DISPLAY_UUID_STRING_CAPACITY, kCFStringEncodingUTF8);
+    CFRelease(uuid);
+    if (!copied) value[0] = '\0';
+    return value[0] != '\0';
+}
+
+static void display_manager_copy_uuid_string(char dest[DISPLAY_UUID_STRING_CAPACITY], const char *source)
+{
+    if (!source || strlcpy(dest, source, DISPLAY_UUID_STRING_CAPACITY) >= DISPLAY_UUID_STRING_CAPACITY) dest[0] = '\0';
+}
+
+void display_manager_set_focus_state(struct display_manager *dm, uint32_t current_did, const char *current_uuid,
+                                     uint32_t last_did, const char *last_uuid)
+{
+    dm->current_display_id = current_did;
+    dm->last_display_id = last_did;
+    display_manager_copy_uuid_string(dm->current_display_uuid, current_uuid);
+    display_manager_copy_uuid_string(dm->last_display_uuid, last_uuid);
+}
+
+static bool display_manager_label_is_current(const struct display_label *label)
+{
+    char uuid[DISPLAY_UUID_STRING_CAPACITY];
+    return display_manager_read_uuid_string(label->did, uuid) && string_equals(label->uuid, uuid);
+}
+
+bool display_manager_labels_need_remap(const struct display_manager *dm, uint32_t removed_did)
+{
+    for (int i = 0; i < buf_len(dm->labels); ++i) {
+        const struct display_label *label = &dm->labels[i];
+        if (label->did == removed_did || !display_manager_label_is_current(label)) return true;
+    }
+    return false;
+}
+
 struct display_label *display_manager_get_label_for_display(struct display_manager *dm, uint32_t did)
 {
     for (int i = 0; i < buf_len(dm->labels); ++i) {
         struct display_label *display_label = &dm->labels[i];
-        if (display_label->did == did) {
+        if (display_label->did == did && display_manager_label_is_current(display_label)) {
             return display_label;
         }
     }
@@ -36,7 +76,7 @@ struct display_label *display_manager_get_display_for_label(struct display_manag
 {
     for (int i = 0; i < buf_len(dm->labels); ++i) {
         struct display_label *display_label = &dm->labels[i];
-        if (string_equals(label, display_label->label)) {
+        if (string_equals(label, display_label->label) && display_manager_label_is_current(display_label)) {
             return display_label;
         }
     }
@@ -48,7 +88,7 @@ bool display_manager_remove_label_for_display(struct display_manager *dm, uint32
 {
     for (int i = 0; i < buf_len(dm->labels); ++i) {
         struct display_label *display_label = &dm->labels[i];
-        if (display_label->did == did) {
+        if (display_label->did == did && display_manager_label_is_current(display_label)) {
             free(display_label->label);
             buf_del(dm->labels, i);
             return true;
@@ -58,32 +98,34 @@ bool display_manager_remove_label_for_display(struct display_manager *dm, uint32
     return false;
 }
 
+static bool display_manager_labels_overlap(const struct display_label *a, const struct display_label *b)
+{
+    return string_equals(a->label, b->label) || string_equals(a->uuid, b->uuid);
+}
+
 bool display_manager_set_label_for_display(struct display_manager *dm, uint32_t did, char *label)
 {
+    /* A numeric display ID can be reused after detach. Do not bind an
+     * imperative label if its physical display cannot be identified. */
+    struct display_label replacement = { .did = did, .label = label };
+    if (!display_manager_read_uuid_string(did, replacement.uuid)) return false;
+
     bool replaces_existing = false;
     for (int i = 0; i < buf_len(dm->labels); ++i) {
-        struct display_label *display_label = &dm->labels[i];
-        if (display_label->did == did || string_equals(display_label->label, label)) {
+        if (display_manager_labels_overlap(&dm->labels[i], &replacement)) {
             replaces_existing = true;
             break;
         }
     }
     if (!replaces_existing && !buf_try_fit(dm->labels, 1)) return false;
 
-    display_manager_remove_label_for_display(dm, did);
-    for (int i = 0; i < buf_len(dm->labels); ++i) {
-        struct display_label *display_label = &dm->labels[i];
-        if (string_equals(display_label->label, label)) {
-            free(display_label->label);
+    for (int i = buf_len(dm->labels) - 1; i >= 0; --i) {
+        if (display_manager_labels_overlap(&dm->labels[i], &replacement)) {
+            free(dm->labels[i].label);
             buf_del(dm->labels, i);
-            break;
         }
     }
-
-    return buf_try_push(dm->labels, ((struct display_label) {
-        .did   = did,
-        .label = label
-    }));
+    return buf_try_push(dm->labels, replacement);
 }
 
 uint32_t display_manager_main_display_id(void)
@@ -507,13 +549,17 @@ enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)
 
 bool display_manager_observe(void)
 {
-    return CGDisplayRegisterReconfigurationCallback(display_handler, NULL) == kCGErrorSuccess;
+    if (CGDisplayRegisterReconfigurationCallback(display_handler, NULL) != kCGErrorSuccess) return false;
+    display_names_observe();
+    return true;
 }
 
 bool display_manager_begin(struct display_manager *dm)
 {
-    dm->current_display_id = display_manager_active_display_id();
-    dm->last_display_id = dm->current_display_id;
+    uint32_t did = display_manager_active_display_id();
+    char uuid[DISPLAY_UUID_STRING_CAPACITY];
+    display_manager_read_uuid_string(did, uuid);
+    display_manager_set_focus_state(dm, did, uuid, did, uuid);
     dm->order = DISPLAY_ARRANGEMENT_ORDER_DEFAULT;
     dm->mode = EXTERNAL_BAR_OFF;
     dm->top_padding = 0;

@@ -36,11 +36,22 @@ def load_trace(path: Path):
     return sessions[0], [row for row in rows if row.get("type") == "resolution"], summaries[0]
 
 
-def pair_signature(resolution):
-    comparisons = resolution.get("comparisons") or []
-    if len(comparisons) != 1:
-        return None
-    pair = comparisons[0]
+def pair_matches_candidate(resolution, pair):
+    for endpoint in ("disappeared", "appeared"):
+        ordinals = resolution.get(endpoint)
+        ordinal = pair.get(endpoint + "_ordinal")
+        if not isinstance(ordinals, list) or len(ordinals) != 1 or \
+           type(ordinals[0]) is not int or type(ordinal) is not int or \
+           ordinal < 0 or ordinals[0] != ordinal:
+            return False
+    return pair["disappeared_ordinal"] != pair["appeared_ordinal"] and \
+        all(pair.get(field) is True for field in ("same_owner", "shared_space", "root_compatible")) and \
+        all(type(pair.get(field)) is int and pair[field] == 0
+            for field in ("level_delta", "sublevel_delta", "lifecycle_exclusions")) and \
+        pair.get("readback_conflict") is False
+
+
+def pair_signature(pair):
     fields = (
         "same_owner",
         "shared_space",
@@ -99,11 +110,15 @@ def evaluate(traces):
                 resolution = eligible[0]
                 if resolution.get("outcome") != "singleton-observational-candidate":
                     blockers.add("candidate-outcome:" + label)
-                signature = pair_signature(resolution)
-                if signature is None:
+                comparisons = resolution.get("comparisons")
+                if not isinstance(comparisons, list) or len(comparisons) != 1 or \
+                   not isinstance(comparisons[0], dict):
                     blockers.add("candidate-pair-cardinality:" + label)
                 else:
-                    signatures.add(signature)
+                    pair = comparisons[0]
+                    if not pair_matches_candidate(resolution, pair):
+                        blockers.add("candidate-pair-contradiction:" + label)
+                    signatures.add(pair_signature(pair))
                 if resolution.get("action_separation_violated") or \
                    resolution.get("lifecycle_exclusions") or \
                    resolution.get("readback_conflict") or \
@@ -158,18 +173,20 @@ def synthetic_trace(repeat, expectation="candidate", inconsistent=False):
     session = {
         "schema": SCHEMA,
         "type": "session",
-        "os_build": "26A434",
-        "architecture": "arm64",
-        "fixture_token": "fixture",
+        "os_build": "SYNTHETIC-OS-BUILD",
+        "architecture": "synthetic-arch",
+        "fixture_token": "synthetic-fixture",
         "scenario": "active-to-inactive",
         "direction": "a-to-b",
         "expectation": expectation,
-        "batch_id": "batch",
+        "batch_id": "synthetic-batch",
         "planned_repeat": repeat,
         "production_identity_mutation": False,
     }
     if expectation == "candidate":
         pair = {
+            "disappeared_ordinal": 1,
+            "appeared_ordinal": 2,
             "same_owner": True,
             "shared_space": True,
             "root_compatible": True,
@@ -195,6 +212,8 @@ def synthetic_trace(repeat, expectation="candidate", inconsistent=False):
             "lifecycle_exclusions": 0,
             "readback_conflict": False,
             "unresolved_outside": False,
+            "disappeared": [1],
+            "appeared": [2],
             "comparisons": [pair],
         }]
     else:
@@ -227,6 +246,32 @@ def self_test():
     inconsistent = good[:4] + [synthetic_trace(5, inconsistent=True)]
     if not any(blocker.startswith("repeat-signature-inconsistent:")
                for blocker in evaluate(inconsistent)["blockers"]):
+        return 1
+    # Change all five repeats: consistency alone cannot establish compatible endpoints.
+    for field, value in (
+        ("appeared_ordinal", 1),
+        ("same_owner", False),
+        ("shared_space", None),
+        ("root_compatible", False),
+        ("level_delta", 1),
+        ("sublevel_delta", None),
+        ("lifecycle_exclusions", 1),
+        ("readback_conflict", True),
+    ):
+        contradictory = [synthetic_trace(repeat) for repeat in range(1, 6)]
+        for _, resolutions, _ in contradictory:
+            resolutions[0]["comparisons"][0][field] = value
+        if not any(blocker.startswith("candidate-pair-contradiction:")
+                   for blocker in evaluate(contradictory)["blockers"]):
+            print(f"self-test: accepted contradictory candidate pair ({field}={value!r})")
+            return 1
+    duplicate_endpoint = [synthetic_trace(repeat) for repeat in range(1, 6)]
+    for _, resolutions, _ in duplicate_endpoint:
+        resolutions[0]["appeared"] = [1]
+        resolutions[0]["comparisons"][0]["appeared_ordinal"] = 1
+    if not any(blocker.startswith("candidate-pair-contradiction:")
+               for blocker in evaluate(duplicate_endpoint)["blockers"]):
+        print("self-test: accepted the same endpoint as a replacement pair")
         return 1
     negative = [synthetic_trace(repeat, "negative-control") for repeat in range(1, 6)]
     if evaluate(negative)["status"] != "pass":

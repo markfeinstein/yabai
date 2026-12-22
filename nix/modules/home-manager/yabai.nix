@@ -243,34 +243,50 @@ let
             errorEcho "Local yabai signing requires a writable application Info.plist: $application_plist"
             exit 1
           fi
-          current_bundle_identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$application_plist" 2>/dev/null || true)"
-          if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
-            if [ -n "''${DRY_RUN:-}" ]; then
-              echo "Would set the copied yabai application identifier to $local_signing_identifier."
-            else
-              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $local_signing_identifier" "$application_plist"
-            fi
+          if ! automation_purpose="$(/usr/bin/plutil -extract NSAppleEventsUsageDescription raw -expect string "$application_plist")" \
+            || [ -z "$automation_purpose" ]; then
+            errorEcho "The copied yabai application lacks an Apple Events purpose string; copy the current source bundle."
+            exit 1
           fi
+          required_entitlements="$(/usr/bin/plutil -convert json -o - ${../../../assets/yabai.entitlements})"
+          has_automation_entitlement() {
+            local signed_entitlements
+            signed_entitlements="$(/usr/bin/codesign --display --entitlements - --xml "$service_executable" 2>/dev/null \
+              | /usr/bin/plutil -convert json -o - - 2>/dev/null)" || return 1
+            [ "$signed_entitlements" = "$required_entitlements" ]
+          }
+          current_bundle_identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$application_plist" 2>/dev/null || true)"
           if ! /usr/bin/security find-identity -v -p codesigning \
             | /usr/bin/grep -F "\"$local_signing_identity\"" >/dev/null; then
             errorEcho "Configured yabai local signing identity is unavailable in the user keychain."
             exit 1
           fi
-          if ! /usr/bin/codesign --verify --strict -R "=$signing_requirement" "$service_executable" >/dev/null 2>&1 \
-            || ! /usr/bin/codesign --verify --deep --strict -R "=$signing_requirement" "$service_application" >/dev/null 2>&1; then
+          if [ "$current_bundle_identifier" != "$local_signing_identifier" ] \
+            || ! /usr/bin/codesign --verify --strict -R "=$signing_requirement" "$service_executable" >/dev/null 2>&1 \
+            || ! /usr/bin/codesign --verify --deep --strict -R "=$signing_requirement" "$service_application" >/dev/null 2>&1 \
+            || ! has_automation_entitlement; then
             if [ -n "''${DRY_RUN:-}" ]; then
+              if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
+                echo "Would set the copied yabai application identifier to $local_signing_identifier."
+              fi
               echo "Would sign the copied yabai development application with the configured local identity."
             else
+              # Leave a restart pending if activation aborts after changing the bundle.
+              run /bin/rm -f "$applied_trigger"
+              if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
+                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $local_signing_identifier" "$application_plist"
+              fi
               /usr/bin/codesign --force --sign "$local_signing_identity" \
                 --identifier "$local_signing_identifier" --options runtime --timestamp=none \
-                "$service_executable"
-              /usr/bin/codesign --force --sign "$local_signing_identity" \
-                --identifier "$local_signing_identifier" --options runtime --timestamp=none \
-                "$service_application"
+                --entitlements ${../../../assets/yabai.entitlements} "$service_application"
               /usr/bin/codesign --verify --strict --verbose=4 \
                 -R "=$signing_requirement" "$service_executable"
               /usr/bin/codesign --verify --deep --strict --verbose=4 \
                 -R "=$signing_requirement" "$service_application"
+              if ! has_automation_entitlement; then
+                errorEcho "Local yabai signing did not produce the expected Apple Events entitlement."
+                exit 1
+              fi
               /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
                 -f "$service_application"
             fi
@@ -338,14 +354,7 @@ let
             [ -z "$previous_plist" ] || run /bin/rm -f "$previous_plist"
             exit 1
           fi
-          service_loaded=1
-        fi
-
-        trigger_changed=1
-        if [ -f "$applied_trigger" ] && /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
-          trigger_changed=0
-        fi
-        if [ "$plist_changed" -eq 0 ] && [ "$trigger_changed" -eq 1 ]; then
+        elif [ ! -f "$applied_trigger" ] || ! /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
           run /bin/launchctl kickstart -k "$service_target"
         fi
 

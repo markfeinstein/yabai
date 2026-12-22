@@ -1022,7 +1022,12 @@ void window_serialize_with_context(FILE *rsp, struct window *window, uint64_t fl
     if (flags & WINDOW_PROPERTY_STACK_INDEX) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int stack_index = node && node->window_count > 1 ? window_node_index_of_window(node, window->id)+1 : 0;
+        int stack_index = 0;
+        if (node && node->window_count > 1) {
+            int index = window_node_index_of_window(node, window->id);
+            int start = view_layout_is_tracks(view->layout) ? view_track_stack_start(view, index) : 0;
+            if (start >= 0) stack_index = index - start + 1;
+        }
         fprintf(rsp, "\t\"stack-index\":%d", stack_index);
         did_output = true;
     }
@@ -1861,7 +1866,7 @@ struct window *window_create_with_server_record(struct application *application,
         (server_record->valid_fields & WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS)) {
         const CGSize *ax_size = (snapshot.valid & WINDOW_AX_SIZE) ? &snapshot.size : NULL;
         window_constraints_update(&window->constraints, &server_record->constraints,
-                                  WINDOW_CONSTRAINT_SOURCE_ITERATOR, ax_size, 0);
+                                  WINDOW_CONSTRAINT_SOURCE_ITERATOR, ax_size, server_record->constraints_observed_at);
     }
     uint32_t parent_id = record_matches &&
                          (server_record->valid_fields & WINDOW_SERVER_WINDOW_FIELD_PARENT_ID)

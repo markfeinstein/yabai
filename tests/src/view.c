@@ -199,6 +199,370 @@ static void single_window_lifecycle_update(struct view *view, void *context)
     if (!window_node_is_leaf(view->root)) window_node_update(view, view->root);
 }
 
+static struct area bsp_fit_test_root_area(struct view *view, void *context)
+{
+    return context ? *(struct area *) context : view->root->area;
+}
+
+TEST_FUNC(bsp_fit_automatic_orientation_gap_ratio_and_legacy_placement,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.window_placement = CHILD_SECOND;
+    struct space_manager sm = { .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 450,
+                                .minimum_tile_height = 250, .window_placement = CHILD_SECOND };
+    struct window incoming = { .id = 2 };
+    struct view_test_platform_ops ops = { .bsp_root_area = bsp_fit_test_root_area };
+    view_test_set_platform_ops(&ops);
+    struct window_node root = { .area = {0, 0, 1000, 700}, .window_count = 1,
+                                .window_list = { 1 }, .window_order = { 1 } };
+    struct view view = { .root = &root, .layout = VIEW_BSP, .split_type = SPLIT_Y,
+                         .split_ratio = 0.4f, .window_gap = 50, .flags = VIEW_ENABLE_GAP };
+    TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 1, &sm) == &root, true);
+    TEST_CHECK(root.split, SPLIT_X);
+    TEST_CHECK(root.left->area.h, 260.0f);
+    TEST_CHECK(root.right->area.h, 390.0f);
+    TEST_CHECK(root.right->window_list[0], 2u);
+    window_node_destroy(root.left);
+    window_node_destroy(root.right);
+
+    root.left = root.right = NULL;
+    root.split = SPLIT_NONE;
+    root.window_count = 1;
+    root.window_list[0] = root.window_order[0] = 1;
+    sm.split_overflow = SPLIT_OVERFLOW_SPLIT;
+    TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 1, &sm) == &root, true);
+    TEST_CHECK(root.split, SPLIT_Y);
+    TEST_CHECK(root.left->area.w, 380.0f);
+    window_node_destroy(root.left);
+    window_node_destroy(root.right);
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved;
+});
+
+TEST_FUNC(bsp_fit_stacks_when_splitting_cannot_fit_and_falls_back_when_full,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.window_placement = CHILD_SECOND;
+    struct space_manager sm = { .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 650,
+                                .minimum_tile_height = 450, .window_placement = CHILD_SECOND };
+    struct view_test_platform_ops ops = { .bsp_root_area = bsp_fit_test_root_area };
+    view_test_set_platform_ops(&ops);
+    struct window_node root = { .area = {0, 0, 600, 400}, .window_count = 1,
+                                .window_list = { 1 }, .window_order = { 1 } };
+    struct view view = { .root = &root, .layout = VIEW_BSP, .split_ratio = 0.5f, .split_type = SPLIT_AUTO };
+    struct window incoming = { .id = NODE_MAX_WINDOW_COUNT + 1 };
+    if (view_add_window_node_automatically(&view, &incoming, 1, &sm) != &root || root.left) {
+        TEST_CHECK(root.left == NULL, true);
+        if (root.left) window_node_destroy(root.left);
+        if (root.right) window_node_destroy(root.right);
+    } else {
+        TEST_CHECK(root.window_count, 2);
+        TEST_CHECK(root.window_order[0], incoming.id);
+        for (int i = 0; i < NODE_MAX_WINDOW_COUNT; ++i) root.window_list[i] = root.window_order[i] = (uint32_t) i + 1;
+        root.window_count = NODE_MAX_WINDOW_COUNT;
+        TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 1, &sm) == &root, true);
+        TEST_CHECK(root.left != NULL, true);
+        TEST_CHECK(root.left->window_count, NODE_MAX_WINDOW_COUNT);
+        TEST_CHECK(root.right->window_count, 1);
+        window_node_destroy(root.left);
+        window_node_destroy(root.right);
+    }
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved;
+});
+
+TEST_FUNC(bsp_fit_uses_stable_leaf_order_and_preserves_explicit_insertion,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.window_placement = CHILD_SECOND;
+    struct space_manager sm = { .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 400,
+                                .minimum_tile_height = 340 };
+    struct view_test_platform_ops ops = { .bsp_root_area = bsp_fit_test_root_area };
+    view_test_set_platform_ops(&ops);
+    struct window_node root = { .area = {0, 0, 1200, 1000}, .split = SPLIT_X, .ratio = 0.7f };
+    struct window_node top = { .parent = &root, .split = SPLIT_Y, .ratio = 0.5f };
+    struct window_node left = { .parent = &top, .window_count = 1, .window_list = { 1 }, .window_order = { 1 } };
+    struct window_node right = { .parent = &top, .window_count = 1, .window_list = { 2 }, .window_order = { 2 } };
+    struct window_node bottom = { .parent = &root, .window_count = 1, .window_list = { 3 }, .window_order = { 3 } };
+    top.left = &left; top.right = &right;
+    root.left = &top; root.right = &bottom;
+    struct view view = { .root = &root, .layout = VIEW_BSP, .split_ratio = 0.5f, .split_type = SPLIT_Y };
+    window_node_update(&view, &root);
+    struct window incoming = { .id = 4 };
+    TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 3, &sm) == &root, true);
+    TEST_CHECK(left.split, SPLIT_X);
+    TEST_CHECK(view_find_window_node(&view, 4) == left.right, true);
+    TEST_CHECK(right.window_count, 1);
+    TEST_CHECK(bottom.window_count, 1);
+    window_node_destroy(left.left);
+    window_node_destroy(left.right);
+    left.left = left.right = NULL;
+    left.window_count = 1;
+    left.window_list[0] = left.window_order[0] = 1;
+
+    bottom.insert_dir = DIR_EAST;
+    bottom.split = SPLIT_Y;
+    bottom.child = CHILD_SECOND;
+    view.insertion_point = 3;
+    TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 2, &sm) == &bottom, true);
+    TEST_CHECK(view.insertion_point, 0u);
+    TEST_CHECK(bottom.insert_dir, 0);
+    TEST_CHECK(view_find_window_node(&view, 4) == bottom.right, true);
+    window_node_destroy(bottom.left);
+    window_node_destroy(bottom.right);
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved;
+});
+
+static const struct window *bsp_fit_test_lookup(void *context, uint32_t wid)
+{
+    const struct window *window = context;
+    return window->id == wid ? window : NULL;
+}
+
+TEST_FUNC(bsp_fit_uses_realized_balance_and_trusted_minima_of_stack_members,
+{
+    struct window_node root = { .split = SPLIT_Y, .ratio = 0.5f };
+    struct window_node left = { .parent = &root, .window_count = 1, .window_list = { 1 } };
+    struct window_node right = { .parent = &root, .window_count = 2, .window_list = { 2, 3 } };
+    root.left = &left; root.right = &right;
+    struct window incoming = { .id = 4 };
+    struct window member = { .id = 3, .frame = { .size = { 500, 700 } } };
+    struct view_bsp_fit_options options = {
+        .root_area = {0, 0, 1000, 700}, .minimum = { 300, 300 },
+        .placement = CHILD_SECOND, .split_type = SPLIT_Y, .split_ratio = 0.5f,
+        .now = 1, .find_window = bsp_fit_test_lookup, .context = &member
+    };
+    struct view_bsp_fit_choice choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.leaf == &left, true);
+    TEST_CHECK(choice.split, SPLIT_X); /* Unbalanced vertical split only gives 250 pt. */
+    options.auto_balance = SPLIT_Y;
+    choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.split, SPLIT_Y); /* With balance, all three columns get 333 pt. */
+
+    struct window_constraint_observation observation = {
+        .minimum = { 450, 100 }, .maximum = { 1000, 1000 }, .current = { 500, 700 }
+    };
+    window_constraints_update(&member.constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR,
+                              &member.frame.size, options.now);
+    options.minimum = CGSizeZero; /* Zero configured floors still use corroborated evidence. */
+    choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.leaf == &left, true);
+    TEST_CHECK(choice.split, SPLIT_X); /* Vertical would shrink the non-head stack member below 450 pt. */
+    choice = view_bsp_fit_choose(&root, &right, &incoming, &options);
+    TEST_CHECK(choice.leaf == &right, true);
+    TEST_CHECK(choice.split, SPLIT_X);
+
+    member.frame.size.width = 501; /* Cached state no longer corroborates the observation. */
+    choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.split, SPLIT_Y);
+});
+
+TEST_FUNC(bsp_fit_restores_full_single_window_width_only_after_allocation_preflight,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.window_placement = CHILD_SECOND;
+    struct space_manager sm = { .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 450,
+                                .minimum_tile_height = 250 };
+    struct area full = { .x = 10, .y = 20, .w = 1000, .h = 700 };
+    struct view_test_platform_ops ops = { .bsp_root_area = bsp_fit_test_root_area, .context = &full };
+    view_test_set_platform_ops(&ops);
+    struct window_node root = { .area = full, .window_count = 1, .window_list = { 1 }, .window_order = { 1 } };
+    struct view view = { .root = &root, .layout = VIEW_BSP, .split_type = SPLIT_AUTO, .split_ratio = 0.5f,
+                         .single_window_width_ratio = 0.5f };
+    view_apply_single_window_width(&view);
+    struct window_node root_before = root;
+    uint64_t flags_before = view.flags;
+    size_t outstanding_before = legacy_allocation_test_outstanding();
+    struct window incoming = { .id = 2 };
+    for (int at = 1; at <= 2; ++at) {
+        legacy_allocation_test_fail_at(at);
+        TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 1, &sm) == NULL, true);
+        TEST_CHECK(memcmp(&root_before, &root, sizeof(root)), 0);
+        TEST_CHECK(view.flags, flags_before);
+        TEST_CHECK(legacy_allocation_test_outstanding(), outstanding_before);
+    }
+    legacy_allocation_test_reset();
+    TEST_CHECK(view_add_window_node_automatically(&view, &incoming, 1, &sm) == &root, true);
+    TEST_CHECK(root.split, SPLIT_Y);
+    TEST_CHECK(root.area.w, full.w);
+    TEST_CHECK(root.left->area.w, 500.0f);
+    TEST_CHECK(root.right->area.x, 510.0f);
+    window_node_destroy(root.left);
+    window_node_destroy(root.right);
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved;
+});
+
+TEST_FUNC(bsp_fit_prefers_a_fitting_or_least_undersized_nonfull_stack,
+{
+    struct window_node root = { .split = SPLIT_Y, .ratio = 0.25f };
+    struct window_node left = { .parent = &root, .window_count = 1 };
+    struct window_node right = { .parent = &root, .window_count = 1 };
+    root.left = &left; root.right = &right;
+    struct view_bsp_fit_options options = { .root_area = {0, 0, 800, 600}, .minimum = { 400, 400 },
+        .placement = CHILD_SECOND, .split_type = SPLIT_Y, .split_ratio = 0.5f };
+    struct window incoming = { .id = 3 };
+    struct view_bsp_fit_choice choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.stack && choice.leaf == &right, true);
+    options.minimum.width = 900; /* No stack fits; minimize the deficit. */
+    choice = view_bsp_fit_choose(&root, &left, &incoming, &options);
+    TEST_CHECK(choice.stack && choice.leaf == &right, true);
+    right.window_count = NODE_MAX_WINDOW_COUNT;
+    choice = view_bsp_fit_choose(&root, &right, &incoming, &options);
+    TEST_CHECK(choice.stack && choice.leaf == &left, true);
+    options.root_area = (struct area) {0};
+    choice = view_bsp_fit_choose(&root, &right, &incoming, &options);
+    TEST_CHECK(choice.stack && choice.leaf == &left, true);
+    left.window_count = NODE_MAX_WINDOW_COUNT;
+    choice = view_bsp_fit_choose(&root, &right, &incoming, &options);
+    TEST_CHECK(!choice.stack && !choice.leaf, true);
+});
+
+struct bsp_fit_tile_fixture
+{
+    struct window_node *flushed;
+    int flushes;
+    struct area bounds;
+    float flushed_width;
+};
+
+static bool bsp_fit_test_visible(uint64_t sid, void *context)
+{
+    (void) context;
+    return sid == 19;
+}
+
+static struct area bsp_fit_tile_bounds(struct view *view, void *context)
+{
+    (void) context;
+    return view->root->area;
+}
+
+static void bsp_fit_test_flush(struct window_node *root, void *context)
+{
+    struct bsp_fit_tile_fixture *fixture = context;
+    fixture->flushed = root;
+    fixture->flushed_width = root->area.w;
+    ++fixture->flushes;
+}
+
+TEST_FUNC(bsp_fit_space_manager_automatic_tile_flushes_the_balanced_tree,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.window_placement = CHILD_SECOND;
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+    struct bsp_fit_tile_fixture fixture = {0};
+    struct view_test_platform_ops ops = {
+        .bsp_root_area = bsp_fit_tile_bounds, .space_is_visible = bsp_fit_test_visible,
+        .flush_windows = bsp_fit_test_flush, .context = &fixture
+    };
+    struct window_node root = { .area = {0, 0, 1000, 700}, .window_count = 1,
+                                .window_list = { 1 }, .window_order = { 1 } };
+    struct view view = { .sid = 19, .root = &root, .layout = VIEW_BSP, .auto_balance = SPLIT_Y,
+                         .split_type = SPLIT_Y, .split_ratio = 0.5f };
+    struct space_manager sm = { .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 400,
+                                .minimum_tile_height = 400 };
+    view_test_set_platform_ops(&ops);
+    table_init(&sm.view, 8, hash_view, compare_view);
+    table_add(&sm.view, &view.sid, &view);
+    struct window incoming = { .id = 2, .layer = LAYER_NORMAL };
+    TEST_CHECK(space_manager_tile_window_on_space_with_insertion_point(&sm, &incoming, view.sid, 1) == &view, true);
+    TEST_CHECK(root.left && root.right && root.right->area.w == 500.0f, true);
+    TEST_CHECK(view_is_dirty(&view), true);
+    space_manager_flush_tiled_window(&view, &incoming);
+    TEST_CHECK(fixture.flushes, 1);
+    TEST_CHECK(fixture.flushed == &root, true);
+    TEST_CHECK(view_is_dirty(&view), false);
+    table_free(&sm.view);
+    if (root.left) window_node_destroy(root.left);
+    if (root.right) window_node_destroy(root.right);
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved;
+});
+
+static struct area bsp_fit_retry_bounds(struct view *view, void *context)
+{
+    (void) view;
+    return ((struct bsp_fit_tile_fixture *) context)->bounds;
+}
+
+TEST_FUNC(bsp_fit_tile_flushes_retry_invalid_geometry_without_applying_stale_frames,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+    g_space_manager.minimum_tile_width = 600;
+    g_space_manager.minimum_tile_height = 400;
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+
+    struct bsp_fit_tile_fixture fixture = {0};
+    struct view_test_platform_ops ops = {
+        .bsp_root_area = bsp_fit_retry_bounds, .space_is_visible = bsp_fit_test_visible,
+        .flush_windows = bsp_fit_test_flush, .node_flush_observer = bsp_fit_test_flush, .context = &fixture
+    };
+    view_test_set_platform_ops(&ops);
+    struct application application = {0};
+    struct window incoming = { .id = 42, .application = &application, .is_root = true,
+                               .rule_flags = WINDOW_RULE_MANAGED, .layer = LAYER_NORMAL };
+    const struct area invalid_bounds[] = { {0}, {NAN, 0, 1000, 700}, {0, 0, INFINITY, 700} };
+    for (int batched = 0; batched <= 1; ++batched) {
+        for (size_t i = 0; i < array_count(invalid_bounds); ++i) {
+            fixture = (struct bsp_fit_tile_fixture) { .bounds = invalid_bounds[i] };
+            struct window_manager wm = { .purify_mode = PURIFY_DISABLED };
+            table_init(&wm.window, 4, hash_wm, compare_wm);
+            table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+            table_add(&wm.window, &incoming.id, &incoming);
+            struct window_node root = { .area = {300, 0, 400, 700}, .window_count = 1,
+                                        .window_list = {77}, .window_order = {77} };
+            struct view view = { .sid = 19, .root = &root, .layout = VIEW_BSP,
+                                 .flags = VIEW_IS_VALID, .single_window_max_width = 400, .split_ratio = 0.5f };
+            struct window_node src_root = { .window_count = 1, .window_list = {42}, .window_order = {42} };
+            struct view src = { .sid = 101, .layout = VIEW_BSP, .root = &src_root };
+            uint32_t wids[] = {77, incoming.id};
+            if (batched) {
+                table_add(&wm.managed_window, &incoming.id, &src);
+                TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            } else {
+                table_add(&g_space_manager.view, &view.sid, &view);
+                TEST_CHECK(window_manager_tile_window_on_space(&g_space_manager, &wm, &incoming, view.sid, 0, true),
+                           MANAGED_WINDOW_SUCCESS);
+                table_remove(&g_space_manager.view, &view.sid);
+            }
+            TEST_CHECK(window_manager_find_managed_window(&wm, &incoming), &view);
+            TEST_CHECK(root.window_count, 2);
+            TEST_CHECK(view_is_invalid(&view), true);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
+            event_loop_flush_active_view(&view);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
+            // Repeated flush attempts cannot consume the retry, even if fit is now disabled.
+            g_space_manager.split_overflow = SPLIT_OVERFLOW_SPLIT;
+            if (batched) TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            else space_manager_flush_tiled_window(&view, &incoming);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
+            fixture.bounds = (struct area) {0, 0, 1000, 700};
+            if (batched) TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            else space_manager_flush_tiled_window(&view, &incoming);
+            TEST_CHECK(fixture.flushes, 1);
+            TEST_CHECK(fixture.flushed, &root);
+            TEST_CHECK(fixture.flushed_width, 1000.0f);
+            TEST_CHECK(view_is_invalid(&view), false);
+            TEST_CHECK(view_is_dirty(&view), false);
+            g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+            table_free(&wm.managed_window);
+            table_free(&wm.window);
+        }
+    }
+    table_free(&g_space_manager.view);
+    g_space_manager = saved;
+    view_test_set_platform_ops(NULL);
+});
+
 TEST_FUNC(single_window_zoom_bypasses_and_restores_responsive_width,
 {
     struct window_node root = {
@@ -648,7 +1012,7 @@ TEST_FUNC(legacy_view_and_split_allocations_are_transactional,
 TEST_FUNC(view_insertion_preparation_enforces_single_root_capacity_and_layout,
 {
     const enum view_type single_root_layouts[] = {
-        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL
+        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL, VIEW_COLUMNS, VIEW_ROWS
     };
     struct window window = { .id = 99 };
 

@@ -470,6 +470,317 @@ TEST_FUNC(hotkey_repeats_cannot_claim_a_key_already_delivered_to_the_application
     CFRelease(key);
 )
 
+static int hotkey_inspector_test_layout(UniChar character)
+{
+    return character == 'h' ? kVK_ANSI_J : -1;
+}
+
+static NSDictionary *hotkey_inspector_test_explain(const char *chord)
+{
+    char *output = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&output, &length);
+    if (!stream) return nil;
+    enum hotkey_explain_result result = hotkey_manager_explain(stream, chord);
+    NSDictionary *json = nil;
+    if (fclose(stream) == 0 && result == HOTKEY_EXPLAIN_OK && length) {
+        json = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:output length:length] options:0 error:NULL];
+    }
+    free(output);
+    return json;
+}
+
+TEST_FUNC(hotkey_application_actions_are_inspected_and_jobs_survive_keymap_reload,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":4,\"cases\":[{"
+        "\"disposition\":\"consume\",\"action\":["
+        "{\"type\":\"focus_or_launch\",\"bundle_id\":\"com.example.Launch\"},"
+        "{\"type\":\"focus_or_hide\",\"bundle_id\":\"com.example.Hide\"},"
+        "{\"type\":\"cycle\",\"bundle_id\":\"com.example.Cycle\"},"
+        "{\"type\":\"summon\",\"bundle_id\":\"com.example.Summon\"},"
+        "{\"type\":\"new_window\",\"bundle_id\":\"com.example.New\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "app-actions.jsonc", &model, &error), true);
+    if (!model) return false;
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    TEST_OVERRIDE(hotkey_manager.delivery[kVK_ANSI_H], HOTKEY_DELIVERY_UNTRACKED);
+    TEST_OVERRIDE(hotkey_test_post_action, hotkey_job_test_capture_action);
+    TEST_OVERRIDE(hotkey_job_test_pending, NULL);
+    hotkey_manager_install_config(&model->keyboard);
+    NSDictionary *explain = hotkey_inspector_test_explain("0x04");
+    NSDictionary *list = hotkey_inspector_copy_list(NULL);
+    NSArray *listed = list[@"bindings"][0][@"cases"][0][@"actions"];
+    NSArray *expected = @[
+        @{@"type": @"focus_or_launch", @"bundle_id": @"com.example.Launch"},
+        @{@"type": @"focus_or_hide", @"bundle_id": @"com.example.Hide"},
+        @{@"type": @"cycle", @"bundle_id": @"com.example.Cycle"},
+        @{@"type": @"summon", @"bundle_id": @"com.example.Summon"},
+        @{@"type": @"new_window", @"bundle_id": @"com.example.New"}
+    ];
+    TEST_CHECK([listed isEqual:expected], true);
+    TEST_CHECK([explain[@"actions"] isEqual:expected], true);
+    for (NSDictionary *action in listed) {
+        NSString *type = [action[@"type"] stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+        NSString *label = [NSString stringWithFormat:@"%@ %@", type, action[@"bundle_id"]];
+        TEST_CHECK([hotkey_cheat_sheet_action(action, nil) isEqual:label], true);
+    }
+    [list release];
+
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_H, true);
+    TEST_CHECK(down != NULL, true);
+    if (down) {
+        CGEventSetFlags(down, 0);
+        TEST_CHECK(hotkey_event_callback(NULL, kCGEventKeyDown, down, NULL), NULL);
+        CFRelease(down);
+    }
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+    TEST_CHECK(hotkey_job_test_pending != NULL, true);
+    if (hotkey_job_test_pending) {
+        NSArray *queued = hotkey_inspector_actions(hotkey_job_test_pending->actions, hotkey_job_test_pending->count);
+        TEST_CHECK([queued isEqual:expected], true);
+        hotkey_action_job_destroy(hotkey_job_test_pending);
+    }
+})
+
+TEST_FUNC(hotkey_inspector_matches_sided_layout_and_navigation_without_delivering_events,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":["
+        "{\"key\":\"h\",\"modifiers\":[\"left_ctrl\"],\"cases\":[{\"disposition\":\"consume\",\"transition\":\"resize\","
+          "\"action\":{\"type\":\"balance_space\"}}]},"
+        "{\"key\":\"right\",\"modifiers\":[\"ctrl\"],\"cases\":[{\"disposition\":\"consume_only\"}]},"
+        "{\"key\":\"left\",\"modifiers\":[\"ctrl\"],\"cases\":[{\"disposition\":\"consume_only\"}]},"
+        "{\"key\":\"left\",\"modifiers\":[\"ctrl\",\"fn\"],\"cases\":[{\"window\":{\"title\":\"Exact\"},"
+          "\"disposition\":\"pass_through\"}]}],"
+        "\"modes\":[{\"name\":\"resize\",\"capture_unbound\":true,\"timeout_ms\":50,\"bindings\":[]}]}}";
+    TEST_OVERRIDE(hotkey_test_layout_keycode_for_character, hotkey_inspector_test_layout);
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "inspector-layout.jsonc", &model, &error), true);
+    if (!model) return false;
+    TEST_SAVE(hotkey_manager.front_window_title);
+    TEST_OVERRIDE(hotkey_manager.delivery[kVK_ANSI_J], HOTKEY_DELIVERY_PASS);
+    TEST_OVERRIDE(hotkey_job_test_pending, NULL);
+    TEST_OVERRIDE(hotkey_test_post_action, hotkey_job_test_capture_action);
+    TEST_OVERRIDE(hotkey_test_mode_timeout_scheduler, hotkey_timeout_test_schedule);
+    TEST_OVERRIDE(hotkey_timeout_test_count, 0);
+    hotkey_manager_install_config(&model->keyboard);
+    hotkey_manager_update_focused_window_title(0, NULL);
+    uint64_t generation = hotkey_manager.mode_generation;
+
+    NSDictionary *explain = hotkey_inspector_test_explain("left_ctrl+h");
+    TEST_CHECK([explain[@"keycode"] unsignedIntValue], kVK_ANSI_J);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume"], true);
+    TEST_CHECK([explain[@"transition"] isEqual:@"resize"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+0x26")[@"matched"] boolValue], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+right_ctrl+h")[@"matched"] boolValue], true);
+    TEST_CHECK([hotkey_inspector_test_explain("right_ctrl+h")[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("ctrl+h")[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+0x04")[@"outcome"] isEqual:@"unbound"], true);
+    explain = hotkey_inspector_test_explain("ctrl+fn+right");
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume_only"], true);
+    TEST_CHECK([explain[@"implicit_fn_fallback"] boolValue], true);
+    explain = hotkey_inspector_test_explain("ctrl+fn+left");
+    TEST_CHECK([explain[@"outcome"] isEqual:@"no_matching_case"], true);
+    TEST_CHECK([explain[@"binding_index"] unsignedIntValue], 3U);
+    TEST_CHECK([explain[@"implicit_fn_fallback"] boolValue], false);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:@[@"window_title_unavailable"]], true);
+
+    TEST_CHECK(hotkey_manager.delivery[kVK_ANSI_J], HOTKEY_DELIVERY_PASS);
+    TEST_CHECK(hotkey_test_active_mode(), HOTKEY_TRANSITION_DEFAULT);
+    TEST_CHECK(hotkey_manager.mode_generation, generation);
+    TEST_CHECK(hotkey_timeout_test_count, 0);
+    TEST_CHECK(hotkey_job_test_pending, NULL);
+    hotkey_action_job_destroy(hotkey_job_test_pending);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+})
+
+TEST_FUNC(hotkey_cheat_sheet_uses_detached_active_bindings_and_expires_on_stale_state,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume_only\"}]}],"
+        "\"modes\":[{\"name\":\"resize\",\"capture_unbound\":true,\"bindings\":["
+        "{\"keycode\":4,\"modifiers\":[\"right_ctrl\"],\"cases\":["
+        "{\"application\":{\"name\":\"Rex Beta\"},\"window\":{\"title_prefix\":\"Settings - \"},\"disposition\":\"consume\","
+          "\"action\":{\"type\":\"adaptive_resize\",\"direction\":\"grow\"}},"
+        "{\"disposition\":\"pass_through\"}]},"
+        "{\"key\":\"escape\",\"cases\":[{\"disposition\":\"consume\",\"transition\":\"default\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "cheat-sheet.jsonc", &model, &error), true);
+    if (!model) return false;
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    hotkey_manager_install_config(&model->keyboard);
+    TEST_OVERRIDE(hotkey_manager.active_mode, 0);
+    struct hotkey_keymap_stamp stamp;
+    NSDictionary *bindings = hotkey_inspector_copy_list(&stamp);
+    hotkey_manager.lifecycle_started = true;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), true);
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 20.0), false);
+    TEST_SAVE(hotkey_manager.mode_generation);
+    ++hotkey_manager.mode_generation; // Rearming the input mode's idle timer is not a mode change.
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), true);
+    TEST_SAVE(hotkey_manager.mode_transition_generation);
+    pthread_mutex_lock(&hotkey_manager.lock);
+    hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
+    pthread_mutex_unlock(&hotkey_manager.lock);
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+    hotkey_manager.active_mode = 0;
+    hotkey_manager.lifecycle_started = false;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+    hotkey_manager.active_mode = 0; // Same index does not make a reloaded keymap current.
+    hotkey_manager.lifecycle_started = true;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+
+    NSString *(^key_label)(uint16_t) = ^NSString *(uint16_t code) {
+        return hotkey_cheat_sheet_key_label(code, NULL, 0);
+    };
+    NSArray *rows = hotkey_cheat_sheet_rows(bindings, key_label);
+    TEST_CHECK([hotkey_cheat_sheet_heading(bindings) isEqual:@"Mode: resize — unbound keys are consumed"], true);
+    TEST_CHECK([rows isEqual:(@[
+        @[@"right_ctrl+H (0x04)", @"Rex Beta · title starts with “Settings - ”: adaptive resize grow"],
+        @[@"right_ctrl+H (0x04)", @"pass through"],
+        @[@"Esc (0x35)", @"mode default"]
+    ])], true);
+    [bindings release];
+})
+
+static void hotkey_cheat_sheet_test_press(uint16_t keycode)
+{
+    CGEventRef event = CGEventCreateKeyboardEvent(NULL, keycode, true);
+    if (!event) return;
+    CGEventSetFlags(event, 0);
+    (void)hotkey_event_callback(NULL, kCGEventKeyDown, event, NULL);
+    (void)hotkey_event_callback(NULL, kCGEventKeyUp, event, NULL);
+    CFRelease(event);
+}
+
+TEST_FUNC(hotkey_cheat_sheet_invalidates_mode_round_trips_but_not_idle_rearms,
+{
+    struct hotkey_binding_case to_a = { .disposition = HOTKEY_DISPOSITION_CONSUME, .transition_mode = 0 };
+    struct hotkey_binding_case to_b = { .disposition = HOTKEY_DISPOSITION_CONSUME, .transition_mode = 1 };
+    struct hotkey_binding a = { .keystroke.keycode = kVK_ANSI_A, .cases = &to_a, .case_count = 1 };
+    struct hotkey_binding b = { .keystroke.keycode = kVK_ANSI_B, .cases = &to_b, .case_count = 1 };
+    struct hotkey_input_mode modes[] = {
+        { .name = "a", .capture_unbound = true, .timeout_ms = 500, .bindings = &b, .binding_count = 1 },
+        { .name = "b", .bindings = &a, .binding_count = 1 }
+    };
+    struct hotkey_config_model config = { .present = true, .enabled = true, .bindings = &a, .binding_count = 1,
+                                          .modes = modes, .mode_count = array_count(modes) };
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    TEST_SAVE(hotkey_manager.delivery);
+    TEST_OVERRIDE(hotkey_test_mode_timeout_scheduler, hotkey_timeout_test_schedule);
+    TEST_OVERRIDE(hotkey_timeout_test_count, 0);
+    TEST_SAVE(hotkey_timeout_test_generations);
+    TEST_SAVE(hotkey_timeout_test_durations);
+    hotkey_manager_install_config(&config);
+    hotkey_manager.lifecycle_started = true;
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    struct hotkey_keymap_stamp stamp;
+    [hotkey_inspector_copy_list(&stamp) release];
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), true);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_C);
+    TEST_CHECK(hotkey_timeout_test_count, 2);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), true);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_B);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), false);
+    [hotkey_inspector_copy_list(&stamp) release];
+    hotkey_manager_fire_mode_timeout(hotkey_manager.mode_generation);
+    TEST_CHECK(hotkey_test_active_mode(), HOTKEY_TRANSITION_DEFAULT);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), false);
+    hotkey_manager.lifecycle_started = false;
+    hotkey_manager_install_config(NULL);
+})
+
+static struct {
+    NSScreen *current_screen;
+    NSString *current_label;
+    NSScreen *presented_screen;
+    NSString *presented_chord;
+    unsigned builds, presents, dismissals;
+} hotkey_cheat_sheet_test;
+
+@interface HotkeyTestCheatSheet : NSObject
+@end
+
+@implementation HotkeyTestCheatSheet
+- (void)present { ++hotkey_cheat_sheet_test.presents; }
+- (void)dismiss:(id)sender {
+    ++hotkey_cheat_sheet_test.dismissals;
+    hotkey_cheat_sheet_panel = nil;
+    [self autorelease];
+}
+@end
+
+static NSScreen *hotkey_cheat_sheet_test_screen(void) { return hotkey_cheat_sheet_test.current_screen; }
+
+static NSArray *hotkey_cheat_sheet_test_rows(NSDictionary *model)
+{
+    return hotkey_cheat_sheet_rows(model, ^NSString *(uint16_t keycode) { return hotkey_cheat_sheet_test.current_label; });
+}
+
+static YBHotkeyCheatSheet *hotkey_cheat_sheet_test_new_panel(NSScreen *screen, NSArray *rows, NSString *heading,
+                                                           struct hotkey_keymap_stamp stamp)
+{
+    ++hotkey_cheat_sheet_test.builds;
+    hotkey_cheat_sheet_test.presented_screen = screen;
+    [hotkey_cheat_sheet_test.presented_chord release];
+    hotkey_cheat_sheet_test.presented_chord = [rows[0][0] copy];
+    return (YBHotkeyCheatSheet *)[[HotkeyTestCheatSheet alloc] init];
+}
+
+static void hotkey_cheat_sheet_test_submit(dispatch_function_t callback) { callback(NULL); }
+
+TEST_FUNC(hotkey_cheat_sheet_explicit_show_rebuilds_on_current_display_and_layout,
+{
+    TEST_SAVE(hotkey_cheat_sheet_test);
+    memset(&hotkey_cheat_sheet_test, 0, sizeof(hotkey_cheat_sheet_test));
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    TEST_OVERRIDE(hotkey_cheat_sheet_pending, false);
+    TEST_OVERRIDE(hotkey_cheat_sheet_panel, nil);
+    TEST_OVERRIDE(hotkey_cheat_sheet_submit, hotkey_cheat_sheet_test_submit);
+    TEST_OVERRIDE(hotkey_cheat_sheet_target_screen, hotkey_cheat_sheet_test_screen);
+    TEST_OVERRIDE(hotkey_cheat_sheet_layout_rows, hotkey_cheat_sheet_test_rows);
+    TEST_OVERRIDE(hotkey_cheat_sheet_new_panel, hotkey_cheat_sheet_test_new_panel);
+
+    struct hotkey_binding_case item = { .disposition = HOTKEY_DISPOSITION_CONSUME_ONLY, .transition_mode = HOTKEY_TRANSITION_NONE };
+    struct hotkey_binding binding = { .keystroke.keycode = kVK_ANSI_H, .cases = &item, .case_count = 1 };
+    struct hotkey_config_model config = { .present = true, .enabled = true, .bindings = &binding, .binding_count = 1 };
+    hotkey_manager_install_config(&config);
+    hotkey_manager.lifecycle_started = true;
+    NSScreen *first = (NSScreen *)[[[NSObject alloc] init] autorelease];
+    NSScreen *second = (NSScreen *)[[[NSObject alloc] init] autorelease];
+    hotkey_cheat_sheet_test.current_screen = first;
+    hotkey_cheat_sheet_test.current_label = @"H";
+    TEST_CHECK(hotkey_manager_show(), true);
+    TEST_CHECK(hotkey_cheat_sheet_test.presented_screen, first);
+    TEST_CHECK([hotkey_cheat_sheet_test.presented_chord isEqual:@"H (0x04)"], true);
+    hotkey_cheat_sheet_test.current_screen = second;
+    hotkey_cheat_sheet_test.current_label = @"J";
+    TEST_CHECK(hotkey_manager_show(), true);
+    TEST_CHECK(hotkey_cheat_sheet_test.presented_screen, second);
+    TEST_CHECK([hotkey_cheat_sheet_test.presented_chord isEqual:@"J (0x04)"], true);
+    TEST_CHECK(hotkey_cheat_sheet_test.builds, 2U);
+    TEST_CHECK(hotkey_cheat_sheet_test.presents, 2U);
+    TEST_CHECK(hotkey_cheat_sheet_test.dismissals, 1U);
+
+    [hotkey_cheat_sheet_panel dismiss:nil];
+    [hotkey_cheat_sheet_test.presented_chord release];
+    hotkey_manager.lifecycle_started = false;
+    hotkey_manager_install_config(NULL);
+})
+
 struct hotkey_job_test_execution
 {
     const struct hotkey_action *expected;
@@ -788,6 +1099,509 @@ TEST_FUNC(hotkey_robust_focus_verifies_managed_geometric_and_activation_results,
     CFRelease(candidates);
     space_window_inventory_test_end(&fixture);
 )
+
+static struct hotkey_app_test_state {
+    struct window *focused;
+    uint64_t active_space;
+    uint64_t window_spaces[4];
+    uint32_t recent, raised, moved;
+    pid_t front;
+    bool fail_focus, fail_move, unchanged_membership;
+    unsigned activations, hides, unhides;
+    unsigned launch_count;
+    void (^launch_completion)(NSRunningApplication *, NSError *);
+    OSStatus send_status, permission_status;
+    SInt32 event_error;
+    bool event_is_make_window, invalid_permission_check;
+    unsigned event_count, permission_count;
+} hotkey_app_test;
+
+@interface HotkeyTestRunningApplication : NSObject
+@property BOOL hidden;
+@property (readonly) pid_t processIdentifier;
+@end
+
+@implementation HotkeyTestRunningApplication
+- (pid_t)processIdentifier { return 7919; }
+- (BOOL)isTerminated { return NO; }
+- (BOOL)isFinishedLaunching { return YES; }
+- (BOOL)isHidden { return self.hidden; }
+- (NSString *)bundleIdentifier { return @"com.example.Target"; }
+- (BOOL)hide {
+    ++hotkey_app_test.hides;
+    self.hidden = YES;
+    return YES;
+}
+- (BOOL)unhide {
+    ++hotkey_app_test.unhides;
+    self.hidden = NO;
+    return YES;
+}
+- (BOOL)activateWithOptions:(NSApplicationActivationOptions)options {
+    ++hotkey_app_test.activations;
+    hotkey_app_test.front = self.processIdentifier;
+    return YES;
+}
+@end
+
+static HotkeyTestRunningApplication *hotkey_app_test_running;
+
+static NSArray *hotkey_app_test_running_apps(NSString *bundle_id)
+{
+    // Deliberately provide the same app for mixed-case and unrelated lookups.
+    return hotkey_app_test_running ? @[hotkey_app_test_running] : @[];
+}
+
+static pid_t hotkey_app_test_front_pid(void) { return hotkey_app_test.front; }
+static uint64_t hotkey_app_test_active_space(void) { return hotkey_app_test.active_space; }
+static bool hotkey_app_test_space_visible(uint64_t sid) { return sid == 20 || sid == 40; }
+static bool hotkey_app_test_space_user(uint64_t sid) { return sid != 40; }
+static uint32_t hotkey_app_test_recent(struct application *application) { return hotkey_app_test.recent; }
+static struct window *hotkey_app_test_focused(struct window_manager *wm) { return hotkey_app_test.focused; }
+
+static uint64_t *hotkey_app_test_window_membership(uint32_t wid, int *count, bool *success)
+{
+    uint64_t *sid = wid < array_count(hotkey_app_test.window_spaces) ? &hotkey_app_test.window_spaces[wid] : NULL;
+    *success = sid && *sid;
+    *count = *success ? 1 : 0;
+    return sid;
+}
+
+static void hotkey_app_test_raise(ProcessSerialNumber *psn, uint32_t wid, AXUIElementRef ref)
+{
+    hotkey_app_test.raised = wid;
+    if (!hotkey_app_test.fail_focus) {
+        hotkey_app_test.focused = window_manager_find_window(&g_window_manager, wid);
+        hotkey_app_test.front = hotkey_app_test.focused->application->pid;
+    }
+}
+
+static bool hotkey_app_test_move(struct space_manager *sm, struct window_manager *wm,
+                                 struct window *window, uint64_t sid)
+{
+    hotkey_app_test.moved = window->id;
+    if (hotkey_app_test.fail_move) return false;
+    if (!hotkey_app_test.unchanged_membership) hotkey_app_test.window_spaces[window->id] = sid;
+    return true;
+}
+
+static NSURL *hotkey_app_test_launch_url(NSString *bundle_id)
+{
+    return [bundle_id isEqualToString:@"com.example.Target"] ? [NSURL fileURLWithPath:@"/Nonexistent/Target.app"] : nil;
+}
+
+static void hotkey_app_test_open(NSURL *url, void (^completion)(NSRunningApplication *, NSError *))
+{
+    ++hotkey_app_test.launch_count;
+    hotkey_app_test.launch_completion = [completion copy];
+}
+
+static OSStatus hotkey_app_test_check_automation(const AEAddressDesc *target, AEEventClass event_class,
+                                                 AEEventID event_id, Boolean ask_user_if_needed)
+{
+    ++hotkey_app_test.permission_count;
+    pid_t pid = 0;
+    if (ask_user_if_needed || event_class != kAECoreSuite || event_id != kAECreateElement ||
+        target->descriptorType != typeKernelProcessID || AEGetDescDataSize(target) != sizeof(pid) ||
+        AEGetDescData(target, &pid, sizeof(pid)) != noErr || pid != hotkey_app_test_running.processIdentifier) {
+        hotkey_app_test.invalid_permission_check = true;
+        return paramErr;
+    }
+    return hotkey_app_test.permission_status;
+}
+
+static OSStatus hotkey_app_test_send(const AppleEvent *event, AppleEvent *reply, AESendMode mode, long timeout_ticks)
+{
+    ++hotkey_app_test.event_count;
+    OSType object_class = 0;
+    UInt32 event_class = 0, event_id = 0;
+    pid_t pid = 0;
+    hotkey_app_test.event_is_make_window =
+        AEGetAttributePtr(event, keyAddressAttr, typeKernelProcessID, NULL, &pid, sizeof(pid), NULL) == noErr &&
+        AEGetAttributePtr(event, keyEventClassAttr, typeType, NULL, &event_class, sizeof(event_class), NULL) == noErr &&
+        AEGetAttributePtr(event, keyEventIDAttr, typeType, NULL, &event_id, sizeof(event_id), NULL) == noErr &&
+        AEGetParamPtr(event, keyAEObjectClass, typeType, NULL, &object_class, sizeof(object_class), NULL) == noErr &&
+        pid == hotkey_app_test_running.processIdentifier && event_class == kAECoreSuite && event_id == kAECreateElement &&
+        object_class == cWindow && mode == (kAEWaitReply | kAEDoNotPromptForUserConsent) && timeout_ticks == 30;
+    if (hotkey_app_test.send_status != noErr) return hotkey_app_test.send_status;
+    AEAddressDesc address = {0};
+    (void)AECreateDesc(typeKernelProcessID, &pid, sizeof(pid), &address);
+    (void)AECreateAppleEvent(kCoreEventClass, kAEAnswer, &address, kAutoGenerateReturnID, kAnyTransactionID, reply);
+    AEDisposeDesc(&address);
+    if (hotkey_app_test.event_error) {
+        (void)AEPutParamPtr(reply, keyErrorNumber, typeSInt32,
+                            &hotkey_app_test.event_error, sizeof(hotkey_app_test.event_error));
+    }
+    return noErr;
+}
+
+static bool hotkey_app_test_execute(enum hotkey_application_action type, const char *bundle_id)
+{
+    struct hotkey_action action = { .type = HOTKEY_ACTION_APPLICATION, .data.application.action = type };
+    snprintf(action.data.application.bundle_id, sizeof(action.data.application.bundle_id), "%s", bundle_id);
+    return hotkey_action_execute_sequence(&action, 1);
+}
+
+TEST_FUNC(hotkey_application_focus_ranks_windows_and_requires_exact_readback,
+{
+    TEST_SAVE(hotkey_app_test);
+    hotkey_app_test = (struct hotkey_app_test_state){ .active_space = 10, .window_spaces = {0, 20, 30, 10}, .recent = 2 };
+    TEST_OVERRIDE(hotkey_app_test_running, [[[HotkeyTestRunningApplication alloc] init] autorelease]);
+    TEST_OVERRIDE(hotkey_running_applications_for_bundle, hotkey_app_test_running_apps);
+    TEST_OVERRIDE(hotkey_application_front_pid, hotkey_app_test_front_pid);
+    TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
+    TEST_OVERRIDE(hotkey_application_space_visible, hotkey_app_test_space_visible);
+    TEST_OVERRIDE(hotkey_application_window_spaces, hotkey_app_test_window_membership);
+    TEST_OVERRIDE(hotkey_application_recent_window, hotkey_app_test_recent);
+    TEST_OVERRIDE(hotkey_focused_window, hotkey_app_test_focused);
+    TEST_OVERRIDE(hotkey_raise, hotkey_app_test_raise);
+    TEST_OVERRIDE(hotkey_application_launch_url, hotkey_app_test_launch_url);
+    TEST_OVERRIDE(hotkey_application_open, hotkey_app_test_open);
+
+    struct application app = { .pid = hotkey_app_test_running.processIdentifier };
+    struct window windows[3] = {0};
+    TEST_SAVE(g_window_manager.application);
+    TEST_SAVE(g_window_manager.window);
+    table_init(&g_window_manager.application, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    table_add(&g_window_manager.application, &app.pid, &app);
+    for (size_t i = 0; i < array_count(windows); ++i) {
+        struct window *window = &windows[i];
+        window->id = (uint32_t)i + 1;
+        window->id_ptr = &window->id;
+        window->application = &app;
+        window->ref = (AXUIElementRef)(uintptr_t)1;
+        window->is_root = true;
+        window->role = kAXWindowRole;
+        window->subrole = kAXStandardWindowSubrole;
+        table_add(&g_window_manager.window, &window->id, window);
+    }
+
+    const char *bundle = "com.example.Target";
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.raised, 3U);
+    windows[2].flags = WINDOW_MINIMIZE;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.raised, 1U);
+    hotkey_app_test.window_spaces[1] = 30;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.raised, 2U);
+
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_CYCLE, bundle), true);
+    TEST_CHECK(hotkey_app_test.raised, 1U);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_CYCLE, bundle), true);
+    TEST_CHECK(hotkey_app_test.raised, 2U);
+    hotkey_app_test.fail_focus = true;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_CYCLE, bundle), false);
+    TEST_CHECK(hotkey_app_test.focused, &windows[1]);
+    TEST_CHECK(hotkey_app_test.launch_count, 0U);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_HIDE, "com.example.target"), false);
+    TEST_CHECK(hotkey_app_test.hides, 0U);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_HIDE, bundle), true);
+    TEST_CHECK(hotkey_app_test.hides, 1U);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_CYCLE, bundle), false);
+    hotkey_app_test.front = 0;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_HIDE, bundle), true);
+    TEST_CHECK(hotkey_app_test.hides, 1U);
+    TEST_CHECK(hotkey_app_test.unhides, 1U);
+    TEST_CHECK(hotkey_app_test.front, app.pid);
+    TEST_CHECK(hotkey_app_test.launch_count, 0U);
+
+    table_free(&g_window_manager.window);
+    table_free(&g_window_manager.application);
+})
+
+TEST_FUNC(hotkey_application_summon_requires_verified_desktop_membership,
+{
+    TEST_SAVE(hotkey_app_test);
+    hotkey_app_test = (struct hotkey_app_test_state){ .active_space = 10, .window_spaces = {0, 20} };
+    TEST_OVERRIDE(hotkey_app_test_running, [[[HotkeyTestRunningApplication alloc] init] autorelease]);
+    TEST_OVERRIDE(hotkey_running_applications_for_bundle, hotkey_app_test_running_apps);
+    TEST_OVERRIDE(hotkey_application_front_pid, hotkey_app_test_front_pid);
+    TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
+    TEST_OVERRIDE(hotkey_application_space_user, hotkey_app_test_space_user);
+    TEST_OVERRIDE(hotkey_application_space_visible, hotkey_app_test_space_visible);
+    TEST_OVERRIDE(hotkey_application_window_spaces, hotkey_app_test_window_membership);
+    TEST_OVERRIDE(hotkey_application_recent_window, hotkey_app_test_recent);
+    TEST_OVERRIDE(hotkey_application_summon_window, hotkey_app_test_move);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
+    TEST_OVERRIDE(hotkey_focused_window, hotkey_app_test_focused);
+    TEST_OVERRIDE(hotkey_raise, hotkey_app_test_raise);
+
+    struct application app = { .pid = hotkey_app_test_running.processIdentifier };
+    struct window window = { .id = 1, .application = &app, .is_root = true, .ref = (AXUIElementRef)(uintptr_t)1,
+                             .role = kAXWindowRole, .subrole = kAXStandardWindowSubrole };
+    window.id_ptr = &window.id;
+    TEST_SAVE(g_window_manager.application);
+    TEST_SAVE(g_window_manager.window);
+    table_init(&g_window_manager.application, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 2, hash_wm, compare_wm);
+    table_add(&g_window_manager.application, &app.pid, &app);
+    table_add(&g_window_manager.window, &window.id, &window);
+    const char *bundle = "com.example.Target";
+    window.flags = WINDOW_FULLSCREEN;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    window.flags = WINDOW_STICKY;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    window.flags = 0;
+    hotkey_app_test.active_space = 40;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    hotkey_app_test.active_space = 10;
+    hotkey_app_test.window_spaces[1] = 40;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    TEST_CHECK(hotkey_app_test.moved, 0U);
+    hotkey_app_test.window_spaces[1] = 20;
+    hotkey_app_test.fail_move = true;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    TEST_CHECK(hotkey_app_test.moved, 1U);
+    hotkey_app_test.fail_move = false;
+    hotkey_app_test.unchanged_membership = true;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), false);
+    TEST_CHECK(hotkey_app_test.raised, 0U);
+    hotkey_app_test.unchanged_membership = false;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), true);
+    TEST_CHECK(hotkey_app_test.window_spaces[1], 10ULL);
+    TEST_CHECK(hotkey_app_test.raised, 1U);
+    hotkey_app_test.moved = 0;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, bundle), true);
+    TEST_CHECK(hotkey_app_test.moved, 0U);
+    table_free(&g_window_manager.window);
+    table_free(&g_window_manager.application);
+})
+
+enum hotkey_summon_membership_case
+{
+    HOTKEY_SUMMON_MEMBERSHIP_MISSING,
+    HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE,
+    HOTKEY_SUMMON_MEMBERSHIP_DELAYED,
+    HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED,
+    HOTKEY_SUMMON_LEGACY_MOVE
+};
+
+static struct hotkey_summon_move_fixture
+{
+    enum hotkey_summon_membership_case membership_case;
+    int scripting_addition_calls, bridge_calls, post_transport_reads, display_fallback_reads, waits, front_updates;
+} hotkey_summon_move_fixture;
+
+static bool hotkey_summon_test_scripting_addition(uint64_t sid, uint32_t *windows, int count)
+{
+    ++hotkey_summon_move_fixture.scripting_addition_calls;
+    if (count != 1 || windows[0] != 1 || sid != 10) return false;
+    if (hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED) return false;
+    hotkey_app_test.window_spaces[1] = hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE ? 10 : 0;
+    return true;
+}
+
+static bool hotkey_summon_test_bridge(uint64_t sid, uint32_t *windows, int count)
+{
+    ++hotkey_summon_move_fixture.bridge_calls;
+    if (count != 1 || windows[0] != 1 || sid != 10 || !hotkey_summon_move_fixture.scripting_addition_calls) return false;
+    hotkey_app_test.window_spaces[1] = 10;
+    return true;
+}
+
+static uint64_t hotkey_summon_test_space_with_display_fallback(uint32_t wid)
+{
+    if (wid != 1) return 0;
+    if (!hotkey_summon_move_fixture.scripting_addition_calls) return 20;
+    ++hotkey_summon_move_fixture.display_fallback_reads;
+    if (hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_LEGACY_MOVE &&
+        !hotkey_summon_move_fixture.bridge_calls) return 20;
+    return 10;
+}
+
+static CFArrayRef hotkey_summon_test_copy_membership(int cid, int mask, CFArrayRef windows)
+{
+    (void) cid;
+    (void) mask;
+    (void) windows;
+    uint64_t spaces[] = {20, 10};
+    if (!hotkey_summon_move_fixture.scripting_addition_calls) return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    ++hotkey_summon_move_fixture.post_transport_reads;
+    if (hotkey_summon_move_fixture.bridge_calls) return cfarray_of_cfnumbers(spaces + 1, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    switch (hotkey_summon_move_fixture.membership_case) {
+    case HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE:
+        return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 2, kCFNumberSInt64Type);
+    case HOTKEY_SUMMON_MEMBERSHIP_DELAYED:
+        if (hotkey_summon_move_fixture.post_transport_reads < 3) return NULL;
+        hotkey_app_test.window_spaces[1] = 10;
+        return cfarray_of_cfnumbers(spaces + 1, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    default:
+        return NULL;
+    }
+}
+
+static int hotkey_summon_test_wait(useconds_t interval)
+{
+    (void) interval;
+    ++hotkey_summon_move_fixture.waits;
+    return 0;
+}
+
+static CGError hotkey_summon_test_set_front(int cid, uint64_t sid, ProcessSerialNumber psn)
+{
+    (void) cid;
+    (void) sid;
+    (void) psn;
+    ++hotkey_summon_move_fixture.front_updates;
+    return kCGErrorSuccess;
+}
+
+TEST_FUNC(hotkey_application_summon_real_move_defers_ownership_and_focus_until_membership_is_verified,
+{
+    TEST_SAVE(hotkey_app_test);
+    TEST_SAVE(hotkey_summon_move_fixture);
+    TEST_OVERRIDE(hotkey_app_test_running, [[[HotkeyTestRunningApplication alloc] init] autorelease]);
+    TEST_OVERRIDE(hotkey_running_applications_for_bundle, hotkey_app_test_running_apps);
+    TEST_OVERRIDE(hotkey_application_front_pid, hotkey_app_test_front_pid);
+    TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
+    TEST_OVERRIDE(hotkey_application_space_user, hotkey_app_test_space_user);
+    TEST_OVERRIDE(hotkey_application_space_visible, hotkey_app_test_space_visible);
+    TEST_OVERRIDE(hotkey_application_window_spaces, hotkey_app_test_window_membership);
+    TEST_OVERRIDE(hotkey_application_recent_window, hotkey_app_test_recent);
+    TEST_OVERRIDE(hotkey_focused_window, hotkey_app_test_focused);
+    TEST_OVERRIDE(hotkey_raise, hotkey_app_test_raise);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
+    TEST_OVERRIDE(window_test_space_for_id, hotkey_summon_test_space_with_display_fallback);
+    TEST_OVERRIDE(space_manager_test_window_space, hotkey_summon_test_space_with_display_fallback);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, hotkey_summon_test_copy_membership);
+    TEST_OVERRIDE(space_manager_test_move_wait, hotkey_summon_test_wait);
+    TEST_OVERRIDE(window_manager_set_space_front_psn, hotkey_summon_test_set_front);
+    const struct space_manager_window_move_ops transports = {
+        .scripting_addition = hotkey_summon_test_scripting_addition, .bridged = hotkey_summon_test_bridge
+    };
+    TEST_OVERRIDE(space_manager_test_window_move_ops, &transports);
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .space_is_visible = space_swap_test_space_is_visible, .update_windows = space_swap_test_update
+    }));
+    TEST_SAVE(g_space_manager.view);
+    TEST_SAVE(g_window_manager.application);
+    TEST_SAVE(g_window_manager.window);
+    TEST_SAVE(g_window_manager.managed_window);
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+    table_init(&g_window_manager.application, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.managed_window, 2, hash_wm, compare_wm);
+    struct application app = { .pid = hotkey_app_test_running.processIdentifier };
+    struct window window = { .id = 1, .application = &app, .is_root = true, .ref = (AXUIElementRef)(uintptr_t)1,
+                             .role = kAXWindowRole, .subrole = kAXStandardWindowSubrole, .layer = LAYER_NORMAL };
+    window.id_ptr = &window.id;
+    struct window_node src_root, dst_root;
+    struct view src = { .sid = 20, .layout = VIEW_BSP, .root = &src_root };
+    struct view dst = { .sid = 10, .layout = VIEW_BSP, .root = &dst_root };
+    table_add(&g_space_manager.view, &src.sid, &src);
+    table_add(&g_space_manager.view, &dst.sid, &dst);
+    table_add(&g_window_manager.application, &app.pid, &app);
+    table_add(&g_window_manager.window, &window.id, &window);
+    table_add(&g_window_manager.managed_window, &window.id, &src);
+
+    for (int scenario = HOTKEY_SUMMON_MEMBERSHIP_MISSING; scenario <= HOTKEY_SUMMON_LEGACY_MOVE; ++scenario) {
+        hotkey_summon_move_fixture = (struct hotkey_summon_move_fixture) { .membership_case = scenario };
+        hotkey_app_test = (struct hotkey_app_test_state) { .active_space = 10, .window_spaces = {0, 20} };
+        src.flags = dst.flags = VIEW_IS_VALID;
+        src_root = (struct window_node) { .window_count = 1, .window_list = {1}, .window_order = {1} };
+        dst_root = (struct window_node) {0};
+        TEST_CHECK(table_replace(&g_window_manager.managed_window, &window.id, &src), true);
+
+        bool legacy = scenario == HOTKEY_SUMMON_LEGACY_MOVE;
+        bool rejected = scenario == HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED;
+        bool should_move = legacy || rejected || scenario == HOTKEY_SUMMON_MEMBERSHIP_DELAYED;
+        bool moved = legacy
+                   ? window_manager_send_window_to_space(&g_space_manager, &g_window_manager, &window, dst.sid, false)
+                   : hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, "com.example.Target");
+        TEST_CHECK(moved, should_move);
+        TEST_CHECK(hotkey_summon_move_fixture.scripting_addition_calls, 1);
+        TEST_CHECK(hotkey_summon_move_fixture.bridge_calls, legacy || rejected ? 1 : 0);
+        TEST_CHECK(hotkey_summon_move_fixture.display_fallback_reads, legacy ? WINDOW_SPACE_MOVE_WAIT_ATTEMPTS + 1 : 0);
+        TEST_CHECK(hotkey_summon_move_fixture.front_updates, should_move ? 1 : 0);
+        TEST_CHECK(hotkey_app_test.raised, should_move && !legacy ? 1U : 0U);
+        TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), should_move ? &dst : &src);
+        TEST_CHECK(src_root.window_count, should_move ? 0 : 1);
+        TEST_CHECK(dst_root.window_count, should_move ? 1 : 0);
+        if (!should_move) {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+            TEST_CHECK(view_is_dirty(&src) || view_is_dirty(&dst), false);
+        } else if (legacy) {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, 0);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+        } else {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, rejected ? 1 : 3);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, rejected ? 0 : 2);
+        }
+    }
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_window_manager.window);
+    table_free(&g_window_manager.application);
+    table_free(&g_space_manager.view);
+});
+
+TEST_FUNC(hotkey_application_launch_coalesces_until_native_completion_and_new_window_never_launches,
+{
+    TEST_SAVE(hotkey_app_test);
+    memset(&hotkey_app_test, 0, sizeof(hotkey_app_test));
+    TEST_OVERRIDE(hotkey_app_test_running, nil);
+    TEST_OVERRIDE(hotkey_running_applications_for_bundle, hotkey_app_test_running_apps);
+    TEST_OVERRIDE(hotkey_application_front_pid, hotkey_app_test_front_pid);
+    TEST_OVERRIDE(hotkey_application_launch_url, hotkey_app_test_launch_url);
+    TEST_OVERRIDE(hotkey_application_open, hotkey_app_test_open);
+    TEST_OVERRIDE(hotkey_application_send_event, hotkey_app_test_send);
+    TEST_OVERRIDE(hotkey_application_check_automation, hotkey_app_test_check_automation);
+    TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
+    TEST_OVERRIDE(g_window_manager.application, (struct table){0});
+    const char *bundle = "com.example.Target";
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, "com.example.Unknown"), false);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_HIDE, bundle), false);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.launch_count, 1U);
+    if (!hotkey_app_test.launch_completion) return false;
+    hotkey_app_test.launch_completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:1 userInfo:nil]);
+    [hotkey_app_test.launch_completion release];
+    hotkey_app_test.launch_completion = nil;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.launch_count, 2U);
+    hotkey_app_test_running = [[[HotkeyTestRunningApplication alloc] init] autorelease];
+    if (!hotkey_app_test.launch_completion) return false;
+    hotkey_app_test.launch_completion((NSRunningApplication *)hotkey_app_test_running, nil);
+    [hotkey_app_test.launch_completion release];
+    hotkey_app_test.launch_completion = nil;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_FOCUS_OR_LAUNCH, bundle), true);
+    TEST_CHECK(hotkey_app_test.activations, 1U);
+    TEST_CHECK(hotkey_app_test.launch_count, 2U);
+
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, "com.example.target"), false);
+    TEST_CHECK(hotkey_app_test.permission_count, 0U);
+    TEST_CHECK(hotkey_app_test.event_count, 0U);
+    const OSStatus unavailable_permissions[] = { errAEEventWouldRequireUserConsent, errAEEventNotPermitted, procNotFound };
+    for (size_t i = 0; i < array_count(unavailable_permissions); ++i) {
+        hotkey_app_test.permission_status = unavailable_permissions[i];
+        TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
+    }
+    TEST_CHECK(hotkey_app_test.permission_count, 3U);
+    TEST_CHECK(hotkey_app_test.event_count, 0U);
+
+    hotkey_app_test.permission_status = noErr;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), true);
+    TEST_CHECK(hotkey_app_test.event_is_make_window, true);
+    hotkey_app_test.event_error = errAEEventNotHandled;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
+    hotkey_app_test.event_error = 0;
+    hotkey_app_test.send_status = errAEEventWouldRequireUserConsent;
+    TEST_CHECK(hotkey_app_test_execute(HOTKEY_APPLICATION_NEW_WINDOW, bundle), false);
+    TEST_CHECK(hotkey_app_test.event_count, 3U);
+    TEST_CHECK(hotkey_app_test.permission_count, 6U);
+    TEST_CHECK(hotkey_app_test.invalid_permission_check, false);
+    TEST_CHECK(hotkey_app_test.launch_count, 2U);
+    TEST_CHECK(hotkey_app_test.activations, 1U);
+})
 
 TEST_FUNC(hotkey_occupied_space_selection_requires_a_real_target_and_wraps,
 {

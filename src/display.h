@@ -37,6 +37,9 @@ static char *display_property_str[] =
 
 void display_serialize(FILE *rsp, uint32_t did, uint64_t flags);
 CF_RETURNS_RETAINED CFStringRef display_uuid(uint32_t did);
+void display_names_initialize(void);
+/* False while refresh is pending; true with a retained name or NULL if absent. */
+bool display_copy_localized_name_if_current(uint32_t did, CFStringRef uuid, CFStringRef *name);
 uint32_t display_id(CFStringRef uuid);
 CGRect display_bounds_constrained(uint32_t did, bool ignore_external_bar);
 CGRect display_bounds_constrained_with_external_bar(uint32_t did, int mode, int top_padding, int bottom_padding);

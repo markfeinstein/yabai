@@ -33,16 +33,21 @@ static const char *external_bar_mode_str[] =
     "all"
 };
 
+#define DISPLAY_UUID_STRING_CAPACITY sizeof("00000000-0000-0000-0000-000000000000")
+
 struct display_label
 {
     uint32_t did;
     char *label;
+    char uuid[DISPLAY_UUID_STRING_CAPACITY];
 };
 
 struct display_manager
 {
     uint32_t current_display_id;
     uint32_t last_display_id;
+    char current_display_uuid[DISPLAY_UUID_STRING_CAPACITY];
+    char last_display_uuid[DISPLAY_UUID_STRING_CAPACITY];
 
     int top_padding;
     int bottom_padding;
@@ -53,6 +58,10 @@ struct display_manager
     struct display_label *labels;
 };
 
+bool display_manager_read_uuid_string(uint32_t did, char uuid[DISPLAY_UUID_STRING_CAPACITY]);
+void display_manager_set_focus_state(struct display_manager *dm, uint32_t current_did, const char *current_uuid,
+                                     uint32_t last_did, const char *last_uuid);
+bool display_manager_labels_need_remap(const struct display_manager *dm, uint32_t removed_did);
 struct display_label *display_manager_get_label_for_display(struct display_manager *dm, uint32_t did);
 struct display_label *display_manager_get_display_for_label(struct display_manager *dm, char *label);
 bool display_manager_remove_label_for_display(struct display_manager *dm, uint32_t did);

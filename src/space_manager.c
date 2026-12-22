@@ -258,14 +258,16 @@ void space_manager_untile_window(struct view *view, struct window *window)
 
     window_manager_adjust_layer(window, LAYER_NORMAL);
     struct window_node *node = view_remove_window_node(view, window);
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
         view_flush(view);
         return;
     }
     if (!node) return;
 
-    if (space_is_visible(view->sid)) {
+    if (view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING)) {
+        view_flush(view);
+    } else if (space_is_visible(view->sid)) {
         window_node_flush(node);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
@@ -417,7 +419,7 @@ static void space_manager_layout_publish(void *opaque)
 static bool space_manager_apply_layout_transaction(struct space_manager *sm, struct view *selected,
                                                    enum view_type layout, bool global)
 {
-    if (!sm || layout < VIEW_BSP || layout > VIEW_ACCORDION_VERTICAL) return false;
+    if (!sm || !view_layout_is_valid(layout)) return false;
     size_t count = (size_t) sm->view.count;
     if (!count) {
         if (global) sm->layout = layout;
@@ -596,6 +598,24 @@ void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int w
     })
 }
 
+void space_manager_set_track_settings(struct space_manager *sm, const struct view_track_settings *settings, bool flush)
+{
+    if (sm->tracks.limit == settings->limit &&
+        memcmp(sm->tracks.weights.values, settings->weights.values, sizeof(settings->weights.values)) == 0) return;
+
+    sm->tracks = *settings;
+    table_for (struct view *view, sm->view, {
+        if (!view_layout_is_tracks(view->layout)) continue;
+        if (flush) {
+            view_update(view);
+            view_flush(view);
+        } else {
+            view_clear_flag(view, VIEW_IS_VALID);
+            view_set_flag(view, VIEW_IS_DIRTY);
+        }
+    });
+}
+
 void space_manager_set_accordion_padding_for_all_spaces(struct space_manager *sm, int accordion_padding)
 {
     sm->accordion_padding = accordion_padding;
@@ -770,9 +790,12 @@ bool space_manager_rotate_space(struct space_manager *sm, uint64_t sid, int degr
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_rotate(view->root, degrees);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -782,9 +805,12 @@ bool space_manager_mirror_space(struct space_manager *sm, uint64_t sid, enum win
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_mirror(view->root, axis);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -794,9 +820,12 @@ bool space_manager_equalize_space(struct space_manager *sm, uint64_t sid, uint32
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_equalize(view->root, axis_flag, view->split_ratio);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -806,9 +835,12 @@ bool space_manager_balance_space(struct space_manager *sm, uint64_t sid, uint32_
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout != VIEW_BSP) return false;
 
+    struct layout_history_image before;
+    layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
     window_node_balance(view->root, axis_flag);
     view_update(view);
     view_flush(view);
+    if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
 
     return true;
 }
@@ -818,12 +850,14 @@ struct view *space_manager_tile_window_on_space_with_insertion_point(struct spac
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout == VIEW_FLOAT) return view;
 
-    window_manager_adjust_layer(window, LAYER_BELOW);
-    struct window_node *node = view_add_window_node_with_insertion_point(view, window, insertion_point);
+    bool fit = view->layout == VIEW_BSP && sm->split_overflow == SPLIT_OVERFLOW_STACK;
+    if (!fit) window_manager_adjust_layer(window, LAYER_BELOW);
+    struct window_node *node = view_add_window_node_automatically(view, window, insertion_point, sm);
     if (!node) {
-        window_manager_adjust_layer(window, LAYER_NORMAL);
+        if (!fit) window_manager_adjust_layer(window, LAYER_NORMAL);
         return NULL;
     }
+    if (fit) window_manager_adjust_layer(window, LAYER_BELOW);
 
     return view;
 }
@@ -833,8 +867,10 @@ void space_manager_flush_tiled_window(struct view *view, struct window *window)
     if (!view || !window || view->layout == VIEW_FLOAT) return;
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return;
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
+        view_flush(view);
+    } else if (view_requires_bsp_fit_geometry(view) && (view_is_dirty(view) || view_is_invalid(view))) {
         view_flush(view);
     } else if (view_space_is_visible(view->sid)) {
         window_node_flush(node);
@@ -850,6 +886,8 @@ void space_manager_toggle_window_split(struct space_manager *sm, struct window *
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (node && window_node_is_intermediate(node)) {
+        struct layout_history_image before;
+        layout_history_begin(&g_window_manager, sm == &g_space_manager ? view : NULL, &before);
         node->parent->split = node->parent->split == SPLIT_Y ? SPLIT_X : SPLIT_Y;
 
         if (view->auto_balance != SPLIT_NONE) {
@@ -858,12 +896,13 @@ void space_manager_toggle_window_split(struct space_manager *sm, struct window *
             view_flush(view);
         } else {
             window_node_update(view, node->parent);
-            if (space_is_visible(view->sid)) {
+            if (view_space_is_visible(view->sid)) {
                 window_node_flush(node->parent);
             } else {
                 view_set_flag(view, VIEW_IS_DIRTY);
             }
         }
+        if (sm == &g_space_manager) layout_history_record(&g_window_manager, view, &before);
     }
 }
 
@@ -961,16 +1000,6 @@ struct space_manager_window_move_ops
     bool (*fallback)(uint64_t, uint32_t *, int);
 };
 
-static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
-                                                    const struct space_manager_window_move_ops *ops)
-{
-    if (!sid || window_count < 0 || (window_count && !window_list) || !ops) return false;
-    if (!window_count) return true;
-    if (ops->scripting_addition && ops->scripting_addition(sid, window_list, window_count)) return true;
-    if (ops->bridged && ops->bridged(sid, window_list, window_count)) return true;
-    return ops->fallback && ops->fallback(sid, window_list, window_count);
-}
-
 #define WINDOW_SPACE_MOVE_WAIT_ATTEMPTS 50
 #define WINDOW_SPACE_MOVE_WAIT_INTERVAL_US 10000
 
@@ -979,19 +1008,35 @@ static uint64_t (*space_manager_test_window_space)(uint32_t);
 static int (*space_manager_test_move_wait)(useconds_t);
 #endif
 
-static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *window_list, int window_count)
+static uint64_t space_manager_observe_window_space(uint32_t wid)
+{
+#ifdef TESTS
+    if (space_manager_test_window_space) return space_manager_test_window_space(wid);
+#endif
+    return window_space(wid);
+}
+
+uint64_t space_manager_observe_window_single_space(uint32_t wid)
+{
+    CFArrayRef spaces = window_copy_space_membership(wid);
+    if (!spaces) return 0;
+    uint64_t sid = 0;
+    if (CFArrayGetCount(spaces) == 1) {
+        CFTypeRef number = CFArrayGetValueAtIndex(spaces, 0);
+        if (cf_is_type(number, CFNumberGetTypeID()) &&
+            !CFNumberGetValue((CFNumberRef) number, kCFNumberSInt64Type, &sid)) sid = 0;
+    }
+    CFRelease(spaces);
+    return sid;
+}
+
+static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *window_list, int window_count,
+                                                      uint64_t (*observe_space)(uint32_t))
 {
     for (int attempt = 0; attempt < WINDOW_SPACE_MOVE_WAIT_ATTEMPTS; ++attempt) {
         bool complete = true;
         for (int i = 0; i < window_count; ++i) {
-#ifdef TESTS
-            uint64_t observed_sid = space_manager_test_window_space
-                                  ? space_manager_test_window_space(window_list[i])
-                                  : window_space(window_list[i]);
-#else
-            uint64_t observed_sid = window_space(window_list[i]);
-#endif
-            if (observed_sid != sid) {
+            if (observe_space(window_list[i]) != sid) {
                 complete = false;
                 break;
             }
@@ -1007,13 +1052,30 @@ static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *win
     return false;
 }
 
-static bool space_manager_move_window_list_using_sa(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_move_window_list_with_retry_policy(uint64_t sid, uint32_t *window_list, int window_count,
+                                                             const struct space_manager_window_move_ops *ops,
+                                                             uint64_t (*observe_space)(uint32_t), bool retry_on_timeout)
 {
-    if (!scripting_addition_move_window_list_to_space(sid, window_list, window_count)) return false;
-    return space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    if (!sid || window_count < 0 || (window_count && !window_list) || !ops) return false;
+    if (!window_count) return true;
+    bool (*transports[])(uint64_t, uint32_t *, int) = { ops->scripting_addition, ops->bridged, ops->fallback };
+    for (size_t i = 0; i < array_count(transports); ++i) {
+        if (!transports[i] || !transports[i](sid, window_list, window_count)) continue;
+        bool verified = space_manager_wait_for_window_list_space(sid, window_list, window_count, observe_space);
+        // An accepted move may still take effect after a readback timeout.
+        if (verified || !retry_on_timeout) return verified;
+    }
+    return false;
 }
 
-static bool space_manager_move_window_list_using_bridge(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
+                                                    const struct space_manager_window_move_ops *ops,
+                                                    uint64_t (*observe_space)(uint32_t))
+{
+    return space_manager_move_window_list_with_retry_policy(sid, window_list, window_count, ops, observe_space, true);
+}
+
+static bool space_manager_dispatch_window_list_using_bridge(uint64_t sid, uint32_t *window_list, int window_count)
 {
     if (!SLSPerformAsynchronousBridgedWindowManagementOperation) return false;
     Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -1027,21 +1089,53 @@ static bool space_manager_move_window_list_using_bridge(uint64_t sid, uint32_t *
         [operation release];
     }
     CFRelease(window_list_ref);
-    return dispatched && space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    return dispatched;
 }
 
-static bool space_manager_move_window_list_using_compat(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_dispatch_window_list_using_compat(uint64_t sid, uint32_t *window_list, int window_count)
 {
     SLSSpaceSetCompatID(g_connection, sid, 0x79616265);
     SLSSetWindowListWorkspace(g_connection, window_list, window_count, 0x79616265);
     SLSSpaceSetCompatID(g_connection, sid, 0x0);
-    return space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    return true;
 }
 
 #ifdef TESTS
 static bool (*space_manager_test_move_window_list_to_space)(uint64_t, uint32_t *, int);
 static bool (*space_manager_test_move_window_to_space)(uint64_t, struct window *);
+static const struct space_manager_window_move_ops *space_manager_test_window_move_ops;
 #endif
+
+static bool space_manager_move_window_list_to_space_internal(uint64_t sid, uint32_t *window_list, int window_count,
+                                                             bool verify_membership)
+{
+    const struct space_manager_window_move_ops default_move_ops = {
+        .scripting_addition = scripting_addition_move_window_list_to_space,
+        .bridged = space_manager_dispatch_window_list_using_bridge,
+        .fallback = space_manager_dispatch_window_list_using_compat
+    };
+    const struct space_manager_window_move_ops *ops = &default_move_ops;
+#ifdef TESTS
+    if (space_manager_test_window_move_ops) ops = space_manager_test_window_move_ops;
+#endif
+    bool moved = verify_membership
+               ? space_manager_move_window_list_with_retry_policy(sid, window_list, window_count, ops,
+                                                                  space_manager_observe_window_single_space, false)
+               : space_manager_move_window_list_with_ops(sid, window_list, window_count, ops,
+                                                         space_manager_observe_window_space);
+    if (!moved) {
+        warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
+             window_count == 1 ? "" : "s", (unsigned long long) sid);
+    } else {
+        layout_history_clear_space(sid);
+        for (int i = 0; i < window_count; ++i) {
+            struct window *window = window_manager_find_window(&g_window_manager, window_list[i]);
+            struct view *owner = window ? window_manager_find_managed_window(&g_window_manager, window) : NULL;
+            if (owner) layout_history_clear_space(owner->sid);
+        }
+    }
+    return moved;
+}
 
 bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
 {
@@ -1050,15 +1144,7 @@ bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
         return space_manager_test_move_window_list_to_space(sid, window_list, window_count);
     }
 #endif
-    struct space_manager_window_move_ops ops = {
-        .scripting_addition = space_manager_move_window_list_using_sa,
-        .bridged = space_manager_move_window_list_using_bridge,
-        .fallback = space_manager_move_window_list_using_compat
-    };
-    bool moved = space_manager_move_window_list_with_ops(sid, window_list, window_count, &ops);
-    if (!moved) warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
-                     window_count == 1 ? "" : "s", (unsigned long long) sid);
-    return moved;
+    return space_manager_move_window_list_to_space_internal(sid, window_list, window_count, false);
 }
 
 bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
@@ -1068,6 +1154,11 @@ bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
     if (space_manager_test_move_window_to_space) return space_manager_test_move_window_to_space(sid, window);
 #endif
     return space_manager_move_window_list_to_space(sid, &window->id, 1);
+}
+
+bool space_manager_move_window_to_space_verified(uint64_t sid, struct window *window)
+{
+    return window && space_manager_move_window_list_to_space_internal(sid, &window->id, 1, true);
 }
 
 static inline uint64_t space_manager_find_first_user_space_for_display(uint32_t did)
@@ -1563,7 +1654,10 @@ enum space_op_error space_manager_destroy_space(uint64_t sid)
     uint32_t did = space_display_id(sid);
     uint64_t first_sid = space_manager_find_first_user_space_for_display(did);
 
+    CFStringRef uuid = SLSSpaceCopyName(g_connection, sid);
     bool success = scripting_addition_destroy_space(sid);
+    if (success) layout_history_space_retired(sid, uuid);
+    if (uuid) CFRelease(uuid);
     if (!success) return SPACE_OP_ERROR_SCRIPTING_ADDITION;
 
     if (first_sid) {
@@ -1748,6 +1842,7 @@ bool space_manager_begin(struct space_manager *sm)
 {
     sm->layout = VIEW_FLOAT;
     sm->accordion_padding = 30;
+    sm->tracks = (struct view_track_settings) {0};
     sm->single_window_max_width = 0;
     sm->single_window_min_width = 0;
     sm->single_window_width_ratio = 1.0f;
@@ -1756,6 +1851,9 @@ bool space_manager_begin(struct space_manager *sm)
     sm->split_type = SPLIT_AUTO;
     sm->window_placement = CHILD_SECOND;
     sm->window_insertion_point = INSERT_FOCUSED;
+    sm->split_overflow = SPLIT_OVERFLOW_SPLIT;
+    sm->minimum_tile_width = 0;
+    sm->minimum_tile_height = 0;
     sm->window_zoom_persist = true;
     sm->labels = NULL;
     sm->direct_space_switch = false;

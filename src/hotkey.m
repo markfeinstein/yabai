@@ -43,6 +43,8 @@ struct hotkey_manager_state
 {
     pthread_mutex_t lock;
     pthread_mutex_t lifecycle_lock;
+    // Keep an inspected keymap alive without holding the event tap's lock.
+    pthread_mutex_t inspection_lock;
     const struct hotkey_config_model *config;
     int active_mode;
     pid_t front_pid;
@@ -50,7 +52,9 @@ struct hotkey_manager_state
     char front_name[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     char front_window_title[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     struct hotkey_manager_resources resources;
+    uint64_t config_generation;
     uint64_t mode_generation;
+    uint64_t mode_transition_generation;
     uint8_t delivery[UINT16_MAX + 1u];
     bool lifecycle_started;
 };
@@ -58,6 +62,7 @@ struct hotkey_manager_state
 static struct hotkey_manager_state hotkey_manager = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .lifecycle_lock = PTHREAD_MUTEX_INITIALIZER,
+    .inspection_lock = PTHREAD_MUTEX_INITIALIZER,
     .active_mode = HOTKEY_TRANSITION_DEFAULT
 };
 
@@ -152,26 +157,50 @@ static bool hotkey_keycode_has_implicit_fn(uint16_t keycode)
     }
 }
 
-static bool hotkey_application_matches(const struct hotkey_application_condition *condition,
-                                       const char *bundle_id, const char *name)
+enum hotkey_case_reason
 {
-    if (!condition->bundle_id && !condition->name) return true;
-    if (condition->bundle_id && (!bundle_id || strcmp(condition->bundle_id, bundle_id))) return false;
-    if (condition->name && (!name || strcmp(condition->name, name))) return false;
-    return true;
+    HOTKEY_CASE_NOT_REACHED,
+    HOTKEY_CASE_MATCHED,
+    HOTKEY_CASE_BUNDLE_ID_MISMATCH,
+    HOTKEY_CASE_APPLICATION_NAME_MISMATCH,
+    HOTKEY_CASE_WINDOW_TITLE_UNAVAILABLE,
+    HOTKEY_CASE_TITLE_MISMATCH,
+    HOTKEY_CASE_TITLE_PREFIX_MISMATCH
+};
+
+struct hotkey_match_trace
+{
+    const struct hotkey_binding *binding;
+    size_t binding_index;
+    size_t case_index;
+    bool implicit_fn_fallback;
+    enum hotkey_case_reason case_reasons[HOTKEY_MAX_CASES];
+};
+
+static enum hotkey_case_reason hotkey_case_match(const struct hotkey_binding_case *item,
+                                                const char *bundle_id, const char *name,
+                                                const char *title)
+{
+    if (item->application.bundle_id && (!bundle_id || strcmp(item->application.bundle_id, bundle_id)))
+        return HOTKEY_CASE_BUNDLE_ID_MISMATCH;
+    if (item->application.name && (!name || strcmp(item->application.name, name)))
+        return HOTKEY_CASE_APPLICATION_NAME_MISMATCH;
+    if ((item->window.title || item->window.title_prefix) && !title)
+        return HOTKEY_CASE_WINDOW_TITLE_UNAVAILABLE;
+    if (item->window.title && strcmp(item->window.title, title)) return HOTKEY_CASE_TITLE_MISMATCH;
+    if (item->window.title_prefix && strncmp(item->window.title_prefix, title, strlen(item->window.title_prefix)))
+        return HOTKEY_CASE_TITLE_PREFIX_MISMATCH;
+    return HOTKEY_CASE_MATCHED;
 }
 
-static bool hotkey_window_matches(const struct hotkey_window_condition *condition,
-                                  const char *title)
+static bool hotkey_config_enabled(const struct hotkey_config_model *config)
 {
-    if (!condition->title && !condition->title_prefix) return true;
-    if (!title) return false;
-    if (condition->title && strcmp(condition->title, title)) return false;
-    if (condition->title_prefix) {
-        size_t length = strlen(condition->title_prefix);
-        if (strncmp(condition->title_prefix, title, length)) return false;
-    }
-    return true;
+    return config && config->present && config->enabled;
+}
+
+static const struct hotkey_input_mode *hotkey_mode_at(const struct hotkey_config_model *config, int index)
+{
+    return config && index >= 0 && (size_t)index < config->mode_count ? &config->modes[index] : NULL;
 }
 
 // Returns 1 for a matching case, 0 when a binding owns the keystroke but no
@@ -179,16 +208,22 @@ static bool hotkey_window_matches(const struct hotkey_window_condition *conditio
 static int hotkey_match_bindings(const struct hotkey_binding *bindings, size_t binding_count,
                                  uint16_t keycode, uint16_t modifiers,
                                  const char *bundle_id, const char *name, const char *window_title,
-                                 struct hotkey_match_result *result)
+                                 struct hotkey_match_result *result, struct hotkey_match_trace *trace)
 {
     for (size_t i = 0; i < binding_count; ++i) {
         const struct hotkey_binding *binding = &bindings[i];
         if (binding->keystroke.keycode != keycode ||
             !hotkey_modifiers_match(binding->keystroke.modifiers, modifiers)) continue;
+        if (trace) {
+            trace->binding = binding;
+            trace->binding_index = i;
+        }
         for (size_t j = 0; j < binding->case_count; ++j) {
             const struct hotkey_binding_case *item = &binding->cases[j];
-            if (!hotkey_application_matches(&item->application, bundle_id, name) ||
-                !hotkey_window_matches(&item->window, window_title)) continue;
+            enum hotkey_case_reason reason = hotkey_case_match(item, bundle_id, name, window_title);
+            if (trace) trace->case_reasons[j] = reason;
+            if (reason != HOTKEY_CASE_MATCHED) continue;
+            if (trace) trace->case_index = j;
             result->matched = true;
             result->repeat = binding->repeat;
             result->disposition = item->disposition;
@@ -205,24 +240,25 @@ static int hotkey_match_bindings(const struct hotkey_binding *bindings, size_t b
 static bool hotkey_match(const struct hotkey_config_model *config, int active_mode,
                          uint16_t keycode, uint16_t modifiers,
                          const char *bundle_id, const char *name, const char *window_title,
-                         struct hotkey_match_result *result)
+                         struct hotkey_match_result *result, struct hotkey_match_trace *trace)
 {
     *result = (struct hotkey_match_result) {
         .transition_mode = HOTKEY_TRANSITION_NONE
     };
-    if (!config || !config->present || !config->enabled) return false;
+    if (trace) *trace = (struct hotkey_match_trace) {0};
+    if (!hotkey_config_enabled(config)) return false;
 
     const struct hotkey_binding *bindings = config->bindings;
     size_t binding_count = config->binding_count;
-    if (active_mode >= 0 && (size_t)active_mode < config->mode_count) {
-        const struct hotkey_input_mode *mode = &config->modes[active_mode];
+    const struct hotkey_input_mode *mode = hotkey_mode_at(config, active_mode);
+    if (mode) {
         bindings = mode->bindings;
         binding_count = mode->binding_count;
         result->capture_unbound = mode->capture_unbound;
     }
 
     int exact = hotkey_match_bindings(bindings, binding_count, keycode, modifiers,
-                                      bundle_id, name, window_title, result);
+                                      bundle_id, name, window_title, result, trace);
     if (exact >= 0) return exact == 1;
 
     // macOS annotates arrow and navigation events with SecondaryFn (and often
@@ -231,10 +267,17 @@ static bool hotkey_match(const struct hotkey_config_model *config, int active_mo
     // that system-added flag so ordinary Ctrl+Arrow bindings remain portable.
     if ((modifiers & HOTKEY_MODIFIER_FN) && hotkey_keycode_has_implicit_fn(keycode)) {
         uint16_t normalized = modifiers & ~HOTKEY_MODIFIER_FN;
-        return hotkey_match_bindings(bindings, binding_count, keycode, normalized,
-                                     bundle_id, name, window_title, result) == 1;
+        int fallback = hotkey_match_bindings(bindings, binding_count, keycode, normalized,
+                                             bundle_id, name, window_title, result, trace);
+        if (trace) trace->implicit_fn_fallback = fallback >= 0;
+        return fallback == 1;
     }
     return false;
+}
+
+static bool hotkey_match_passes_event(const struct hotkey_match_result *match)
+{
+    return match->matched ? match->disposition == HOTKEY_DISPOSITION_PASS_THROUGH : !match->capture_unbound;
 }
 
 #ifdef TESTS
@@ -256,7 +299,7 @@ bool hotkey_test_match(const struct hotkey_config_model *config, int active_mode
                        struct hotkey_match_result *result)
 {
     return hotkey_match(config, active_mode, keycode, modifiers,
-                        bundle_id, name, window_title, result);
+                        bundle_id, name, window_title, result, NULL);
 }
 
 int hotkey_test_active_mode(void)
@@ -272,12 +315,8 @@ bool hotkey_manager_copy_active_mode(char *buffer, size_t capacity)
 {
     if (!buffer || !capacity) return false;
     pthread_mutex_lock(&hotkey_manager.lock);
-    const char *name = "default";
-    if (hotkey_manager.config && hotkey_manager.active_mode >= 0 &&
-        (size_t)hotkey_manager.active_mode < hotkey_manager.config->mode_count) {
-        name = hotkey_manager.config->modes[hotkey_manager.active_mode].name;
-    }
-    int length = snprintf(buffer, capacity, "%s", name ? name : "default");
+    const struct hotkey_input_mode *mode = hotkey_mode_at(hotkey_manager.config, hotkey_manager.active_mode);
+    int length = snprintf(buffer, capacity, "%s", mode ? mode->name : "default");
     pthread_mutex_unlock(&hotkey_manager.lock);
     return length >= 0 && (size_t)length < capacity;
 }
@@ -293,12 +332,21 @@ static void hotkey_manager_post_mode_changed(void)
     (void)event_loop_try_post(&g_event_loop, HOTKEY_MODE_CHANGED, name, 0);
 }
 
+static bool hotkey_manager_set_mode_locked(int mode)
+{
+    if (hotkey_manager.active_mode == mode) return false;
+    hotkey_manager.active_mode = mode;
+    // Unlike the idle timer's generation, this changes only when the mode changes.
+    ++hotkey_manager.mode_transition_generation;
+    return true;
+}
+
 static void hotkey_manager_fire_mode_timeout(uint64_t generation)
 {
     bool changed = false;
     pthread_mutex_lock(&hotkey_manager.lock);
     if (hotkey_manager.mode_generation == generation && hotkey_manager.active_mode >= 0) {
-        hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+        hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
         ++hotkey_manager.mode_generation;
         changed = true;
         debug("keyboard input mode timed out; returning to default\n");
@@ -408,17 +456,13 @@ static CGEventRef hotkey_event_callback(CGEventTapProxy proxy, CGEventType type,
                                 hotkey_manager.front_bundle_id[0] ? hotkey_manager.front_bundle_id : NULL,
                                 hotkey_manager.front_name[0] ? hotkey_manager.front_name : NULL,
                                 hotkey_manager.front_window_title[0] ? hotkey_manager.front_window_title : NULL,
-                                &match);
-    if (matched) {
-        if (key_down && !repeat && match.transition_mode != HOTKEY_TRANSITION_NONE &&
-            hotkey_manager.active_mode != match.transition_mode) {
-            hotkey_manager.active_mode = match.transition_mode;
-            timeout_generation = ++hotkey_manager.mode_generation;
-            mode_changed = true;
-            if (match.transition_mode >= 0 &&
-                (size_t)match.transition_mode < config->mode_count) {
-                timeout_ms = config->modes[match.transition_mode].timeout_ms;
-            }
+                                &match, NULL);
+    if (matched && key_down && !repeat && match.transition_mode != HOTKEY_TRANSITION_NONE &&
+        hotkey_manager_set_mode_locked(match.transition_mode)) {
+        timeout_generation = ++hotkey_manager.mode_generation;
+        mode_changed = true;
+        if (match.transition_mode >= 0 && (size_t)match.transition_mode < config->mode_count) {
+            timeout_ms = config->modes[match.transition_mode].timeout_ms;
         }
     }
     if (key_down && !repeat && !mode_changed && config && hotkey_manager.active_mode >= 0 &&
@@ -429,8 +473,7 @@ static CGEventRef hotkey_event_callback(CGEventTapProxy proxy, CGEventType type,
         timeout_ms = config->modes[hotkey_manager.active_mode].timeout_ms;
     }
 
-    bool pass_event = !matched ? !match.capture_unbound
-                               : match.disposition == HOTKEY_DISPOSITION_PASS_THROUGH;
+    bool pass_event = hotkey_match_passes_event(&match);
     enum hotkey_delivery delivery = hotkey_manager.delivery[keycode];
     if (key_down) {
         if (!repeat || delivery == HOTKEY_DELIVERY_UNTRACKED) {
@@ -577,7 +620,7 @@ static bool hotkey_manager_reconcile_event_tap(void)
     pthread_mutex_lock(&hotkey_manager.lifecycle_lock);
 
     pthread_mutex_lock(&hotkey_manager.lock);
-    bool enabled = hotkey_manager.config && hotkey_manager.config->present && hotkey_manager.config->enabled;
+    bool enabled = hotkey_config_enabled(hotkey_manager.config);
     bool started = hotkey_manager.lifecycle_started;
     pthread_mutex_unlock(&hotkey_manager.lock);
 
@@ -602,13 +645,15 @@ static bool hotkey_manager_reconcile_event_tap(void)
 
 void hotkey_manager_install_config(const struct hotkey_config_model *config)
 {
+    pthread_mutex_lock(&hotkey_manager.inspection_lock);
     pthread_mutex_lock(&hotkey_manager.lock);
-    bool mode_changed = hotkey_manager.active_mode != HOTKEY_TRANSITION_DEFAULT;
     hotkey_manager.config = config;
-    hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+    ++hotkey_manager.config_generation;
+    bool mode_changed = hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
     ++hotkey_manager.mode_generation;
     bool started = hotkey_manager.lifecycle_started;
     pthread_mutex_unlock(&hotkey_manager.lock);
+    pthread_mutex_unlock(&hotkey_manager.inspection_lock);
     if (mode_changed) hotkey_manager_post_mode_changed();
     if (started && !hotkey_manager_reconcile_event_tap()) {
         warn("yabai: could not update the keyboard event tap; verify Accessibility permission and secure-input state\n");
@@ -657,11 +702,14 @@ bool hotkey_manager_begin(void)
     return hotkey_manager_reconcile_event_tap();
 }
 
+static void hotkey_cheat_sheet_shutdown(void);
+
 void hotkey_manager_end(void)
 {
     pthread_mutex_lock(&hotkey_manager.lock);
     hotkey_manager.lifecycle_started = false;
     pthread_mutex_unlock(&hotkey_manager.lock);
+    hotkey_cheat_sheet_shutdown();
     (void)hotkey_manager_reconcile_event_tap();
 }
 
@@ -690,6 +738,9 @@ void hotkey_action_job_destroy(void *context)
 {
     free(context);
 }
+
+#include "hotkey_inspector.m"
+#include "hotkey_cheat_sheet.m"
 
 static EVENT_HANDLER(HOTKEY_MODE_CHANGED)
 {

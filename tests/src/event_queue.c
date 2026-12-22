@@ -799,6 +799,15 @@ static char *topology_fixture_owned_string(const char *value)
     return copy;
 }
 
+#define TOPOLOGY_FIXTURE_DISPLAY_UUID "00000000-0000-0000-0000-000000000007"
+
+static CFUUIDRef topology_fixture_label_uuid(uint32_t did)
+{
+    if (did == 7) return CFUUIDCreateFromString(NULL, CFSTR(TOPOLOGY_FIXTURE_DISPLAY_UUID));
+    if (did == 8) return CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000008"));
+    return NULL;
+}
+
 static struct declarative_space_identity topology_fixture_identity(uint64_t sid, const char *uuid,
                                                                     int ordinal)
 {
@@ -807,7 +816,7 @@ static struct declarative_space_identity topology_fixture_identity(uint64_t sid,
         .sid = sid, .kind = sid == 30 ? 1 : 0, .mission_control_ordinal = ordinal
     };
     memcpy(identity.uuid, uuid, strlen(uuid) + 1);
-    memcpy(identity.parent_display_uuid, "display-7", sizeof("display-7"));
+    memcpy(identity.parent_display_uuid, TOPOLOGY_FIXTURE_DISPLAY_UUID, sizeof(TOPOLOGY_FIXTURE_DISPLAY_UUID));
     identity.fingerprint = declarative_space_identity_fingerprint(&identity);
     return identity;
 }
@@ -839,7 +848,7 @@ static enum declarative_topology_result topology_fixture_capture(
         return DECLARATIVE_TOPOLOGY_RESOURCE;
     }
     out->displays[0] = (struct declarative_topology_display) {
-        .did = 7, .uuid = topology_fixture_owned_string("display-7"),
+        .did = 7, .uuid = topology_fixture_owned_string(TOPOLOGY_FIXTURE_DISPLAY_UUID),
         .bounds = CGRectMake(topology_fixture_capture_mismatch == 2 && capture == 2 ? 100 : 0,
                              0, 1000, 800), .managed_ordinal = 0
     };
@@ -863,6 +872,8 @@ static enum declarative_topology_result topology_fixture_capture(
     out->fingerprint = declarative_topology_fingerprint(out);
     return DECLARATIVE_TOPOLOGY_OK;
 }
+
+#undef TOPOLOGY_FIXTURE_DISPLAY_UUID
 
 static CFStringRef topology_fixture_uuid(uint64_t sid)
 {
@@ -973,8 +984,9 @@ TEST_FUNC(event_loop_topology_recovery_is_transactional_complete_and_retryable, 
     table_add(&g_window_manager.managed_window, &removed_wid, stale_labeled);
     space_manager_set_label_for_space(&g_space_manager, 10, strdup("kept"));
     space_manager_set_label_for_space(&g_space_manager, 99, strdup("stale"));
-    display_manager_set_label_for_display(&g_display_manager, 7, strdup("kept-display"));
-    display_manager_set_label_for_display(&g_display_manager, 8, strdup("stale-display"));
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("kept-display")), true);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 8, strdup("stale-display")), true);
 
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
@@ -1004,7 +1016,7 @@ TEST_FUNC(event_loop_topology_recovery_is_transactional_complete_and_retryable, 
     size_t view_allocations = legacy_allocation_test_count();
     event_loop_topology_plan_destroy(&baseline_plan, false);
     TEST_CHECK(capture_allocations, 10U);
-    TEST_CHECK(plan_allocations, 6);
+    TEST_CHECK(plan_allocations, 5);
     TEST_CHECK(view_allocations, 2U);
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), capture_outstanding);
     TEST_CHECK(event_loop_topology_outstanding_allocations, 0U);
@@ -1123,6 +1135,7 @@ TEST_FUNC(event_loop_topology_recovery_preserves_identity_through_sid_cycles, {
     view_test_set_platform_ops(&platform);
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
 
     for (int cycle = 2; cycle <= 3; ++cycle) {
         topology_fixture_cycle = 0;
@@ -1157,7 +1170,7 @@ TEST_FUNC(event_loop_topology_recovery_preserves_identity_through_sid_cycles, {
         space_manager_set_label_for_space(&g_space_manager, 10, strdup("label-A"));
         space_manager_set_label_for_space(&g_space_manager, 20, strdup("label-B"));
         if (cycle == 3) space_manager_set_label_for_space(&g_space_manager, 30, strdup("label-C"));
-        display_manager_set_label_for_display(&g_display_manager, 7, strdup("display-identity"));
+        TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("display-identity")), true);
 
         topology_fixture_cycle = cycle;
         __atomic_store_n(&g_event_loop.topology_resync_pending, 1, __ATOMIC_RELEASE);
@@ -1235,7 +1248,8 @@ TEST_FUNC(event_loop_topology_double_capture_uuidless_stability_failures_and_own
     uint32_t wid = 7001;
     table_add(&g_window_manager.managed_window, &wid, views[4]);
     space_manager_set_label_for_space(&g_space_manager, 105, strdup("middle"));
-    display_manager_set_label_for_display(&g_display_manager, 7, strdup("only-display"));
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_label_uuid);
+    TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 7, strdup("only-display")), true);
     event_loop_topology_capture_test = topology_fixture_capture;
     event_loop_topology_postcommit_hook = topology_fixture_postcommit;
     event_loop_topology_retry_test_scheduler = topology_fixture_retry_scheduler;
@@ -1335,6 +1349,277 @@ TEST_FUNC(event_loop_topology_double_capture_uuidless_stability_failures_and_own
     TEST_CHECK(declarative_topology_test_outstanding_allocations(), outstanding_before);
 });
 
+static bool topology_fixture_label_display_renumbered;
+
+static CFUUIDRef topology_fixture_surviving_display_uuid(uint32_t did)
+{
+    return did == (topology_fixture_label_display_renumbered ? 7U : 8U)
+        ? topology_fixture_label_uuid(7) : NULL;
+}
+
+static bool topology_fixture_display_removal_succeeds(void) { return true; }
+
+TEST_FUNC(event_loop_reconfiguration_repairs_surviving_display_label_after_renumbering, {
+    TEST_SAVE(g_space_manager);
+    TEST_SAVE(g_window_manager);
+    TEST_SAVE(g_display_manager);
+    TEST_SAVE(g_event_loop);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(event_loop_display_removal_inventory, topology_fixture_display_removal_succeeds);
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_fixture_postcommit);
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, topology_fixture_surviving_display_uuid);
+    TEST_OVERRIDE(topology_fixture_label_display_renumbered, false);
+    g_space_manager = (struct space_manager) { .layout = VIEW_FLOAT, .current_space_id = 20, .last_space_id = 30 };
+    g_window_manager = (struct window_manager) {0};
+    g_display_manager = (struct display_manager) { .current_display_id = 8, .last_display_id = 8 };
+    g_event_loop = (struct event_loop) {0};
+    table_init(&g_space_manager.view, 23, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
+    struct view *first = topology_fixture_view(20), *second = topology_fixture_view(30);
+    table_add(&g_space_manager.view, &first->sid, first);
+    table_add(&g_space_manager.view, &second->sid, second);
+    for (int screen_notification = 0; screen_notification < 2; ++screen_notification) {
+        topology_fixture_label_display_renumbered = false;
+        TEST_CHECK(display_manager_set_label_for_display(&g_display_manager, 8, strdup("surviving")), true);
+        TEST_CHECK(display_manager_get_display_for_label(&g_display_manager, "surviving") != NULL, true);
+
+        /* A detaches unlabeled; B gets a new DID with both SIDs unchanged. */
+        topology_fixture_label_display_renumbered = true;
+        TEST_CHECK(display_manager_get_display_for_label(&g_display_manager, "surviving"), NULL);
+        if (screen_notification) EVENT_HANDLER_CONFIGURATION_RECONCILE(NULL, 0);
+        else EVENT_HANDLER_DISPLAY_REMOVED((void *)(uintptr_t) 9, 0);
+        TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+        TEST_CHECK(event_loop_consume_topology_resync(&g_event_loop), true);
+        struct display_label *label = display_manager_get_display_for_label(&g_display_manager, "surviving");
+        TEST_CHECK(label && label->did == 7, true);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), first);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 30), second);
+    }
+    EVENT_HANDLER_CONFIGURATION_RECONCILE(NULL, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 0U);
+
+    table_for (struct view *view, g_space_manager.view, { view_destroy(view); legacy_allocation_free(view); })
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    for (int i = 0; i < buf_len(g_display_manager.labels); ++i) free(g_display_manager.labels[i].label);
+    buf_free(g_display_manager.labels);
+});
+
+static void topology_fixture_skip_view_update(struct view *view, void *context) {}
+
+static CFStringRef topology_fixture_unresolved_uuid(uint64_t sid) { return NULL; }
+
+static int topology_early_inventories;
+static bool topology_fixture_early_inventory(struct space_manager *sm)
+{
+    ++topology_early_inventories;
+    return false;
+}
+
+static bool topology_fixture_early_removal(void)
+{
+    return topology_fixture_early_inventory(&g_space_manager);
+}
+
+TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_lifecycle_view, {
+    TEST_SAVE(g_space_manager);
+    TEST_SAVE(g_window_manager);
+    TEST_SAVE(g_display_manager);
+    TEST_SAVE(g_event_loop);
+    TEST_OVERRIDE(event_loop_test_space_type, topology_fixture_space_type);
+    TEST_OVERRIDE(event_loop_test_copy_space_uuid, topology_fixture_uuid);
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_fixture_postcommit);
+    struct view_test_platform_ops platform = {
+        .copy_space_uuid = topology_fixture_view_uuid,
+        .space_is_user = topology_fixture_view_user,
+        .update_windows = topology_fixture_skip_view_update
+    };
+    view_test_set_platform_ops(&platform);
+    g_space_manager = (struct space_manager) { .layout = VIEW_BSP, .current_space_id = 10, .last_space_id = 10 };
+    g_window_manager = (struct window_manager) { .purify_mode = PURIFY_DISABLED };
+    g_display_manager = (struct display_manager) { .current_display_id = 7, .last_display_id = 7 };
+    g_event_loop = (struct event_loop) {0};
+    table_init(&g_space_manager.view, 23, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 23, hash_wm, compare_wm);
+
+    uint32_t wid = 1234, conflicting_wid = 5678;
+    struct view *original = topology_fixture_view(10);
+    struct window_node *original_root = original->root;
+    original->layout = VIEW_BSP;
+    original->root->window_count = 1;
+    original->root->window_list[0] = original->root->window_order[0] = wid;
+    original->top_padding = 37;
+    original->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_SPACE, .value.integer = 37
+    };
+    table_add(&g_space_manager.view, &original->sid, original);
+    table_add(&g_window_manager.managed_window, &wid, original);
+    TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 10, strdup("original-space")), true);
+
+    /* Creation is delivered before the display topology has been repaired. */
+    EVENT_HANDLER_SLS_SPACE_CREATED((void *)(uintptr_t) 20, 0);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+
+    /* Both notifications can be queued ahead of the reserved repair. Don't
+     * create a second view or give either inventory a chance to fill it. */
+    TEST_OVERRIDE(space_manager_test_active_space_id, 20);
+    TEST_OVERRIDE(event_loop_refresh_space_inventory, topology_fixture_early_inventory);
+    TEST_OVERRIDE(event_loop_display_removal_inventory, topology_fixture_early_removal);
+    TEST_OVERRIDE(topology_early_inventories, 0);
+    TEST_OVERRIDE(g_window_manager.menubar_opacity, 1.0f);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_SHOW);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_SPACE_CHANGED], NULL);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_DISPLAY_REMOVED], NULL);
+    TEST_SAVE(g_pending_space_gesture);
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    EVENT_HANDLER_DISPLAY_REMOVED((void *)(uintptr_t) 9, 0);
+    /* The Space change can also be the first notification received. */
+    g_event_loop.topology_resync_pending = 0;
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(topology_early_inventories, 0);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), original);
+
+    /* WindowServer may not yet have a UUID when this event arrives. */
+    g_event_loop.topology_resync_pending = 0;
+    event_loop_test_copy_space_uuid = topology_fixture_unresolved_uuid;
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    event_loop_test_copy_space_uuid = topology_fixture_uuid;
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(topology_early_inventories, 0);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
+
+    /* A different inventory path may already have created a placeholder. */
+    struct view *provisional = space_manager_find_view(&g_space_manager, 20);
+    TEST_CHECK(provisional != NULL, true);
+    if (provisional) {
+        g_event_loop.topology_resync_pending = 0;
+        event_loop_test_copy_space_uuid = topology_fixture_unresolved_uuid;
+        CFStringRef known_uuid = provisional->uuid;
+        provisional->uuid = NULL;
+        EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+        TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+        TEST_CHECK(topology_early_inventories, 0);
+        provisional->uuid = known_uuid;
+        event_loop_test_copy_space_uuid = topology_fixture_uuid;
+        struct bucket **view_buckets = g_space_manager.view.buckets;
+        struct bucket **managed_buckets = g_window_manager.managed_window.buckets;
+        TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 20, strdup("conflict")), true);
+        TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+        TEST_CHECK(g_space_manager.view.buckets, view_buckets);
+        TEST_CHECK(space_manager_get_label_for_space(&g_space_manager, 20) != NULL, true);
+        space_manager_remove_label_for_space(&g_space_manager, 20);
+        table_add(&g_window_manager.managed_window, &conflicting_wid, provisional);
+        TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+        TEST_CHECK(g_window_manager.managed_window.buckets, managed_buckets);
+        TEST_CHECK(table_find(&g_window_manager.managed_window, &conflicting_wid), provisional);
+        table_remove(&g_window_manager.managed_window, &conflicting_wid);
+        provisional->declarative_identity = topology_fixture_identity(20, "space-A", 0);
+        TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+        TEST_CHECK(g_space_manager.view.buckets, view_buckets);
+        provisional->declarative_identity = (struct declarative_space_identity) {0};
+        provisional->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING] = original->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING];
+        TEST_CHECK(event_loop_recover_topology(&g_event_loop), false);
+        provisional->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING] = (struct declarative_runtime_cell) {0};
+        /* Bounds can be unavailable when the provisional BSP view is born. */
+        view_defer_bsp_geometry(provisional);
+    }
+
+    /* The event loop drains queued events before running topology repair, so
+     * destruction of the retired SID can arrive in the same batch. */
+    EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 10, 0);
+    struct view *retained = space_manager_lookup_view(&g_space_manager, 10);
+    TEST_CHECK(retained, original);
+    if (retained == original) {
+        TEST_CHECK(event_loop_consume_topology_resync(&g_event_loop), true);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 10), NULL);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), original);
+        TEST_CHECK(original->root, original_root);
+        TEST_CHECK(original->top_padding, 37);
+        TEST_CHECK(original->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].present, true);
+        TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), original);
+        struct space_label *label = space_manager_get_label_for_space(&g_space_manager, 20);
+        TEST_CHECK(label && strcmp(label->label, "original-space") == 0, true);
+        TEST_CHECK(g_space_manager.current_space_id, 20ULL);
+        TEST_CHECK(g_space_manager.last_space_id, 20ULL);
+
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 30) != NULL, true);
+        EVENT_HANDLER_SLS_SPACE_DESTROYED((void *)(uintptr_t) 30, 0);
+        TEST_CHECK(space_manager_lookup_view(&g_space_manager, 30), NULL);
+        TEST_CHECK(g_event_loop.topology_resync_pending, 0U);
+    }
+
+    table_for (struct view *view, g_space_manager.view, { view_destroy(view); legacy_allocation_free(view); })
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_window_manager.window);
+    while (buf_len(g_space_manager.labels)) space_manager_remove_label_for_space(&g_space_manager, g_space_manager.labels[0].sid);
+    buf_free(g_space_manager.labels);
+    view_test_set_platform_ops(NULL);
+});
+
+static bool topology_track_visible(uint64_t sid, void *context) { return sid == 20; }
+
+static void topology_track_update(struct view *view, void *context)
+{
+    view->root->area = (struct area) {0, 0, 1000, 800};
+    view_update_tracks(view, &g_space_manager.tracks);
+}
+
+static void topology_track_flush(struct window_node *root, void *context)
+{
+    ++*(int *)context;
+}
+
+static void topology_track_inventory(void)
+{
+    struct view *view = space_manager_lookup_view(&g_space_manager, 20);
+    uint32_t same_inventory[] = { 1234, 5678 };
+    if (view) window_manager_reconcile_windows_on_space(&g_window_manager, view, same_inventory, 2, true);
+}
+
+TEST_FUNC(event_loop_topology_reflows_clean_tracks_after_display_bounds_change, {
+    TEST_OVERRIDE(g_space_manager, ((struct space_manager) { .current_space_id = 10 }));
+    TEST_OVERRIDE(g_window_manager, ((struct window_manager) { .purify_mode = PURIFY_DISABLED }));
+    TEST_OVERRIDE(g_display_manager, ((struct display_manager) { .current_display_id = 7 }));
+    TEST_OVERRIDE(g_event_loop, ((struct event_loop) {0}));
+    TEST_OVERRIDE(event_loop_topology_capture_test, topology_fixture_capture);
+    TEST_OVERRIDE(event_loop_topology_postcommit_hook, topology_track_inventory);
+    int flushes = 0;
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .space_is_visible = topology_track_visible, .update_windows = topology_track_update,
+        .flush_windows = topology_track_flush, .context = &flushes
+    }));
+    table_init(&g_space_manager.view, 23, hash_view, compare_view);
+    table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 23, hash_wm, compare_wm);
+    struct view *original = topology_fixture_view(10);
+    original->layout = VIEW_COLUMNS;
+    original->flags = VIEW_IS_VALID;
+    *original->root = (struct window_node) { .area = { 0, 0, 600, 400 }, .window_count = 2,
+        .window_list = { 1234, 5678 }, .window_order = { 5678, 1234 } };
+    view_update_tracks(original, &g_space_manager.tracks);
+    table_add(&g_space_manager.view, &original->sid, original);
+    for (int i = 0; i < 2; ++i) table_add(&g_window_manager.managed_window, &original->root->window_list[i], original);
+    TEST_CHECK(original->root->window_area[0].w, 300.0f);
+    TEST_CHECK(event_loop_recover_topology(&g_event_loop), true);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), original);
+    TEST_CHECK(original->root->window_area[0].w, 500.0f);
+    TEST_CHECK(original->root->window_order[0], 5678U);
+    TEST_CHECK(flushes, 1);
+    topology_track_inventory();
+    TEST_CHECK(flushes, 1);
+    table_for (struct view *owned, g_space_manager.view, { view_destroy(owned); legacy_allocation_free(owned); })
+    table_free(&g_space_manager.view);
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_window_manager.window);
+});
+
 TEST_FUNC(event_loop_accepted_space_creation_failure_reserves_and_recovers_topology, {
     TEST_SAVE(g_space_manager);
     TEST_SAVE(g_window_manager);
@@ -1354,6 +1639,7 @@ TEST_FUNC(event_loop_accepted_space_creation_failure_reserves_and_recovers_topol
     table_init(&g_window_manager.managed_window, 23, hash_wm, compare_wm);
     table_init(&g_window_manager.window, 23, hash_wm, compare_wm);
     event_loop_test_space_type = topology_fixture_space_type;
+    TEST_OVERRIDE(event_loop_test_copy_space_uuid, topology_fixture_uuid);
 
     table_test_fail_allocation_after(0);
     EVENT_HANDLER_SLS_SPACE_CREATED((void *)(uintptr_t) 20, 0);
