@@ -371,7 +371,7 @@ static inline bool window_node_is_intermediate(struct window_node *node)
     return node->parent != NULL;
 }
 
-static inline bool window_node_is_leaf(struct window_node *node)
+static inline bool window_node_is_leaf(const struct window_node *node)
 {
     return node->left == NULL && node->right == NULL;
 }
@@ -557,6 +557,174 @@ static bool window_node_split_prepared(struct view *view, struct window_node *no
 
     area_make_pair_for_node(view, node);
     return true;
+}
+
+static bool view_bsp_fit_has_area(struct area area)
+{
+    return isfinite(area.x) && isfinite(area.y) && isfinite(area.w) && isfinite(area.h) &&
+           area.w > 0.0f && area.h > 0.0f;
+}
+
+static CGSize view_bsp_fit_minimum(const struct window *window, const struct view_bsp_fit_options *options)
+{
+    CGSize minimum = options->minimum, native;
+    if (window && window_constraints_bsp_minimum(&window->constraints, window->frame.size, options->now, &native)) {
+        minimum.width = fmax(minimum.width, native.width);
+        minimum.height = fmax(minimum.height, native.height);
+    }
+    return minimum;
+}
+
+static CGSize view_bsp_fit_leaf_minimum(const struct window_node *leaf, const struct view_bsp_fit_options *options)
+{
+    CGSize minimum = options->minimum;
+    if (!options->find_window) return minimum;
+    for (int i = 0; i < leaf->window_count; ++i) {
+        const struct window *window = options->find_window(options->context, leaf->window_list[i]);
+        CGSize member = view_bsp_fit_minimum(window, options);
+        minimum.width = fmax(minimum.width, member.width);
+        minimum.height = fmax(minimum.height, member.height);
+    }
+    return minimum;
+}
+
+static bool view_bsp_fit_area_meets_minimum(struct area area, CGSize minimum)
+{
+    return view_bsp_fit_has_area(area) && area.w >= minimum.width && area.h >= minimum.height;
+}
+
+struct view_bsp_fit_split
+{
+    const struct window_node *leaf;
+    enum window_node_split orientation;
+    const struct view_bsp_fit_options *options;
+};
+
+static enum window_node_split view_bsp_fit_orientation(const struct window_node *node, struct area area,
+                                                        const struct view_bsp_fit_options *options)
+{
+    if (node->split == SPLIT_Y || node->split == SPLIT_X) return node->split;
+    if (options->split_type == SPLIT_Y || options->split_type == SPLIT_X) return options->split_type;
+    return area.w >= area.h ? SPLIT_Y : SPLIT_X;
+}
+
+/* On an enabled axis, each split contributes one net stop to its subtree:
+ * two child contributions minus one at the split itself (window_node_balance). */
+static size_t view_bsp_fit_axis_count(const struct window_node *node, enum window_node_split axis,
+                                      const struct view_bsp_fit_split *insertion)
+{
+    if (node == insertion->leaf) return insertion->orientation == axis;
+    if (window_node_is_leaf(node)) return 0;
+    return (node->split == axis) + view_bsp_fit_axis_count(node->left, axis, insertion) +
+                                 view_bsp_fit_axis_count(node->right, axis, insertion);
+}
+
+static void view_bsp_fit_pair(const struct window_node *node, struct area area,
+                              const struct view_bsp_fit_split *insertion,
+                              struct area *left, struct area *right)
+{
+    const struct view_bsp_fit_options *options = insertion->options;
+    bool target = node == insertion->leaf;
+    enum window_node_split split = target ? insertion->orientation : view_bsp_fit_orientation(node, area, options);
+    float ratio = node->ratio;
+    if (insertion->leaf && (options->auto_balance & split)) {
+        if (target) {
+            ratio = 0.5f;
+        } else {
+            size_t left_count = 1 + view_bsp_fit_axis_count(node->left, split, insertion);
+            size_t right_count = 1 + view_bsp_fit_axis_count(node->right, split, insertion);
+            ratio = (float) left_count / (float) (left_count + right_count);
+        }
+    }
+    if (!in_range_ii(ratio, 0.1f, 0.9f)) ratio = options->split_ratio;
+    area_split_pair(split, options->gap, ratio, &area, left, right);
+}
+
+static struct area view_bsp_fit_projected_area(const struct window_node *node, const struct view_bsp_fit_split *insertion)
+{
+    if (!node->parent) return insertion->options->root_area;
+    struct area parent = view_bsp_fit_projected_area(node->parent, insertion), left, right;
+    view_bsp_fit_pair(node->parent, parent, insertion, &left, &right);
+    return node == node->parent->left ? left : right;
+}
+
+static bool view_bsp_fit_preserves_other_leaves(const struct window_node *node, struct area area, struct area before,
+                                                const struct view_bsp_fit_split *insertion)
+{
+    if (node == insertion->leaf) return true;
+    if (!node->left) {
+        bool shrank_width = area.w < before.w;
+        bool shrank_height = area.h < before.h;
+        if (!shrank_width && !shrank_height) return true;
+        CGSize minimum = view_bsp_fit_leaf_minimum(node, insertion->options);
+        /* Do not let an unrelated, already undersized tile block progress
+         * unless this insertion would make that axis smaller still. */
+        return (!shrank_width || (area.w > 0.0f && area.w >= minimum.width)) &&
+               (!shrank_height || (area.h > 0.0f && area.h >= minimum.height));
+    }
+    struct area left, right, old_left, old_right;
+    const struct view_bsp_fit_split unchanged = { .options = insertion->options };
+    view_bsp_fit_pair(node, area, insertion, &left, &right);
+    view_bsp_fit_pair(node, before, &unchanged, &old_left, &old_right);
+    return view_bsp_fit_preserves_other_leaves(node->left, left, old_left, insertion) &&
+           view_bsp_fit_preserves_other_leaves(node->right, right, old_right, insertion);
+}
+
+static enum window_node_split view_bsp_fit_try_split(const struct window_node *root, const struct window_node *leaf,
+                                                     CGSize incoming, const struct view_bsp_fit_options *options)
+{
+    struct view_bsp_fit_split insertion = { .options = options };
+    struct area current = view_bsp_fit_projected_area(leaf, &insertion);
+    enum window_node_split preferred = view_bsp_fit_orientation(leaf, current, options);
+    insertion.leaf = leaf;
+    CGSize existing = view_bsp_fit_leaf_minimum(leaf, options);
+    enum window_node_child placement = leaf->child != CHILD_NONE ? leaf->child : options->placement;
+    for (int i = 0; i < 2; ++i) {
+        insertion.orientation = !i ? preferred : preferred == SPLIT_Y ? SPLIT_X : SPLIT_Y;
+        struct area area = view_bsp_fit_projected_area(leaf, &insertion), left, right;
+        view_bsp_fit_pair(leaf, area, &insertion, &left, &right);
+        struct area old_tile = placement == CHILD_SECOND ? left : right;
+        struct area new_tile = placement == CHILD_SECOND ? right : left;
+        if (view_bsp_fit_area_meets_minimum(old_tile, existing) &&
+            view_bsp_fit_area_meets_minimum(new_tile, incoming) &&
+            (!options->auto_balance || view_bsp_fit_preserves_other_leaves(root, options->root_area, options->root_area, &insertion))) {
+            return insertion.orientation;
+        }
+    }
+    return SPLIT_NONE;
+}
+
+struct view_bsp_fit_choice view_bsp_fit_choose(struct window_node *root, struct window_node *preferred,
+                                               const struct window *incoming, const struct view_bsp_fit_options *options)
+{
+    if (!preferred || preferred->insert_dir) return (struct view_bsp_fit_choice) {0};
+    CGSize minimum = view_bsp_fit_minimum(incoming, options);
+    bool has_geometry = view_bsp_fit_has_area(options->root_area);
+    struct window_node *stack = NULL;
+    double stack_shortfall = INFINITY;
+    /* Preferred first, then stable in-order traversal of the other leaves. */
+    for (struct window_node *leaf = preferred; leaf;) {
+        if (leaf->window_count && !leaf->insert_dir) {
+            enum window_node_split split = has_geometry ? view_bsp_fit_try_split(root, leaf, minimum, options) : SPLIT_NONE;
+            if (split != SPLIT_NONE) return (struct view_bsp_fit_choice) { .leaf = leaf, .split = split };
+            if (leaf->window_count < NODE_MAX_WINDOW_COUNT) {
+                const struct view_bsp_fit_split unchanged = { .options = options };
+                struct area area = has_geometry ? view_bsp_fit_projected_area(leaf, &unchanged) : (struct area) {0};
+                CGSize existing = view_bsp_fit_leaf_minimum(leaf, options);
+                double shortfall = view_bsp_fit_has_area(area)
+                    ? fmax(0.0, fmax(minimum.width, existing.width) - area.w) +
+                      fmax(0.0, fmax(minimum.height, existing.height) - area.h) : INFINITY;
+                if (!stack || shortfall < stack_shortfall) {
+                    stack = leaf;
+                    stack_shortfall = shortfall;
+                }
+            }
+        }
+        leaf = leaf == preferred ? window_node_find_first_leaf(root) : window_node_find_next_leaf(leaf);
+        if (leaf == preferred) leaf = window_node_find_next_leaf(leaf);
+    }
+    /* An all-full tree still accepts a legacy split rather than dropping a window. */
+    return (struct view_bsp_fit_choice) { .leaf = stack, .stack = stack != NULL };
 }
 
 bool window_node_split(struct view *view, struct window_node *node, struct window *window)
@@ -1087,6 +1255,31 @@ void view_abort_window_node_insertion(struct view_insertion_plan *plan)
     *plan = (struct view_insertion_plan) {0};
 }
 
+static bool view_prepare_split(struct view_insertion_plan *plan)
+{
+    plan->left = legacy_allocation_calloc(1, sizeof(struct window_node));
+    if (!plan->left) return false;
+    plan->right = legacy_allocation_calloc(1, sizeof(struct window_node));
+    if (!plan->right) {
+        view_abort_window_node_insertion(plan);
+        return false;
+    }
+    return true;
+}
+
+static struct window_node *view_default_insertion_leaf(struct view *view)
+{
+    struct window_node *leaf = NULL;
+    if (g_space_manager.window_insertion_point == INSERT_FOCUSED) {
+        leaf = view_find_window_node(view, g_window_manager.focused_window_id);
+    } else if (g_space_manager.window_insertion_point == INSERT_FIRST) {
+        leaf = window_node_find_first_leaf(view->root);
+    } else if (g_space_manager.window_insertion_point == INSERT_LAST) {
+        leaf = window_node_find_last_leaf(view->root);
+    }
+    return leaf ? leaf : view_find_min_depth_leaf_node(view->root);
+}
+
 bool view_prepare_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan)
 {
     if (!view || !view->root || !window || !plan) return false;
@@ -1103,14 +1296,7 @@ bool view_prepare_window_node_insertion(struct view *view, struct window *window
     struct window_node *leaf = target ? view_find_window_node(view, target) : NULL;
     if (leaf && leaf->insert_dir == STACK) return leaf->window_count < NODE_MAX_WINDOW_COUNT;
 
-    plan->left = legacy_allocation_calloc(1, sizeof(struct window_node));
-    if (!plan->left) return false;
-    plan->right = legacy_allocation_calloc(1, sizeof(struct window_node));
-    if (!plan->right) {
-        view_abort_window_node_insertion(plan);
-        return false;
-    }
-    return true;
+    return view_prepare_split(plan);
 }
 
 struct window_node *view_commit_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan)
@@ -1152,17 +1338,7 @@ struct window_node *view_commit_window_node_insertion(struct view *view, struct 
             }
         }
 
-        if (!leaf) {
-            if (g_space_manager.window_insertion_point == INSERT_FOCUSED) {
-                leaf = view_find_window_node(view, g_window_manager.focused_window_id);
-            } else if (g_space_manager.window_insertion_point == INSERT_FIRST) {
-                leaf = window_node_find_first_leaf(view->root);
-            } else if (g_space_manager.window_insertion_point == INSERT_LAST) {
-                leaf = window_node_find_last_leaf(view->root);
-            }
-
-            if (!leaf) leaf = view_find_min_depth_leaf_node(view->root);
-        }
+        if (!leaf) leaf = view_default_insertion_leaf(view);
 
         if (was_single && window_node_uses_auto_split(view, leaf)) {
             view_restore_single_window_root_for_auto_split(view);
@@ -1205,6 +1381,89 @@ struct window_node *view_add_window_node_with_insertion_point(struct view *view,
     struct window_node *node = view_commit_window_node_insertion(view, window, insertion_point, &plan);
     view_abort_window_node_insertion(&plan);
     return node;
+}
+
+struct area view_padded_area(CGRect bounds, int left, int right, int top, int bottom)
+{
+    struct area area = area_from_cgrect(bounds);
+    area.x += left;
+    area.y += top;
+    area.w = fmaxf(0.0f, area.w - view_padding_sum(left, right));
+    area.h = fmaxf(0.0f, area.h - view_padding_sum(top, bottom));
+    return area;
+}
+
+static struct area view_layout_area(struct view *view, CGRect bounds)
+{
+    return view_check_flag(view, VIEW_ENABLE_PADDING)
+         ? view_padded_area(bounds, view->left_padding, view->right_padding, view->top_padding, view->bottom_padding)
+         : view_padded_area(bounds, 0, 0, 0, 0);
+}
+
+static struct area view_bsp_root_area(struct view *view)
+{
+#ifdef TESTS
+    if (view_test_platform_ops.bsp_root_area) return view_test_platform_ops.bsp_root_area(view, view_test_platform_ops.context);
+#endif
+    uint32_t did = space_display_id(view->sid);
+    return did ? view_layout_area(view, display_bounds_constrained(did, false)) : (struct area) {0};
+}
+
+static const struct window *view_bsp_fit_find_window(void *context, uint32_t wid)
+{
+    (void) context;
+    return window_manager_find_window(&g_window_manager, wid);
+}
+
+struct window_node *view_add_window_node_automatically(struct view *view, struct window *window, uint32_t hint,
+                                                       const struct space_manager *sm)
+{
+    if (!view || !view->root || !window || !sm) return NULL;
+    if (sm->split_overflow != SPLIT_OVERFLOW_STACK || view->layout != VIEW_BSP ||
+        (!window_node_is_occupied(view->root) && window_node_is_leaf(view->root))) {
+        return view_add_window_node_with_insertion_point(view, window, hint);
+    }
+
+    struct window_node *explicit_leaf = view->insertion_point ? view_find_window_node(view, view->insertion_point) : NULL;
+    if (explicit_leaf && explicit_leaf->insert_dir) return view_add_window_node_with_insertion_point(view, window, 0);
+    struct window_node *preferred = hint ? view_find_window_node(view, hint) : explicit_leaf;
+    if (!preferred) preferred = view_default_insertion_leaf(view);
+    if (!preferred || preferred->insert_dir) return view_add_window_node_with_insertion_point(view, window, hint);
+
+    struct view_bsp_fit_options options = {
+        .root_area = view_bsp_root_area(view),
+        .minimum = CGSizeMake(sm->minimum_tile_width, sm->minimum_tile_height),
+        .split_type = view->split_type != SPLIT_NONE ? view->split_type : g_space_manager.split_type,
+        .placement = g_space_manager.window_placement,
+        .split_ratio = view->split_ratio,
+        .auto_balance = view->auto_balance,
+        .gap = window_node_get_gap(view),
+        .now = window_constraints_now(),
+        .find_window = view_bsp_fit_find_window
+    };
+    struct view_bsp_fit_choice choice = view_bsp_fit_choose(view->root, preferred, window, &options);
+    if (!choice.leaf) return view_add_window_node_with_insertion_point(view, window, hint);
+
+    if (choice.stack) {
+        if (!view_stack_window_node(choice.leaf, window)) return NULL;
+    } else {
+        struct view_insertion_plan split_nodes = {0};
+        if (!view_prepare_split(&split_nodes)) return NULL;
+        choice.leaf->split = choice.split;
+        window_node_split_prepared(view, choice.leaf, window, split_nodes.left, split_nodes.right);
+        if (view->auto_balance != SPLIT_NONE) window_node_balance(view->root, view->auto_balance);
+    }
+    if (!hint) view->insertion_point = 0;
+    view_clear_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
+    if (view_bsp_fit_has_area(options.root_area)) {
+        view->root->area = options.root_area;
+        window_node_update(view, view->root);
+        view_set_flag(view, VIEW_IS_VALID);
+    } else {
+        view_clear_flag(view, VIEW_IS_VALID);
+    }
+    view_set_flag(view, VIEW_IS_DIRTY);
+    return view->root;
 }
 
 uint32_t *view_find_window_list(struct view *view, int *window_count)
@@ -1493,17 +1752,7 @@ void view_update(struct view *view)
 #endif
         uint32_t did = space_display_id(view->sid);
         CGRect frame = display_bounds_constrained(did, false);
-        view->root->area = area_from_cgrect(frame);
-
-        if (view_check_flag(view, VIEW_ENABLE_PADDING)) {
-            view->root->area.x += view->left_padding;
-            view->root->area.w -= view_padding_sum(view->left_padding, view->right_padding);
-            view->root->area.y += view->top_padding;
-            view->root->area.h -= view_padding_sum(view->top_padding, view->bottom_padding);
-        }
-
-        view->root->area.w = fmaxf(0.0f, view->root->area.w);
-        view->root->area.h = fmaxf(0.0f, view->root->area.h);
+        view->root->area = view_layout_area(view, frame);
 
         if (view_layout_is_accordion(view->layout)) {
             float min_x = frame.origin.x, max_x = CGRectGetMaxX(frame);

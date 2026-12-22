@@ -51,5 +51,8 @@ void window_constraints_invalidate(struct window_constraints *constraints);
 bool window_constraints_has_limits(const struct window_constraints *constraints);
 bool window_constraints_has_current(const struct window_constraints *constraints);
 bool window_constraints_has_ax_corroboration(const struct window_constraints *constraints);
+uint64_t window_constraints_now(void);
+bool window_constraints_bsp_minimum(const struct window_constraints *constraints,
+                                    CGSize frame_size, uint64_t now, CGSize *minimum);
 
 #endif

@@ -53,6 +53,7 @@ struct area
 };
 
 struct window;
+struct space_manager;
 struct window_capture
 {
     struct window *window;
@@ -324,6 +325,30 @@ void window_node_capture_windows(struct window_node *node, struct window_capture
 struct window_node *view_find_window_node_in_direction(struct view *view, struct window_node *source, int direction);
 struct window_node *view_find_window_node(struct view *view, uint32_t window_id);
 bool view_stack_window_node(struct window_node *node, struct window *window);
+struct view_bsp_fit_options
+{
+    struct area root_area; /* full padded area, before single-window width limits */
+    CGSize minimum;
+    enum window_node_split split_type;
+    enum window_node_child placement;
+    float split_ratio;
+    uint32_t auto_balance;
+    int gap;
+    uint64_t now;
+    const struct window *(*find_window)(void *context, uint32_t wid);
+    void *context;
+};
+struct view_bsp_fit_choice
+{
+    struct window_node *leaf;
+    enum window_node_split split; /* SPLIT_NONE when stacking or using the legacy insertion. */
+    bool stack;
+};
+struct view_bsp_fit_choice view_bsp_fit_choose(struct window_node *root, struct window_node *preferred,
+                                               const struct window *incoming, const struct view_bsp_fit_options *options);
+struct area view_padded_area(CGRect bounds, int left, int right, int top, int bottom);
+struct window_node *view_add_window_node_automatically(struct view *view, struct window *window, uint32_t hint,
+                                                       const struct space_manager *sm);
 struct view_insertion_plan
 {
     struct window_node *left;
@@ -366,6 +391,7 @@ struct view_test_platform_ops
     void (*node_flush_observer)(struct window_node *node, void *context);
     bool (*feedback_show_observer)(struct window_node *node, void *context);
     bool (*feedback_destroy_observer)(struct window_node *node, void *context);
+    struct area (*bsp_root_area)(struct view *view, void *context);
 };
 void view_test_set_platform_ops(const struct view_test_platform_ops *ops);
 #endif

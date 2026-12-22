@@ -818,12 +818,14 @@ struct view *space_manager_tile_window_on_space_with_insertion_point(struct spac
     struct view *view = space_manager_find_view(sm, sid);
     if (!view || view->layout == VIEW_FLOAT) return view;
 
-    window_manager_adjust_layer(window, LAYER_BELOW);
-    struct window_node *node = view_add_window_node_with_insertion_point(view, window, insertion_point);
+    bool fit = view->layout == VIEW_BSP && sm->split_overflow == SPLIT_OVERFLOW_STACK;
+    if (!fit) window_manager_adjust_layer(window, LAYER_BELOW);
+    struct window_node *node = view_add_window_node_automatically(view, window, insertion_point, sm);
     if (!node) {
-        window_manager_adjust_layer(window, LAYER_NORMAL);
+        if (!fit) window_manager_adjust_layer(window, LAYER_NORMAL);
         return NULL;
     }
+    if (fit) window_manager_adjust_layer(window, LAYER_BELOW);
 
     return view;
 }
@@ -837,7 +839,11 @@ void space_manager_flush_tiled_window(struct view *view, struct window *window)
         view_update(view);
         view_flush(view);
     } else if (view_space_is_visible(view->sid)) {
-        window_node_flush(node);
+        if (view->layout == VIEW_BSP && g_space_manager.split_overflow == SPLIT_OVERFLOW_STACK && view_is_dirty(view)) {
+            view_flush(view);
+        } else {
+            window_node_flush(node);
+        }
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
