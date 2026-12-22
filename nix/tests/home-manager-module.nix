@@ -99,6 +99,7 @@ let
 
   locallySignedHead = mkHome {
     programs.yabai = {
+      settings = lib.mkForce null;
       install.localSigning = {
         bundleIdentifier = "com.example.yabai.local-development";
         identity = "Developer ID Application: Example (TEAMID1234)";
@@ -114,7 +115,10 @@ let
 
   ensuredSpaces = mkHome {
     programs.yabai = {
-      service.enable = true;
+      service = {
+        enable = true;
+        executable = stableExecutable;
+      };
       spaces.ensureCount = 9;
     };
   };
@@ -307,6 +311,130 @@ pkgs.runCommand "yabai-home-manager-module-eval" { } ''
   YABAI_SPACE_TEST_STATE="$state" YABAI_SPACE_TEST_RELOAD="$reload" "$activation"
   test "$(cat "$state")" = 10
   test ! -e "$reload"
+
+  # Exercise the generated service activation without touching any real app,
+  # signing tool, keychain, or LaunchAgent.
+  fixture="$TMPDIR/yabai-local-signing"
+  mkdir -p "$fixture/Yabai.app/Contents/MacOS" "$fixture/state"
+  touch "$fixture/Yabai.app/Contents/Info.plist" "$fixture/Yabai.app/Contents/MacOS/yabai"
+  chmod +x "$fixture/Yabai.app/Contents/MacOS/yabai"
+  printf 'desired plist\n' > "$fixture/desired.plist"
+  printf 'stable trigger\n' > "$fixture/desired-trigger"
+  cp "$fixture/desired.plist" "$fixture/agent.plist"
+  cp "$fixture/desired.plist" "$fixture/state/applied.plist"
+  cp "$fixture/desired-trigger" "$fixture/state/applied-trigger"
+
+  activation="$fixture/activation"
+  {
+    printf '#!${pkgs.bash}/bin/bash\n'
+    cat <<'SH'
+  set -euo pipefail
+  fixture=$1
+  run() { "$@"; }
+  errorEcho() { printf '%s\n' "$*" >&2; }
+  mock_security() { printf '1) MOCK_ID "%s"\n' "$local_signing_identity"; }
+  mock_plistbuddy() { printf '%s\n' "$local_signing_identifier"; }
+  mock_plutil() {
+    case "$*" in
+      '-extract NSAppleEventsUsageDescription raw -expect string '*) echo 'Test Apple Events purpose' ;;
+      '-convert json -o - -') cat ;;
+      '-convert json -o - '*) echo '{"com.apple.security.automation.apple-events":true}' ;;
+      *) return 64 ;;
+    esac
+  }
+  mock_codesign() {
+    case "$1" in
+      --force)
+        echo sign >> "$fixture/events"
+        if [ "''${MOCK_SIGNING_MISSING_ENTITLEMENT:-0}" -eq 0 ]; then
+          printf '%s\n' "$required_entitlements" > "$fixture/signed-entitlements"
+        fi
+        ;;
+      --verify)
+        case "$*" in
+          *--deep*--verbose=4*) echo verify-bundle >> "$fixture/events" ;;
+          *--verbose=4*) echo verify-executable >> "$fixture/events" ;;
+        esac
+        ;;
+      --display) cat "$fixture/signed-entitlements" ;;
+      *) return 64 ;;
+    esac
+  }
+  mock_lsregister() { echo register >> "$fixture/events"; }
+  mock_launchctl() {
+    case "$1" in
+      print|enable) ;;
+      kickstart) test "$*" = "kickstart -k $service_target"; echo kickstart >> "$fixture/events" ;;
+      bootout|bootstrap) echo "$1" >> "$fixture/events" ;;
+      *) return 64 ;;
+    esac
+  }
+  SH
+    sed \
+      -e 's|^desired_plist=.*$|desired_plist="$fixture/desired.plist"|' \
+      -e 's|^desired_trigger=.*$|desired_trigger="$fixture/desired-trigger"|' \
+      -e 's|^service_executable=.*$|service_executable="$fixture/Yabai.app/Contents/MacOS/yabai"|' \
+      -e 's|^service_application=.*$|service_application="$fixture/Yabai.app"|' \
+      -e 's|^destination=.*$|destination="$fixture/agent.plist"|' \
+      -e 's|^state_directory=.*$|state_directory="$fixture/state"|' \
+      -e 's|/usr/bin/security|mock_security|g' \
+      -e 's|/usr/libexec/PlistBuddy|mock_plistbuddy|g' \
+      -e 's|/usr/bin/plutil|mock_plutil|g' \
+      -e 's|/usr/bin/codesign|mock_codesign|g' \
+      -e 's|/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister|mock_lsregister|g' \
+      -e 's|/bin/launchctl|mock_launchctl|g' <<'ACTIVATION'
+  ${builtins.unsafeDiscardStringContext locallySignedActivation}
+  ACTIVATION
+  } > "$activation"
+  if grep -Eq '/(launchctl|codesign|security|PlistBuddy|plutil|lsregister)([[:space:]]|$)|/Users/yabai-test' "$activation"; then
+    echo 'Refusing to run the activation fixture with unmocked commands or paths.' >&2
+    exit 1
+  fi
+  chmod +x "$activation"
+  ${pkgs.bash}/bin/bash -n "$activation"
+
+  expect_signing_events() {
+    local description=$1 event
+    shift
+    if ! diff -u <(for event; do printf '%s\n' "$event"; done) "$fixture/events"; then
+      echo "FAIL: $description" >&2
+      exit 1
+    fi
+    echo "PASS: $description"
+    : > "$fixture/events"
+  }
+
+  : > "$fixture/events"
+  printf '{"com.apple.security.automation.apple-events":true}\n' > "$fixture/signed-entitlements"
+  "$activation" "$fixture"
+  expect_signing_events 'unchanged valid signature does not restart the loaded agent'
+
+  printf '{}\n' > "$fixture/signed-entitlements"
+  "$activation" "$fixture"
+  expect_signing_events 'verified repair restarts the loaded agent once with unchanged plist and trigger' \
+    sign verify-executable verify-bundle register kickstart
+  "$activation" "$fixture"
+  expect_signing_events 'activation after repair does not restart again'
+
+  printf 'new trigger\n' > "$fixture/desired-trigger"
+  "$activation" "$fixture"
+  expect_signing_events 'a changed trigger still restarts the loaded agent without re-signing' kickstart
+
+  printf '{}\n' > "$fixture/signed-entitlements"
+  printf 'previous plist\n' > "$fixture/agent.plist"
+  cp "$fixture/agent.plist" "$fixture/state/applied.plist"
+  "$activation" "$fixture"
+  expect_signing_events 'repair during a plist reload does not kickstart the bootstrapped agent' \
+    sign verify-executable verify-bundle register bootout bootstrap
+
+  printf '{}\n' > "$fixture/signed-entitlements"
+  if MOCK_SIGNING_MISSING_ENTITLEMENT=1 "$activation" "$fixture" > "$fixture/error" 2>&1; then
+    echo 'Expected activation to fail when re-signing did not fix the entitlement.' >&2
+    exit 1
+  fi
+  grep -F 'Local yabai signing did not produce the expected Apple Events entitlement.' "$fixture/error"
+  expect_signing_events 'failed repair does not register or restart the loaded agent' \
+    sign verify-executable verify-bundle
 
   touch "$out"
 ''

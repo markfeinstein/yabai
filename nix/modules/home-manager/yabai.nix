@@ -232,6 +232,7 @@ let
           exit 1
         fi
 
+        local_signature_repaired=0
         if [ -n "$local_signing_identity" ]; then
           signing_requirement="identifier \"$local_signing_identifier\" and anchor apple generic and certificate leaf[subject.OU] = \"$local_signing_team\""
           application_plist="$service_application/Contents/Info.plist"
@@ -287,6 +288,7 @@ let
               fi
               /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
                 -f "$service_application"
+              local_signature_repaired=1
             fi
           fi
         fi
@@ -352,14 +354,8 @@ let
             [ -z "$previous_plist" ] || run /bin/rm -f "$previous_plist"
             exit 1
           fi
-          service_loaded=1
-        fi
-
-        trigger_changed=1
-        if [ -f "$applied_trigger" ] && /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
-          trigger_changed=0
-        fi
-        if [ "$plist_changed" -eq 0 ] && [ "$trigger_changed" -eq 1 ]; then
+        elif [ "$local_signature_repaired" -eq 1 ] || [ ! -f "$applied_trigger" ] \
+          || ! /usr/bin/cmp -s "$desired_trigger" "$applied_trigger"; then
           run /bin/launchctl kickstart -k "$service_target"
         fi
 
