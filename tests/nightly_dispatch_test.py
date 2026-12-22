@@ -79,6 +79,75 @@ class ReleaseAutomationTests(unittest.TestCase):
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
         return workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
 
+    def run_release_staging(self, root, *, legacy):
+        assets = root / "assets"
+        assets.mkdir()
+        plist = plistlib.loads((ROOT / "assets/Info.plist").read_bytes())
+        if legacy:
+            del plist["NSAppleEventsUsageDescription"]
+        else:
+            (assets / "yabai.entitlements").write_bytes((ROOT / "assets/yabai.entitlements").read_bytes())
+        (assets / "Info.plist").write_bytes(plistlib.dumps(plist))
+        runner_temp = root / "runner"
+        runner_temp.mkdir()
+
+        # Run the workflow steps after version resolution, replacing the build
+        # and the macOS-only staging tools with fixture-local effects.
+        steps = re.findall(r"(?m)^      - name: (.+)$", RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+        start = steps.index("Resolve release version") + 1
+        end = steps.index("Stage unsigned application") + 1
+        scripts = ["""
+            mock_plistbuddy() {
+                if [ "$2" = 'Print :CFBundleIdentifier' ]; then
+                    echo com.markfeinstein.yabai
+                fi
+            }
+            mock_plutil() { :; }
+            mock_ditto() { : > "$5"; }
+        """]
+        for name in steps[start:end]:
+            if name == "Build and test":
+                scripts.append('mkdir -p bin/release; touch bin/release/yabai "$RUNNER_TEMP/built"')
+            else:
+                body = re.search(r"(?m)^        run: \|\n((?:^          [^\n]*\n|^\n)+)", self.release_step(name))[1]
+                scripts.append(textwrap.dedent(body)
+                               .replace("/usr/libexec/PlistBuddy", "mock_plistbuddy")
+                               .replace("/usr/bin/plutil", "mock_plutil")
+                               .replace("/usr/bin/ditto", "mock_ditto"))
+        result = subprocess.run(
+            ["/bin/bash", "-euo", "pipefail", "-c", "\n".join(scripts)], cwd=root,
+            env=dict(PATH="/usr/bin:/bin", RUNNER_TEMP=str(runner_temp), RELEASE_TAG="v0.0.1",
+                     BASE_VERSION="0.0.1", BUNDLE_VERSION="0.0.1", GITHUB_EVENT_NAME="workflow_dispatch",
+                     GITHUB_REF="refs/heads/main", GITHUB_REF_TYPE="branch"),
+            capture_output=True, text=True, timeout=10,
+        )
+        return result, runner_temp
+
+    def test_legacy_tag_retry_from_main_stops_before_build_with_trusted_tag_guidance(self):
+        with tempfile.TemporaryDirectory(prefix="release-staging-test-") as temp:
+            result, runner_temp = self.run_release_staging(Path(temp), legacy=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--ref refs/tags/v0.0.1", result.stderr)
+            self.assertIn("tag=v0.0.1", result.stderr)
+            self.assertIn("trusted pre-Automation tag", result.stderr)
+            self.assertIn("existing signing policy", result.stderr)
+            self.assertFalse((runner_temp / "built").exists(), "legacy retry reached the build")
+
+    def test_current_tag_retry_from_main_stages_the_tag_entitlements(self):
+        with tempfile.TemporaryDirectory(prefix="release-staging-test-") as temp:
+            result, runner_temp = self.run_release_staging(Path(temp), legacy=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((runner_temp / "built").is_file())
+            self.assertTrue((runner_temp / "unsigned-Yabai.zip").is_file())
+            self.assertEqual(plistlib.loads((runner_temp / "yabai.entitlements").read_bytes()),
+                             AUTOMATION_ENTITLEMENTS)
+
+    def test_release_checks_out_and_resolves_an_explicit_tag_ref(self):
+        self.assertIn("format('refs/tags/{0}', inputs.tag || github.ref_name)",
+                      self.release_step("Checkout release tag"))
+        self.assertIn('git rev-parse "refs/tags/$RELEASE_TAG^{commit}"',
+                      self.release_step("Resolve release version"))
+
     def test_bundle_and_embedded_purpose_match(self):
         plist = plistlib.loads((ROOT / "assets/Info.plist").read_bytes())
         self.assertEqual(plist.get("NSAppleEventsUsageDescription"), AUTOMATION_PURPOSE)
