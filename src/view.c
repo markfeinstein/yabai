@@ -1227,7 +1227,7 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
     // retain stale Dock, menu-bar, or external-bar geometry. view_update keeps
     // the user's split ratios intact.
     view_update(view);
-    if (!was_dirty) view_clear_flag(view, VIEW_IS_DIRTY);
+    if (!was_dirty && !view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING)) view_clear_flag(view, VIEW_IS_DIRTY);
     return view->root;
 }
 
@@ -1442,23 +1442,33 @@ static const struct window *view_bsp_fit_find_window(void *context, uint32_t wid
     return window_manager_find_window(&g_window_manager, wid);
 }
 
-bool view_prepare_automatic_window_node_insertion(struct view *view, struct window *window, uint32_t hint,
-                                                  const struct space_manager *sm, struct view_insertion_plan *plan)
+bool view_requires_bsp_fit_geometry(struct view *view)
 {
-    if (!view || !view->root || !window || !sm || !plan) return false;
-    if (sm->split_overflow != SPLIT_OVERFLOW_STACK || view->layout != VIEW_BSP ||
-        (!window_node_is_occupied(view->root) && window_node_is_leaf(view->root))) {
-        return view_prepare_window_node_insertion(view, window, hint, plan);
-    }
+    return view->layout == VIEW_BSP && (g_space_manager.split_overflow == SPLIT_OVERFLOW_STACK ||
+                                       view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING));
+}
 
+static void view_defer_bsp_geometry(struct view *view)
+{
+    view_clear_flag(view, VIEW_IS_VALID);
+    view_set_flag(view, VIEW_IS_DIRTY | VIEW_BSP_GEOMETRY_PENDING);
+}
+
+static struct view_bsp_fit_choice view_choose_automatic_bsp_insertion(struct view *view, struct window *window,
+                                                                      uint32_t *hint, const struct space_manager *sm,
+                                                                      struct area root_area)
+{
+    if (!window_node_is_occupied(view->root) && window_node_is_leaf(view->root)) return (struct view_bsp_fit_choice) {0};
     struct window_node *explicit_leaf = view->insertion_point ? view_find_window_node(view, view->insertion_point) : NULL;
-    if (explicit_leaf && explicit_leaf->insert_dir) return view_prepare_window_node_insertion(view, window, 0, plan);
-    struct window_node *preferred = hint ? view_find_window_node(view, hint) : explicit_leaf;
+    if (explicit_leaf && explicit_leaf->insert_dir) {
+        *hint = 0;
+        return (struct view_bsp_fit_choice) {0};
+    }
+    struct window_node *preferred = *hint ? view_find_window_node(view, *hint) : explicit_leaf;
     if (!preferred) preferred = view_default_insertion_leaf(view);
-    if (!preferred || preferred->insert_dir) return view_prepare_window_node_insertion(view, window, hint, plan);
 
     struct view_bsp_fit_options options = {
-        .root_area = view_bsp_root_area(view),
+        .root_area = root_area,
         .minimum = CGSizeMake(sm->minimum_tile_width, sm->minimum_tile_height),
         .split_type = view->split_type != SPLIT_NONE ? view->split_type : g_space_manager.split_type,
         .placement = g_space_manager.window_placement,
@@ -1468,18 +1478,38 @@ bool view_prepare_automatic_window_node_insertion(struct view *view, struct wind
         .now = window_constraints_now(),
         .find_window = view_bsp_fit_find_window
     };
-    struct view_bsp_fit_choice choice = view_bsp_fit_choose(view->root, preferred, window, &options);
-    if (!choice.leaf) return view_prepare_window_node_insertion(view, window, hint, plan);
+    return view_bsp_fit_choose(view->root, preferred, window, &options);
+}
 
-    *plan = (struct view_insertion_plan) { .fit = choice, .fit_root_area = options.root_area, .insertion_point = hint };
-    return choice.stack || view_prepare_split(plan);
+bool view_prepare_automatic_window_node_insertion(struct view *view, struct window *window, uint32_t hint,
+                                                  const struct space_manager *sm, struct view_insertion_plan *plan)
+{
+    if (!view || !view->root || !window || !sm || !plan) return false;
+    if (sm->split_overflow != SPLIT_OVERFLOW_STACK || view->layout != VIEW_BSP) {
+        return view_prepare_window_node_insertion(view, window, hint, plan);
+    }
+
+    struct area root_area = view_bsp_root_area(view);
+    struct view_bsp_fit_choice choice = view_choose_automatic_bsp_insertion(view, window, &hint, sm, root_area);
+    if (choice.leaf) {
+        *plan = (struct view_insertion_plan) { .fit = choice, .fit_root_area = root_area, .insertion_point = hint };
+        if (!choice.stack && !view_prepare_split(plan)) return false;
+    } else if (!view_prepare_window_node_insertion(view, window, hint, plan)) {
+        return false;
+    }
+    plan->fit_geometry_missing = !view_bsp_fit_has_area(root_area);
+    return true;
 }
 
 struct window_node *view_commit_automatic_window_node_insertion(struct view *view, struct window *window,
                                                                  struct view_insertion_plan *plan)
 {
     struct view_bsp_fit_choice choice = plan->fit;
-    if (!choice.leaf) return view_commit_window_node_insertion(view, window, plan->insertion_point, plan);
+    if (!choice.leaf) {
+        struct window_node *node = view_commit_window_node_insertion(view, window, plan->insertion_point, plan);
+        if (node && plan->fit_geometry_missing) view_defer_bsp_geometry(view);
+        return node;
+    }
 
     if (choice.stack) {
         if (!view_stack_window_node(choice.leaf, window)) return NULL;
@@ -1491,12 +1521,13 @@ struct window_node *view_commit_automatic_window_node_insertion(struct view *vie
     }
     if (!plan->insertion_point) view->insertion_point = 0;
     view_clear_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
-    if (view_bsp_fit_has_area(plan->fit_root_area)) {
+    if (plan->fit_geometry_missing) {
+        view_defer_bsp_geometry(view);
+    } else {
         view->root->area = plan->fit_root_area;
         window_node_update(view, view->root);
+        view_clear_flag(view, VIEW_BSP_GEOMETRY_PENDING);
         view_set_flag(view, VIEW_IS_VALID);
-    } else {
-        view_clear_flag(view, VIEW_IS_VALID);
     }
     view_set_flag(view, VIEW_IS_DIRTY);
     return view->root;
@@ -1560,9 +1591,20 @@ bool view_space_is_visible(uint64_t sid)
     return space_is_visible(sid);
 }
 
+static bool view_can_flush(struct view *view)
+{
+    if (!view_space_is_visible(view->sid)) return false;
+    if (view_requires_bsp_fit_geometry(view) &&
+        (view_is_invalid(view) || view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING))) {
+        view_update(view);
+        return !view_is_invalid(view);
+    }
+    return true;
+}
+
 void view_flush(struct view *view)
 {
-    if (view_space_is_visible(view->sid)) {
+    if (view_can_flush(view)) {
 #ifdef TESTS
         if (view_test_platform_ops.flush_windows) {
             view_test_platform_ops.flush_windows(view->root, view_test_platform_ops.context);
@@ -1577,7 +1619,7 @@ void view_flush(struct view *view)
 
 void view_flush_direct(struct view *view)
 {
-    if (view_space_is_visible(view->sid)) {
+    if (view_can_flush(view)) {
 #ifdef TESTS
         if (view_test_platform_ops.flush_windows) {
             view_test_platform_ops.flush_windows(view->root, view_test_platform_ops.context);
@@ -1934,18 +1976,27 @@ void view_update(struct view *view)
         view_test_platform_ops.update_windows(view, view_test_platform_ops.context);
     } else {
 #endif
-        uint32_t did = space_display_id(view->sid);
-        CGRect frame = display_bounds_constrained(did, false);
-        view->root->area = view_layout_area(view, frame);
+        if (view_requires_bsp_fit_geometry(view)) {
+            struct area area = view_bsp_root_area(view);
+            if (!view_bsp_fit_has_area(area)) {
+                view_defer_bsp_geometry(view);
+                return;
+            }
+            view->root->area = area;
+        } else {
+            uint32_t did = space_display_id(view->sid);
+            CGRect frame = display_bounds_constrained(did, false);
+            view->root->area = view_layout_area(view, frame);
 
-        if (view_layout_is_accordion(view->layout)) {
-            float min_x = frame.origin.x, max_x = CGRectGetMaxX(frame);
-            float min_y = frame.origin.y, max_y = CGRectGetMaxY(frame);
-            float x = fminf(max_x, fmaxf(min_x, view->root->area.x));
-            float y = fminf(max_y, fmaxf(min_y, view->root->area.y));
-            float right = fminf(max_x, fmaxf(min_x, view->root->area.x + view->root->area.w));
-            float bottom = fminf(max_y, fmaxf(min_y, view->root->area.y + view->root->area.h));
-            view->root->area = (struct area) { x, y, fmaxf(0.0f, right - x), fmaxf(0.0f, bottom - y) };
+            if (view_layout_is_accordion(view->layout)) {
+                float min_x = frame.origin.x, max_x = CGRectGetMaxX(frame);
+                float min_y = frame.origin.y, max_y = CGRectGetMaxY(frame);
+                float x = fminf(max_x, fmaxf(min_x, view->root->area.x));
+                float y = fminf(max_y, fmaxf(min_y, view->root->area.y));
+                float right = fminf(max_x, fmaxf(min_x, view->root->area.x + view->root->area.w));
+                float bottom = fminf(max_y, fmaxf(min_y, view->root->area.y + view->root->area.h));
+                view->root->area = (struct area) { x, y, fmaxf(0.0f, right - x), fmaxf(0.0f, bottom - y) };
+            }
         }
 
         view_apply_single_window_width(view);
@@ -1961,8 +2012,8 @@ void view_update(struct view *view)
 #ifdef TESTS
     }
 #endif
-    view_set_flag(view, VIEW_IS_VALID);
-    view_set_flag(view, VIEW_IS_DIRTY);
+    view_clear_flag(view, VIEW_BSP_GEOMETRY_PENDING);
+    view_set_flag(view, VIEW_IS_VALID | VIEW_IS_DIRTY);
 }
 
 struct view *view_create(uint64_t sid)

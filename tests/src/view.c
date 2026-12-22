@@ -423,6 +423,8 @@ struct bsp_fit_tile_fixture
 {
     struct window_node *flushed;
     int flushes;
+    struct area bounds;
+    float flushed_width;
 };
 
 static bool bsp_fit_test_visible(uint64_t sid, void *context)
@@ -441,6 +443,7 @@ static void bsp_fit_test_flush(struct window_node *root, void *context)
 {
     struct bsp_fit_tile_fixture *fixture = context;
     fixture->flushed = root;
+    fixture->flushed_width = root->area.w;
     ++fixture->flushes;
 }
 
@@ -476,6 +479,84 @@ TEST_FUNC(bsp_fit_space_manager_automatic_tile_flushes_the_balanced_tree,
     if (root.right) window_node_destroy(root.right);
     view_test_set_platform_ops(NULL);
     g_space_manager = saved;
+});
+
+static struct area bsp_fit_retry_bounds(struct view *view, void *context)
+{
+    (void) view;
+    return ((struct bsp_fit_tile_fixture *) context)->bounds;
+}
+
+TEST_FUNC(bsp_fit_tile_flushes_retry_invalid_geometry_without_applying_stale_frames,
+{
+    struct space_manager saved = g_space_manager;
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+    g_space_manager.minimum_tile_width = 600;
+    g_space_manager.minimum_tile_height = 400;
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+
+    struct bsp_fit_tile_fixture fixture = {0};
+    struct view_test_platform_ops ops = {
+        .bsp_root_area = bsp_fit_retry_bounds, .space_is_visible = bsp_fit_test_visible,
+        .flush_windows = bsp_fit_test_flush, .node_flush_observer = bsp_fit_test_flush, .context = &fixture
+    };
+    view_test_set_platform_ops(&ops);
+    struct application application = {0};
+    struct window incoming = { .id = 42, .application = &application, .is_root = true,
+                               .rule_flags = WINDOW_RULE_MANAGED, .layer = LAYER_NORMAL };
+    const struct area invalid_bounds[] = { {0}, {NAN, 0, 1000, 700}, {0, 0, INFINITY, 700} };
+    for (int batched = 0; batched <= 1; ++batched) {
+        for (size_t i = 0; i < array_count(invalid_bounds); ++i) {
+            fixture = (struct bsp_fit_tile_fixture) { .bounds = invalid_bounds[i] };
+            struct window_manager wm = { .purify_mode = PURIFY_DISABLED };
+            table_init(&wm.window, 4, hash_wm, compare_wm);
+            table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+            table_add(&wm.window, &incoming.id, &incoming);
+            struct window_node root = { .area = {300, 0, 400, 700}, .window_count = 1,
+                                        .window_list = {77}, .window_order = {77} };
+            struct view view = { .sid = 19, .root = &root, .layout = VIEW_BSP,
+                                 .flags = VIEW_IS_VALID, .single_window_max_width = 400, .split_ratio = 0.5f };
+            struct window_node src_root = { .window_count = 1, .window_list = {42}, .window_order = {42} };
+            struct view src = { .sid = 101, .layout = VIEW_BSP, .root = &src_root };
+            uint32_t wids[] = {77, incoming.id};
+            if (batched) {
+                table_add(&wm.managed_window, &incoming.id, &src);
+                TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            } else {
+                table_add(&g_space_manager.view, &view.sid, &view);
+                TEST_CHECK(window_manager_tile_window_on_space(&g_space_manager, &wm, &incoming, view.sid, 0, true),
+                           MANAGED_WINDOW_SUCCESS);
+                table_remove(&g_space_manager.view, &view.sid);
+            }
+            TEST_CHECK(window_manager_find_managed_window(&wm, &incoming), &view);
+            TEST_CHECK(root.window_count, 2);
+            TEST_CHECK(view_is_invalid(&view), true);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
+            // Repeated flush attempts cannot consume the retry, even if fit is now disabled.
+            g_space_manager.split_overflow = SPLIT_OVERFLOW_SPLIT;
+            if (batched) TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            else space_manager_flush_tiled_window(&view, &incoming);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
+            fixture.bounds = (struct area) {0, 0, 1000, 700};
+            if (batched) TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);
+            else space_manager_flush_tiled_window(&view, &incoming);
+            TEST_CHECK(fixture.flushes, 1);
+            TEST_CHECK(fixture.flushed, &root);
+            TEST_CHECK(fixture.flushed_width, 1000.0f);
+            TEST_CHECK(view_is_invalid(&view), false);
+            TEST_CHECK(view_is_dirty(&view), false);
+            g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+            table_free(&wm.managed_window);
+            table_free(&wm.window);
+        }
+    }
+    table_free(&g_space_manager.view);
+    g_space_manager = saved;
+    view_test_set_platform_ops(NULL);
 });
 
 TEST_FUNC(single_window_zoom_bypasses_and_restores_responsive_width,

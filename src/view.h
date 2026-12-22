@@ -297,6 +297,7 @@ enum view_flag
     VIEW_SINGLE_WINDOW_WIDTH_RATIO = 0x8000,
     VIEW_SINGLE_WINDOW_MIN_WIDTH = 0x10000,
     VIEW_SINGLE_WINDOW_ZOOM = 0x20000,
+    VIEW_BSP_GEOMETRY_PENDING = 0x40000,
 };
 
 struct view
@@ -403,6 +404,7 @@ struct view_insertion_plan
     struct view_bsp_fit_choice fit;
     struct area fit_root_area;
     uint32_t insertion_point;
+    bool fit_geometry_missing;
 };
 bool view_prepare_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
 struct window_node *view_commit_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
@@ -427,6 +429,8 @@ void view_serialize(FILE *rsp, struct view *view, uint64_t flags);
 bool view_is_invalid(struct view *view);
 bool view_is_dirty(struct view *view);
 bool view_space_is_visible(uint64_t sid);
+/* Failed fit geometry must still be refreshed if the setting changes before retry. */
+bool view_requires_bsp_fit_geometry(struct view *view);
 void view_flush(struct view *view);
 void view_flush_direct(struct view *view);
 void view_update(struct view *view);

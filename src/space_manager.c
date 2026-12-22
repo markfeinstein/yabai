@@ -265,7 +265,9 @@ void space_manager_untile_window(struct view *view, struct window *window)
     }
     if (!node) return;
 
-    if (space_is_visible(view->sid)) {
+    if (view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING)) {
+        view_flush(view);
+    } else if (space_is_visible(view->sid)) {
         window_node_flush(node);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
@@ -868,12 +870,10 @@ void space_manager_flush_tiled_window(struct view *view, struct window *window)
     if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
         view_flush(view);
+    } else if (view_requires_bsp_fit_geometry(view) && (view_is_dirty(view) || view_is_invalid(view))) {
+        view_flush(view);
     } else if (view_space_is_visible(view->sid)) {
-        if (view->layout == VIEW_BSP && g_space_manager.split_overflow == SPLIT_OVERFLOW_STACK && view_is_dirty(view)) {
-            view_flush(view);
-        } else {
-            window_node_flush(node);
-        }
+        window_node_flush(node);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }

@@ -4100,10 +4100,7 @@ static void window_manager_finalize_mutated_views(struct view **mutated_views, i
     for (int i = 0; i < mutated_count; ++i) {
         struct view *mutated_view = mutated_views[i];
         if (view_layout_has_window_areas(mutated_view->layout)) view_update(mutated_view);
-        if (view_is_dirty(mutated_view) && space_is_visible(mutated_view->sid)) {
-            window_node_flush(mutated_view->root);
-            view_clear_flag(mutated_view, VIEW_IS_DIRTY);
-        }
+        if (view_is_dirty(mutated_view)) view_flush(mutated_view);
     }
 }
 
