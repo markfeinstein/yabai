@@ -471,6 +471,17 @@ Enum fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
+\f(CRsplit_overflow\fP: global \f(CRsplit\fP (default) or \f(CRstack\fP;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
 \f(CRwindow_shadow\fP: \f(CRoff\fP, \f(CRfloat\fP, \f(CRon\fP;
 .RE
 .sp
@@ -781,6 +792,17 @@ Numeric fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
+\f(CRminimum_tile_width\fP, \f(CRminimum_tile_height\fP: global mathematical integers \f(CR0...INT_MAX\fP in logical points, default 0;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
 \f(CRsplit_ratio\fP: \f(CR0.1...0.9\fP.
 .RE
 .sp
@@ -916,7 +938,44 @@ A binding contains exactly one \f(CRkey\fP or \f(CRkeycode\fP, an optional exact
 .sp
 A case may contain an exact \f(CRapplication\fP object with \f(CRbundle_id\fP, \f(CRname\fP, or both. Bundle identifiers are preferred; when both fields are authored, both must match. A case may also contain a \f(CRwindow\fP object with exactly one nonempty selector: \f(CRtitle\fP for an exact focused\-window title or \f(CRtitle_prefix\fP for a prefix match. Application and window conditions on the same case must both match. Put more\-specific window cases before general application cases. A case with neither condition is the optional wildcard and must be unique and last. The required \f(CRdisposition\fP is \f(CRconsume\fP, \f(CRconsume_only\fP, \f(CRpass_through\fP or \f(CRremap\fP. \f(CRconsume\fP requires an \f(CRaction\fP, a \f(CRtransition\fP, or both. \f(CRconsume_only\fP and \f(CRpass_through\fP allow neither. \f(CRremap\fP requires exactly one \f(CRsynthesize_key\fP action. Bindings with the same physical keycode and modifiers conflict within one input mode, so application and window alternatives belong in one binding\(cqs \f(CRcases\fP array.
 .sp
-An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are \f(CRfocus_window\fP, \f(CRwarp_window\fP, \f(CRresize_window\fP, \f(CRchange_window_ratio\fP, \f(CRadaptive_resize\fP, \f(CRtoggle_floating\fP, \f(CRtoggle_zoom_fullscreen\fP, \f(CRrotate_space\fP, \f(CRset_space_layout\fP, \f(CRbalance_space\fP, \f(CRfocus_space\fP, \f(CRfocus_occupied_space\fP, \f(CRmove_window_to_space\fP, \f(CRclose_window\fP, \f(CRclose_other_windows\fP, \f(CRcycle_space_layout\fP, \f(CRreload_configuration\fP, \f(CRrestart_service\fP, \f(CRyabai_command\fP and \f(CRsynthesize_key\fP. \f(CRyabai_command.arguments\fP executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd\-parity configuration are in \f(CRdoc/native_hotkeys.md\fP and \f(CRexamples/native\-hotkeys.jsonc\fP.
+An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are \f(CRfocus_window\fP, \f(CRwarp_window\fP, \f(CRresize_window\fP, \f(CRchange_window_ratio\fP, \f(CRadaptive_resize\fP, \f(CRtoggle_floating\fP, \f(CRtoggle_zoom_fullscreen\fP, \f(CRrotate_space\fP, \f(CRset_space_layout\fP, \f(CRbalance_space\fP, \f(CRfocus_space\fP, \f(CRfocus_occupied_space\fP, \f(CRmove_window_to_space\fP, \f(CRclose_window\fP, \f(CRclose_other_windows\fP, \f(CRcycle_space_layout\fP, \f(CRreload_configuration\fP, \f(CRrestart_service\fP, \f(CRfocus_or_launch\fP, \f(CRfocus_or_hide\fP, \f(CRcycle\fP, \f(CRsummon\fP, \f(CRnew_window\fP, \f(CRyabai_command\fP and \f(CRsynthesize_key\fP. \f(CRyabai_command.arguments\fP executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd\-parity configuration are in \f(CRdoc/native_hotkeys.md\fP and \f(CRexamples/native\-hotkeys.jsonc\fP.
+.sp
+Application actions take only \f(CRtype\fP and an exact, case\-sensitive \f(CRbundle_id\fP, for example \f(CR{ "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }\fP. Focus prefers the current Space, then another visible Space, then other Spaces. \f(CRfocus_or_launch\fP queues a launch only if the app is not running; later actions do not wait for it. \f(CRfocus_or_hide\fP hides the frontmost matching app and otherwise focuses it. \f(CRcycle\fP visits eligible windows in window\-ID order with wraparound. \f(CRsummon\fP brings an eligible window to the active user Desktop and verifies the move before focusing. \f(CRnew_window\fP asks the running app to create a window; it requires app support and existing macOS Automation permission. Only \f(CRfocus_or_launch\fP can launch a missing app.
+.sp
+Inspect the loaded shortcuts with these messages:
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRyabai \-m keyboard \-\-list\fP returns the active keyboard mode and its ordered bindings as JSON, including configured conditions and action arguments.
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRyabai \-m keyboard \-\-explain ctrl+h\fP returns the matching case, rejection reasons and delivery decision as JSON without sending a key or executing actions. Use one chord argument, with modifiers separated by \f(CR+\fP and a key name or hexadecimal keycode such as \f(CR0x04\fP.
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRyabai \-m keyboard \-\-show\fP opens a scrollable shortcut panel on the display under the pointer without taking keyboard focus. The panel closes on a mode or keymap change, after 20 seconds, or when you click Close. Bind it with \f(CR{ "type": "yabai_command", "arguments": ["keyboard", "\-\-show"] }\fP.
+.RE
 .sp
 Each keyboard mode is an exact object with unique nonempty \f(CRname\fP, optional boolean \f(CRcapture_unbound\fP, optional \f(CRtimeout_ms\fP from 1 through 3,600,000, and \f(CRbindings\fP. \f(CRdefault\fP is reserved. A consume case changes modes with \f(CRtransition\fP; \f(CRdefault\fP exits a mode. The timeout returns an idle mode to default. Transitions and event disposition are decided synchronously in the event\-tap callback, while typed actions are copied into a bounded job and executed on yabai\(cqs event\-loop worker. \f(CRyabai \-m query \-\-keyboard\-mode\fP returns the active mode as JSON; changes update the menu\-bar tooltip and emit \f(CRkeyboard_mode_changed\fP with \f(CRYABAI_KEYBOARD_MODE\fP. A successful JSONC reload installs the complete keymap atomically and resets the keyboard mode to default. A failed reload retains the prior keymap and active mode.
 .sp
@@ -1399,6 +1458,27 @@ Specify whether managed windows should become the first or second leaf\-node.
 \fBwindow_insertion_point\fP [\fIfocused|first|last\fP]
 .RS 4
 Specify where new managed windows will be inserted.
+.RE
+.sp
+\fBminimum_tile_width\fP [\fI<nonnegative integer number>\fP]
+.RS 4
+Set the global minimum tile width in logical points for automatic BSP insertion when \f(CRsplit_overflow\fP is \f(CRstack\fP. The default \f(CR0\fP adds no configured width floor.
+.RE
+.sp
+\fBminimum_tile_height\fP [\fI<nonnegative integer number>\fP]
+.RS 4
+Set the global minimum tile height in logical points for automatic BSP insertion when \f(CRsplit_overflow\fP is \f(CRstack\fP. The default \f(CR0\fP adds no configured height floor.
+.RE
+.sp
+\fBsplit_overflow\fP [\fIsplit|stack\fP]
+.RS 4
+\fIsplit\fP (default): Preserve the normal BSP insertion, ignoring the tile minima.
+.br
+\fIstack\fP: Try the preferred leaf and split orientation, then the other orientation, then both orientations at each remaining leaf in tree order. If no split fits, pick a stack with room; prefer a tile that fits all members, then the one with the smallest combined width and height shortfall. Ties or missing geometry favor the preferred leaf, then tree order. If all stacks have reached their 32\-window limit, use the normal split.
+.br
+Fit uses the full padded tiling area (before any single\-window width limit), the effective gap, split ratio and auto\-balance. A cached WindowServer iterator minimum observed within the last five seconds can raise a configured floor only if its limits are consistent and its current size agrees with Accessibility and the cached frame in the same coordinates. Otherwise only the configured floors apply; yabai does not probe or resize windows to discover their minimums. Both floors can be \f(CR0\fP without disabling fit.
+.br
+Minima are best effort and apply only when adding windows automatically, not when resizing existing tiles or changing layout. Changing these settings does not retile existing windows. Explicit insertion directions, warps, scaffold primary placement, and non\-BSP layouts do not take this path.
 .RE
 .sp
 \fBwindow_zoom_persist\fP [\fI<BOOL_SEL>\fP]
