@@ -53,17 +53,42 @@ static bool display_names_revision_is_current(uint64_t revision)
     return current;
 }
 
-static bool display_names_refresh(uint64_t revision, bool *complete)
+static CF_RETURNS_RETAINED CFStringRef display_names_active_uuid(uint32_t did)
+{
+    return CGDisplayIsActive(did) ? display_uuid(did) : NULL;
+}
+
+/* CG can reuse a DID before AppKit replaces the NSScreen for it. The display
+ * count and the current CG UUID alone cannot certify the old screen's name.
+ * Keep the previous binding until a screen-parameters notification. */
+static bool display_names_reassigned(uint32_t did, CFStringRef uuid)
+{
+    pthread_mutex_lock(&display_names_lock);
+    CFArrayRef old = display_names ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
+    bool changed = old && CFStringCompare(CFArrayGetValueAtIndex(old, 0), uuid,
+                                          kCFCompareCaseInsensitive) != kCFCompareEqualTo;
+    pthread_mutex_unlock(&display_names_lock);
+    return changed;
+}
+
+static bool display_names_sample(uint64_t revision, bool appkit_confirmed, bool *complete,
+                                 NSArray *screens, int expected,
+                                 CFStringRef (*copy_active_uuid)(uint32_t))
 {
     *complete = false;
     if (![NSThread isMainThread] || !display_names_revision_is_current(revision)) return false;
     CFMutableDictionaryRef names = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
     if (!names) return false;
-    for (NSScreen *screen in [NSScreen screens]) {
+    for (NSScreen *screen in screens) {
         uint32_t did = workspace_screen_display_id(screen);
-        if (!did || !CGDisplayIsActive(did)) continue;
-        CFStringRef uuid = display_uuid(did);
+        if (!did) continue;
+        CFStringRef uuid = copy_active_uuid(did);
         if (!uuid) continue;
+        if (!appkit_confirmed && display_names_reassigned(did, uuid)) {
+            CFRelease(uuid);
+            CFRelease(names);
+            return false;
+        }
         NSString *name = [screen localizedName];
         /* An empty value marks an observed display with no localized name. */
         CFStringRef copy = name.length ? CFStringCreateCopy(NULL, (CFStringRef) name) : CFRetain(CFSTR(""));
@@ -78,9 +103,21 @@ static bool display_names_refresh(uint64_t revision, bool *complete)
         CFDictionarySetValue(names, (void *)(uintptr_t) did, entry);
         CFRelease(entry);
     }
-    int expected = display_manager_active_display_count();
     *complete = expected > 0 && CFDictionaryGetCount(names) == expected;
+    if (!*complete) {
+        // A partial publication could erase the previous DID-to-UUID binding.
+        CFRelease(names);
+        return false;
+    }
     return display_names_replace(names, revision);
+}
+
+static bool display_names_refresh(uint64_t revision, bool appkit_confirmed, bool *complete)
+{
+    *complete = false;
+    if (![NSThread isMainThread]) return false;
+    return display_names_sample(revision, appkit_confirmed, complete, [NSScreen screens], display_manager_active_display_count(),
+                                display_names_active_uuid);
 }
 
 static uint64_t display_names_invalidate(void)
@@ -96,13 +133,13 @@ void display_names_initialize(void)
 {
     /* Seed names on the main thread before the bootstrap worker can need them. */
     bool complete;
-    display_names_refresh(display_names_invalidate(), &complete);
+    display_names_refresh(display_names_invalidate(), true, &complete);
 }
 
-static void display_names_refresh_and_reconcile(uint64_t revision, unsigned retry)
+static void display_names_refresh_and_reconcile(uint64_t revision, bool appkit_confirmed, unsigned retry)
 {
     bool complete;
-    bool published = display_names_refresh(revision, &complete);
+    bool published = display_names_refresh(revision, appkit_confirmed, &complete);
     if (!display_names_revision_is_current(revision)) return;
     /* Reconfiguration also invalidates numeric label bindings, even if the
      * name refresh failed or the running configuration does not use names. */
@@ -110,14 +147,14 @@ static void display_names_refresh_and_reconcile(uint64_t revision, unsigned retr
     if (!complete && retry < 3) {
         /* AppKit can lag CG. Retry a bounded number of times per reconfiguration. */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, INT64_C(50) * NSEC_PER_MSEC << retry),
-                       dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, retry + 1); });
+                       dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, appkit_confirmed, retry + 1); });
     }
 }
 
-static void display_names_schedule_refresh(void)
+static void display_names_schedule_refresh(bool appkit_confirmed)
 {
     uint64_t revision = display_names_invalidate();
-    dispatch_async(dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, 0); });
+    dispatch_async(dispatch_get_main_queue(), ^{ display_names_refresh_and_reconcile(revision, appkit_confirmed, 0); });
 }
 
 static void display_names_observe(void)
@@ -125,9 +162,9 @@ static void display_names_observe(void)
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                      object:nil queue:nil
                                                  usingBlock:^(__unused NSNotification *notification) {
-        display_names_schedule_refresh();
+        display_names_schedule_refresh(true);
     }];
-    display_names_schedule_refresh();
+    display_names_schedule_refresh(false);
 }
 
 #pragma clang diagnostic push
@@ -135,7 +172,7 @@ static void display_names_observe(void)
 static DISPLAY_EVENT_HANDLER(display_handler)
 {
     if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag)) {
-        display_names_schedule_refresh();
+        display_names_schedule_refresh(false);
     }
     if (flags & kCGDisplayAddFlag) {
         event_loop_post(&g_event_loop, DISPLAY_ADDED, (void *)(intptr_t) did, 0);

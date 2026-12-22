@@ -1,5 +1,6 @@
 @interface display_identity_test_public_screen : NSObject
 @property(nonatomic) CGDirectDisplayID modernDisplayID;
+@property(nonatomic, assign) NSString *localizedName;
 @end
 
 @implementation display_identity_test_public_screen

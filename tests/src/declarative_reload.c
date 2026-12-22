@@ -612,6 +612,79 @@ TEST_FUNC(declarative_display_policies_recompute_after_space_moves_and_reload,
     declarative_reload_test_teardown(&fixture, &saved);
 })
 
+static uint32_t declarative_topology_test_swapped_id(CFStringRef uuid, void *context)
+{
+    return CFEqual(uuid, CFSTR("display-a")) ? 2 : 1;
+}
+
+static CFStringRef declarative_topology_test_swapped_uuid(uint32_t did)
+{
+    return CFRetain(did == 1 ? CFSTR("display-b") : CFSTR("display-a"));
+}
+
+TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_swap,
+{
+    struct declarative_reload_fixture fixture = {
+        .initial_json = "{\"version\":2,\"config\":{\"layout\":\"float\"},"
+                        "\"displays\":[{\"match\":{\"name\":\"Panel A\"},\"settings\":{\"layout\":\"bsp\"}}]}",
+        .path = "/tmp/swapped-display-names.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    TEST_OVERRIDE(display_names, NULL);
+    TEST_SAVE(display_names_revision);
+    TEST_SAVE(display_names_pending);
+    CFMutableDictionaryRef names = display_name_test_snapshot(1, CFSTR("display-a"), CFSTR("Panel A"));
+    display_name_test_add(names, 2, CFSTR("display-b"), CFSTR("Panel B"));
+    TEST_CHECK(display_names_replace(names, display_names_revision), true);
+    fixture.topology_ops.copy_display_name_if_current = declarative_topology_system_display_name;
+    declarative_reload_set_inventory(&fixture, 2);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    struct view *view = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct window_node *root = view->root;
+    struct bucket **managed = g_window_manager.managed_window.buckets;
+    TEST_CHECK(view->layout, VIEW_BSP);
+
+    display_identity_test_public_screen *a = [display_identity_test_public_screen new];
+    display_identity_test_public_screen *b = [display_identity_test_public_screen new];
+    a.localizedName = @"Panel A";
+    b.localizedName = @"Panel B";
+    a.modernDisplayID = 1;
+    b.modernDisplayID = 2;
+    NSArray *screens = @[a, b];
+    for (int i = 0; i < 2; ++i) {
+        fixture.topology.active_displays[i][0] = 2;
+        fixture.topology.active_displays[i][1] = 1;
+        fixture.topology.active_did[i] = 2;
+    }
+    fixture.topology_ops.display_id = declarative_topology_test_swapped_id;
+    bool complete = false;
+    uint64_t revision = display_names_invalidate();
+    TEST_CHECK(display_names_sample(revision, false, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
+    TEST_CHECK(complete, false);
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed);
+    TEST_CHECK(g_window_manager.managed_window.count, 2);
+
+    a.modernDisplayID = 2;
+    b.modernDisplayID = 1;
+    revision = display_names_invalidate();
+    TEST_CHECK(display_names_sample(revision, true, &complete, screens, 2, declarative_topology_test_swapped_uuid), true);
+    TEST_CHECK(complete, true);
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(g_window_manager.managed_window.count, 2);
+    [a release];
+    [b release];
+    if (display_names) CFRelease(display_names);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
 static uint32_t declarative_topology_test_renumber_a(CFStringRef uuid, void *context)
 {
     return CFEqual(uuid, CFSTR("display-a")) ? 3 : 2;
