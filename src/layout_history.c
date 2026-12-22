@@ -502,8 +502,13 @@ static enum layout_history_result layout_history_apply(struct view *view,
     view_update(view);
     if (visible) {
         window_node_capture_windows(view->root, &captures);
-        if (ts_buf_len(captures)) window_manager_animate_window_list(captures, ts_buf_len(captures));
         view_clear_flag(view, VIEW_IS_DIRTY);
+        if (ts_buf_len(captures)) {
+            struct view *previous = layout_history_applying_frames;
+            layout_history_applying_frames = view;
+            window_manager_animate_window_list(captures, ts_buf_len(captures));
+            layout_history_applying_frames = previous;
+        }
     }
     return LAYOUT_HISTORY_OK;
 

@@ -55,6 +55,10 @@ enum layout_history_result
     LAYOUT_HISTORY_LIMIT,
 };
 
+/* Final AX frame writes are synchronous even when proxy animation is enabled.
+ * During this phase a stale element must not be replaced and flushed recursively. */
+static _Thread_local struct view *layout_history_applying_frames;
+
 static void layout_history_begin(struct window_manager *wm, struct view *view,
                                  struct layout_history_image *before);
 static void layout_history_record(struct window_manager *wm, struct view *view,

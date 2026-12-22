@@ -719,6 +719,66 @@ static enum layout_history_result message_test_layout_window_moved(uint64_t sid,
     return identity->wid == 12301 ? LAYOUT_HISTORY_STALE : LAYOUT_HISTORY_OK;
 }
 
+TEST_FUNC(message_layout_history_retires_unverified_ax_replacements,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    TEST_OVERRIDE(window_manager_test_window_observe, stale_ref_test_observe);
+    TEST_OVERRIDE(window_manager_test_window_unobserve, stale_ref_test_unobserve);
+    TEST_SAVE(stale_ref_test_observe_calls);
+    TEST_SAVE(stale_ref_test_unobserve_calls);
+    struct window *member = &fixture.windows[0];
+    member->ref = (AXUIElementRef) CFRetain(CFSTR("original"));
+    struct view *view = &fixture.view;
+    TEST_CHECK(layout_history_take_snapshot(view->sid, "before"), LAYOUT_HISTORY_OK);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_CHECK(window_manager_replace_window_ref(&g_window_manager, member,
+               (AXUIElementRef) CFRetain(CFSTR("replacement"))), true);
+    TEST_CHECK(layout_history_restore_snapshot(view->sid, "before"), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    CFRelease(member->ref);
+});
+
+TEST_FUNC(message_layout_history_stale_frame_never_rebinds_with_exact_scratch_budget,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct window *member = &fixture.windows[0];
+    TEST_OVERRIDE(stale_ref_test_old, (AXUIElementRef) CFSTR("original"));
+    TEST_OVERRIDE(stale_ref_test_fresh, (AXUIElementRef) CFSTR("replacement"));
+    member->ref = (AXUIElementRef) CFRetain(stale_ref_test_old);
+    TEST_OVERRIDE(stale_ref_test_window_id, member->id);
+    TEST_OVERRIDE(stale_ref_test_set_calls, 0);
+    TEST_OVERRIDE(stale_ref_test_observe_calls, 0);
+    TEST_SAVE(stale_ref_test_unobserve_calls);
+    TEST_OVERRIDE(window_manager_test_application_window_list, stale_ref_test_window_list);
+    TEST_OVERRIDE(window_manager_test_ax_window_id, stale_ref_test_id);
+    TEST_OVERRIDE(window_manager_test_window_observe, stale_ref_test_observe);
+    TEST_OVERRIDE(window_manager_test_window_unobserve, stale_ref_test_unobserve);
+    TEST_OVERRIDE(window_manager_test_set_attribute_value, stale_ref_test_set_attribute);
+    TEST_OVERRIDE(window_manager_test_enhanced_ui_enabled, eui_test_enabled);
+    TEST_SAVE(eui_test_reads);
+    TEST_OVERRIDE(eui_test_enabled_app, (AXUIElementRef) CFSTR("other"));
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_OVERRIDE(window_manager_test_animate_observer, window_manager_set_window_frames);
+    TEST_SAVE(g_temp_storage);
+    uint64_t start = g_temp_storage.used;
+    struct window_capture *probe = NULL;
+    TEST_CHECK(ts_buf_try_fit(probe, 3), true);
+    g_temp_storage.size = g_temp_storage.used;
+    g_temp_storage.used = start;
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(g_temp_storage.used, g_temp_storage.size);
+    TEST_CHECK(stale_ref_test_set_calls, 9);
+    TEST_CHECK(stale_ref_test_observe_calls, 0);
+    TEST_CHECK(member->ref == stale_ref_test_old, true);
+    TEST_CHECK(view_is_dirty(&fixture.view) != 0, true);
+    CFRelease(member->ref);
+});
+
 static AXError message_test_history_invalid_element(AXUIElementRef ref, uint32_t *wid)
 {
     *wid = 0;

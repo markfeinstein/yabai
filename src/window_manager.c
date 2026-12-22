@@ -885,8 +885,14 @@ static bool window_manager_write_window_frame(struct window *window, float x, fl
 
 static void window_manager_write_window_frame_with_refresh(struct window *window, float x, float y, float width, float height)
 {
-    if (window_manager_write_window_frame(window, x, y, width, height) &&
-        window_manager_refresh_window_ref(&g_window_manager, window)) {
+    if (!window_manager_write_window_frame(window, x, y, width, height)) return;
+    if (layout_history_applying_frames) {
+        /* The restore reserved one frame buffer and verified this element,
+         * not a replacement. Leave retry to ordinary inventory recovery. */
+        view_set_flag(layout_history_applying_frames, VIEW_IS_DIRTY);
+        return;
+    }
+    if (window_manager_refresh_window_ref(&g_window_manager, window)) {
         (void) window_manager_write_window_frame(window, x, y, width, height);
     }
 }
@@ -2103,6 +2109,8 @@ bool window_manager_replace_window_ref(struct window_manager *wm, struct window 
 #else
     window_unobserve(window);
 #endif
+    /* A distinct element can reuse the same WID within one application. */
+    if (wm == &g_window_manager) layout_history_window_retired(window->id);
     if (window->ref) CFRelease(window->ref);
     window->ref = window_ref;
     window_constraints_invalidate(&window->constraints);
