@@ -155,6 +155,7 @@ jobs:
           mkdir -p "$app/Contents/MacOS"
           install -m 0755 bin/release/yabai "$app/Contents/MacOS/yabai"
           install -m 0644 assets/Info.plist "$app/Contents/Info.plist"
+          install -m 0644 assets/yabai.entitlements "$RUNNER_TEMP/yabai.entitlements"
           /usr/libexec/PlistBuddy -c "Set :CFBundleName Yabai" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $BASE_VERSION" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUNDLE_VERSION" "$app/Contents/Info.plist"
@@ -201,6 +202,7 @@ jobs:
           path: |
             ${{ runner.temp }}/unsigned-Yabai.zip
             ${{ runner.temp }}/release-notes.md
+            ${{ runner.temp }}/yabai.entitlements
           if-no-files-found: error
           retention-days: 1
 
@@ -357,7 +359,14 @@ jobs:
       - name: Sign application
         run: |
           set -euo pipefail
-          executable="$SIGNED_APP/Contents/MacOS/yabai"
+          requested_entitlements=$(/usr/bin/plutil -convert json -o - "$RUNNER_TEMP/download/yabai.entitlements")
+          if [ "$requested_entitlements" != '{"com.apple.security.automation.apple-events":true}' ]; then
+            echo "Refusing to sign Yabai with unexpected entitlements." >&2
+            exit 1
+          fi
+          entitlements="$RUNNER_TEMP/signing/yabai.entitlements"
+          printf '%s\n' "$requested_entitlements" | /usr/bin/plutil -convert xml1 -o "$entitlements" -
+          # Signing the bundle signs its main executable; don't re-sign it separately or use --deep.
           /usr/bin/codesign \
             --force \
             --sign "$SIGNING_IDENTITY" \
@@ -365,14 +374,7 @@ jobs:
             --identifier "$SIGNING_IDENTIFIER" \
             --options runtime \
             --timestamp \
-            "$executable"
-          /usr/bin/codesign \
-            --force \
-            --sign "$SIGNING_IDENTITY" \
-            --keychain "$SIGNING_KEYCHAIN" \
-            --identifier "$SIGNING_IDENTIFIER" \
-            --options runtime \
-            --timestamp \
+            --entitlements "$entitlements" \
             "$SIGNED_APP"
 
       - name: Verify signed application
@@ -382,6 +384,12 @@ jobs:
           requirement="identifier \"$SIGNING_IDENTIFIER\" and anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
           /usr/bin/codesign --verify --strict --verbose=4 -R "=$requirement" "$executable"
           /usr/bin/codesign --verify --deep --strict --verbose=4 -R "=$requirement" "$SIGNED_APP"
+          purpose=$(/usr/bin/plutil -extract NSAppleEventsUsageDescription raw -expect string \
+            "$SIGNED_APP/Contents/Info.plist")
+          test -n "$purpose"
+          signed_entitlements=$(/usr/bin/codesign --display --entitlements - --xml "$executable" \
+            | /usr/bin/plutil -convert json -o - -)
+          test "$signed_entitlements" = '{"com.apple.security.automation.apple-events":true}'
           /usr/bin/codesign -dvvv -r- "$executable"
           /usr/bin/codesign -dvvv -r- "$SIGNED_APP"
           "$executable" --version

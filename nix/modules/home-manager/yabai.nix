@@ -243,6 +243,18 @@ let
             errorEcho "Local yabai signing requires a writable application Info.plist: $application_plist"
             exit 1
           fi
+          if ! automation_purpose="$(/usr/bin/plutil -extract NSAppleEventsUsageDescription raw -expect string "$application_plist")" \
+            || [ -z "$automation_purpose" ]; then
+            errorEcho "The copied yabai application lacks an Apple Events purpose string; copy the current source bundle."
+            exit 1
+          fi
+          required_entitlements="$(/usr/bin/plutil -convert json -o - ${../../../assets/yabai.entitlements})"
+          has_automation_entitlement() {
+            local signed_entitlements
+            signed_entitlements="$(/usr/bin/codesign --display --entitlements - --xml "$service_executable" 2>/dev/null \
+              | /usr/bin/plutil -convert json -o - - 2>/dev/null)" || return 1
+            [ "$signed_entitlements" = "$required_entitlements" ]
+          }
           current_bundle_identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$application_plist" 2>/dev/null || true)"
           if [ "$current_bundle_identifier" != "$local_signing_identifier" ]; then
             if [ -n "''${DRY_RUN:-}" ]; then
@@ -257,20 +269,22 @@ let
             exit 1
           fi
           if ! /usr/bin/codesign --verify --strict -R "=$signing_requirement" "$service_executable" >/dev/null 2>&1 \
-            || ! /usr/bin/codesign --verify --deep --strict -R "=$signing_requirement" "$service_application" >/dev/null 2>&1; then
+            || ! /usr/bin/codesign --verify --deep --strict -R "=$signing_requirement" "$service_application" >/dev/null 2>&1 \
+            || ! has_automation_entitlement; then
             if [ -n "''${DRY_RUN:-}" ]; then
               echo "Would sign the copied yabai development application with the configured local identity."
             else
               /usr/bin/codesign --force --sign "$local_signing_identity" \
                 --identifier "$local_signing_identifier" --options runtime --timestamp=none \
-                "$service_executable"
-              /usr/bin/codesign --force --sign "$local_signing_identity" \
-                --identifier "$local_signing_identifier" --options runtime --timestamp=none \
-                "$service_application"
+                --entitlements ${../../../assets/yabai.entitlements} "$service_application"
               /usr/bin/codesign --verify --strict --verbose=4 \
                 -R "=$signing_requirement" "$service_executable"
               /usr/bin/codesign --verify --deep --strict --verbose=4 \
                 -R "=$signing_requirement" "$service_application"
+              if ! has_automation_entitlement; then
+                errorEcho "Local yabai signing did not produce the expected Apple Events entitlement."
+                exit 1
+              fi
               /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
                 -f "$service_application"
             fi

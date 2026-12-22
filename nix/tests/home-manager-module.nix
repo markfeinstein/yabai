@@ -229,7 +229,15 @@ assert lib.hasInfix "com.example.yabai.local-development" locallySignedActivatio
 assert lib.hasInfix "/usr/libexec/PlistBuddy" locallySignedActivation;
 assert lib.hasInfix "certificate leaf[subject.OU]" locallySignedActivation;
 assert lib.hasInfix "/usr/bin/codesign --force --sign" locallySignedActivation;
-assert lib.hasInfix "--timestamp=none" locallySignedActivation;
+assert lib.hasInfix "--options runtime --timestamp=none" locallySignedActivation;
+assert
+  lib.hasInfix
+    (builtins.unsafeDiscardStringContext ''--entitlements ${../../assets/yabai.entitlements} "$service_application"'')
+    locallySignedActivation;
+assert lib.hasInfix "-extract NSAppleEventsUsageDescription raw -expect string" locallySignedActivation;
+assert lib.hasInfix "-display --entitlements - --xml \"$service_executable\"" locallySignedActivation;
+assert lib.hasInfix "|| ! has_automation_entitlement; then" locallySignedActivation;
+assert lib.hasInfix "if ! has_automation_entitlement; then" locallySignedActivation;
 assert ensuredSpaces.config.programs.yabai.spaces.ensureCount == 9;
 assert lib.hasInfix "query --spaces is-native-fullscreen" ensureSpacesActivation;
 assert lib.hasInfix "space --create" ensureSpacesActivation;

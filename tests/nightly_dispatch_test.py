@@ -2,6 +2,9 @@
 
 import json
 import os
+import plistlib
+import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -9,8 +12,12 @@ import unittest
 from pathlib import Path
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/nightly.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/nightly.yml"
+RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
 TAG = "nightly-20261207"
+AUTOMATION_ENTITLEMENTS = {"com.apple.security.automation.apple-events": True}
+AUTOMATION_PURPOSE = "Yabai asks a running app to open a new window when you use a new-window shortcut."
 
 
 def dispatch_script():
@@ -65,6 +72,53 @@ class NightlyDispatchTests(unittest.TestCase):
 
     def test_active_release_is_not_dispatched_again(self):
         self.assertIsNone(self.run_dispatch(active=True))
+
+
+class ReleaseAutomationTests(unittest.TestCase):
+    def release_step(self, name):
+        workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        return workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
+
+    def test_bundle_and_embedded_purpose_match(self):
+        plist = plistlib.loads((ROOT / "assets/Info.plist").read_bytes())
+        self.assertEqual(plist.get("NSAppleEventsUsageDescription"), AUTOMATION_PURPOSE)
+        bundle = (ROOT / "nix/packages/app-bundle.nix").read_text(encoding="utf-8")
+        self.assertIn(f'NSAppleEventsUsageDescription = "{AUTOMATION_PURPOSE}";', bundle)
+
+    def test_only_the_apple_events_entitlement_is_requested(self):
+        path = ROOT / "assets/yabai.entitlements"
+        self.assertTrue(path.is_file(), "the Apple Events signing plist is missing")
+        self.assertEqual(plistlib.loads(path.read_bytes()), AUTOMATION_ENTITLEMENTS)
+        stage = self.release_step("Stage unsigned application")
+        self.assertIn('install -m 0644 assets/yabai.entitlements "$RUNNER_TEMP/yabai.entitlements"', stage)
+        upload = self.release_step("Upload unsigned application")
+        self.assertIn("${{ runner.temp }}/yabai.entitlements", upload)
+
+    def test_workflow_signs_only_the_app_and_verifies_its_main_executable(self):
+        signing = self.release_step("Sign application").replace("\\\n", " ")
+        commands = [shlex.split(line) for line in signing.splitlines()
+                    if line.lstrip().startswith("/usr/bin/codesign ")]
+        self.assertEqual(commands, [[
+            "/usr/bin/codesign", "--force", "--sign", "$SIGNING_IDENTITY",
+            "--keychain", "$SIGNING_KEYCHAIN", "--identifier", "$SIGNING_IDENTIFIER",
+            "--options", "runtime", "--timestamp", "--entitlements", "$entitlements", "$SIGNED_APP",
+        ]])
+        self.assertIn('/usr/bin/plutil -convert json -o - "$RUNNER_TEMP/download/yabai.entitlements"', signing)
+        self.assertIn('entitlements="$RUNNER_TEMP/signing/yabai.entitlements"', signing)
+        self.assertIn('/usr/bin/plutil -convert xml1 -o "$entitlements" -', signing)
+        self.assertIn(json.dumps(AUTOMATION_ENTITLEMENTS, separators=(",", ":")), signing)
+        verify = self.release_step("Verify signed application")
+        self.assertIn('/usr/bin/codesign --display --entitlements - --xml "$executable"', verify)
+        self.assertIn(json.dumps(AUTOMATION_ENTITLEMENTS, separators=(",", ":")), verify)
+        self.assertRegex(verify, re.escape('-extract NSAppleEventsUsageDescription raw -expect string')
+                         + r'.*\n\s*"\$SIGNED_APP/Contents/Info.plist"')
+
+    def test_source_bundle_signs_and_checks_the_app_main_executable(self):
+        bundle = (ROOT / "nix/packages/app-bundle.nix").read_text(encoding="utf-8")
+        self.assertIn('--entitlements ${entitlements} "$app"', bundle)
+        self.assertIn('entitlements = ../../assets/yabai.entitlements;', bundle)
+        self.assertIn('/usr/bin/codesign --display --entitlements - --xml "$app/Contents/MacOS/yabai"', bundle)
+        self.assertIn('/usr/bin/plutil -convert json -o - ${entitlements}', bundle)
 
 
 if __name__ == "__main__":
