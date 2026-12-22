@@ -23,6 +23,8 @@ static bool declarative_reload_value_equal(enum declarative_config_id id,
     case DECLARATIVE_VALUE_INT: return a->integer == b->integer;
     case DECLARATIVE_VALUE_UINT: return a->u32 == b->u32;
     case DECLARATIVE_VALUE_FLOAT: return a->real == b->real;
+    case DECLARATIVE_VALUE_TRACK_WEIGHTS:
+        return memcmp(a->track_weights->values, b->track_weights->values, sizeof(a->track_weights->values)) == 0;
     case DECLARATIVE_VALUE_STRUCTURED:
         return a->external_bar.mode == b->external_bar.mode &&
                a->external_bar.top_padding == b->external_bar.top_padding &&

@@ -855,6 +855,17 @@ bool window_node_make_window_order_head(struct window_node *node, uint32_t windo
     return false;
 }
 
+void window_node_swap_window_slots(struct window_node *node, uint32_t first, uint32_t second, bool swap_order)
+{
+    for (int i = 0; i < node->window_count; ++i) {
+        if (node->window_list[i] == first) node->window_list[i] = second;
+        else if (node->window_list[i] == second) node->window_list[i] = first;
+        if (!swap_order) continue;
+        if (node->window_order[i] == first) node->window_order[i] = second;
+        else if (node->window_order[i] == second) node->window_order[i] = first;
+    }
+}
+
 void window_node_swap_window_list(struct window_node *a_node, struct window_node *b_node)
 {
     uint32_t a_prev_order_head = a_node->window_order[0];
@@ -1220,14 +1231,14 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
     return view->root;
 }
 
-bool view_stack_window_node(struct window_node *node, struct window *window)
+static bool view_stack_window_node_at(struct window_node *node, struct window *window, bool append)
 {
     if (node->window_count >= NODE_MAX_WINDOW_COUNT) return false;
 
     uint32_t prev_order_head = node->window_order[0];
     int insert_index = node->window_count;
 
-    for (int i = 0; i < node->window_count; ++i) {
+    for (int i = 0; !append && i < node->window_count; ++i) {
         if (node->window_list[i] == node->window_order[0]) {
             insert_index = i+1;
             break;
@@ -1245,6 +1256,11 @@ bool view_stack_window_node(struct window_node *node, struct window *window)
     insert_feedback_rekey(node, prev_order_head);
 
     return true;
+}
+
+bool view_stack_window_node(struct window_node *node, struct window *window)
+{
+    return view_stack_window_node_at(node, window, false);
 }
 
 void view_abort_window_node_insertion(struct view_insertion_plan *plan)
@@ -1366,7 +1382,7 @@ struct window_node *view_commit_window_node_insertion(struct view *view, struct 
         view_reconcile_single_window_geometry(view, was_single);
         return leaf;
     } else if (view_layout_is_single_root(view->layout)) {
-        if (!view_stack_window_node(view->root, window)) return NULL;
+        if (!view_stack_window_node_at(view->root, window, view_layout_is_tracks(view->layout))) return NULL;
         view_reconcile_single_window_geometry(view, was_single);
         return view->root;
     }
@@ -1393,11 +1409,19 @@ struct area view_padded_area(CGRect bounds, int left, int right, int top, int bo
     return area;
 }
 
-static struct area view_layout_area(struct view *view, CGRect bounds)
+struct area view_layout_area(struct view *view, CGRect bounds)
 {
-    return view_check_flag(view, VIEW_ENABLE_PADDING)
-         ? view_padded_area(bounds, view->left_padding, view->right_padding, view->top_padding, view->bottom_padding)
-         : view_padded_area(bounds, 0, 0, 0, 0);
+    if (!view_check_flag(view, VIEW_ENABLE_PADDING)) return view_padded_area(bounds, 0, 0, 0, 0);
+    if (!view_layout_is_tracks(view->layout)) {
+        return view_padded_area(bounds, view->left_padding, view->right_padding, view->top_padding, view->bottom_padding);
+    }
+
+    double width = fmax(0.0, bounds.size.width), height = fmax(0.0, bounds.size.height);
+    double left = fmin(width, fmax(0.0, view->left_padding));
+    double top = fmin(height, fmax(0.0, view->top_padding));
+    double right = fmax(left, width - fmax(0.0, view->right_padding));
+    double bottom = fmax(top, height - fmax(0.0, view->bottom_padding));
+    return (struct area) { bounds.origin.x + left, bounds.origin.y + top, right - left, bottom - top };
 }
 
 static struct area view_bsp_root_area(struct view *view)
@@ -1654,7 +1678,9 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         if (did_output) fprintf(rsp, ",\n");
 
         struct window_node *first_leaf = window_node_find_first_leaf(view->root);
-        fprintf(rsp, "\t\"first-window\":%" PRIu32, first_leaf ? first_leaf->window_order[0] : 0);
+        uint32_t wid = view_layout_is_tracks(view->layout) ? view_track_top_window(view, 0)
+                     : first_leaf ? first_leaf->window_order[0] : 0;
+        fprintf(rsp, "\t\"first-window\":%" PRIu32, wid);
         did_output = true;
     }
 
@@ -1662,7 +1688,9 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         if (did_output) fprintf(rsp, ",\n");
 
         struct window_node *last_leaf = window_node_find_last_leaf(view->root);
-        fprintf(rsp, "\t\"last-window\":%" PRIu32, last_leaf ? last_leaf->window_order[0] : 0);
+        uint32_t wid = view_layout_is_tracks(view->layout) ? view_track_top_window(view, view_track_count(view) - 1)
+                     : last_leaf ? last_leaf->window_order[0] : 0;
+        fprintf(rsp, "\t\"last-window\":%" PRIu32, wid);
         did_output = true;
     }
 
@@ -1746,6 +1774,140 @@ static void view_update_accordion(struct view *view)
     }
 }
 
+enum view_type view_layout_for_name(const char *text, size_t length)
+{
+    for (enum view_type layout = VIEW_BSP; layout < VIEW_LAYOUT_COUNT; ++layout) {
+        const char *name = view_type_str[layout];
+        if (strlen(name) == length && memcmp(text, name, length) == 0) return layout;
+    }
+    return VIEW_DEFAULT;
+}
+
+bool view_track_weights_parse(const char *text, size_t length, struct view_track_weights *out)
+{
+    struct view_track_weights weights = {0};
+    if (length == sizeof("default") - 1 && memcmp(text, "default", length) == 0) {
+        *out = weights;
+        return true;
+    }
+    size_t at = 0;
+    for (int i = 0; i < NODE_MAX_WINDOW_COUNT; ++i) {
+        while (at < length && (text[at] == ' ' || text[at] == '\t')) ++at;
+        uint32_t weight = 0;
+        while (at < length && text[at] >= '0' && text[at] <= '9') {
+            uint32_t digit = (uint32_t) (text[at++] - '0');
+            if (weight > (UINT32_MAX - digit) / 10) return false;
+            weight = weight * 10 + digit;
+        }
+        if (!weight) return false;
+        weights.values[i] = weight;
+        while (at < length && (text[at] == ' ' || text[at] == '\t')) ++at;
+        if (at == length) {
+            *out = weights;
+            return true;
+        }
+        if (text[at++] != ',') return false;
+    }
+    return false;
+}
+
+static int view_track_count_with_limit(const struct window_node *root, int limit)
+{
+    return limit > 0 && limit < root->window_count ? limit : root->window_count;
+}
+
+int view_track_count(const struct view *view)
+{
+    return view_track_count_with_limit(view->root, g_space_manager.tracks.limit);
+}
+
+uint32_t view_track_top_window(const struct view *view, int track)
+{
+    int count = view_track_count(view);
+    if (track < 0 || track >= count) return 0;
+    if (track < count - 1 || count == view->root->window_count) return view->root->window_list[track];
+
+    /* Only the last track can contain more than one window. Use its MRU head. */
+    struct window_node *root = view->root;
+    for (int i = 0; i < root->window_count; ++i) {
+        uint32_t wid = root->window_order[i];
+        if (view_track_index(view, wid) == track) return wid;
+    }
+    return root->window_list[track];
+}
+
+int view_track_index(const struct view *view, uint32_t wid)
+{
+    struct window_node *root = view->root;
+    int count = view_track_count(view);
+    for (int i = 0; i < root->window_count; ++i) {
+        if (root->window_list[i] == wid) return i < count ? i : count - 1;
+    }
+    return -1;
+}
+
+int view_track_stack_start(const struct view *view, int window_index)
+{
+    int last_track = view_track_count(view) - 1;
+    return last_track >= 0 && view->root->window_count - last_track > 1 &&
+           window_index >= last_track && window_index < view->root->window_count ? last_track : -1;
+}
+
+static uint32_t view_track_weight(const struct view_track_weights *weights, int index)
+{
+    return weights->values[index] ? weights->values[index] : 1;
+}
+
+static void view_update_tracks(struct view *view, const struct view_track_settings *settings)
+{
+    struct window_node *root = view->root;
+    int count = view_track_count_with_limit(root, settings->limit);
+    root->has_window_areas = count > 0;
+    if (!count) return;
+
+    bool columns = view->layout == VIEW_COLUMNS;
+    double origin = columns ? root->area.x : root->area.y;
+    double axis = columns ? root->area.w : root->area.h;
+    double upper = origin + axis;
+    float max_origin = (float) fmin(upper, FLT_MAX);
+    if (max_origin > upper) max_origin = nextafterf(max_origin, -INFINITY);
+    double minimum = fmin(1.0, axis / count);
+    double gap = count > 1 ? fmin(fmax(0.0, window_node_get_gap(view)),
+                                  fmax(0.0, axis - minimum * count) / (count - 1)) : 0.0;
+    double available = axis - gap * (count - 1);
+    uint64_t total_weight = 0, cumulative_weight = 0;
+    for (int i = 0; i < count; ++i) total_weight += view_track_weight(&settings->weights, i);
+
+    double start = 0.0;
+    for (int i = 0; i < count; ++i) {
+        int remaining = count - i - 1;
+        cumulative_weight += view_track_weight(&settings->weights, i);
+        /* Round cumulative boundaries, not individual sizes, and reserve room for later tracks. */
+        double end = remaining ? fmin(available - remaining * minimum,
+                                      fmax(start + minimum, round(available * (double) cumulative_weight / (double) total_weight)))
+                               : available;
+        /* Use the same representable edges for adjacent tracks; independent
+           rounding of origins and widths can make the frames overlap. */
+        float frame_origin = (float) fmin(max_origin, origin + (start + i * gap));
+        double edge = remaining ? (float) fmin(max_origin, origin + (end + i * gap)) - origin : axis;
+        double extent = fmax(0.0, edge - ((double) frame_origin - origin));
+        float frame_extent = (float) fmin(extent, FLT_MAX);
+        if (frame_extent > extent) frame_extent = nextafterf(frame_extent, 0.0f);
+
+        struct area area = root->area;
+        if (columns) {
+            area.x = frame_origin;
+            area.w = frame_extent;
+        } else {
+            area.y = frame_origin;
+            area.h = frame_extent;
+        }
+        root->window_area[i] = area;
+        start = end;
+    }
+    for (int i = count; i < root->window_count; ++i) root->window_area[i] = root->window_area[count-1];
+}
+
 void view_update(struct view *view)
 {
 #ifdef TESTS
@@ -1772,6 +1934,8 @@ void view_update(struct view *view)
         window_node_clear_window_areas(view->root);
         if (view_layout_is_accordion(view->layout)) {
             view_update_accordion(view);
+        } else if (view_layout_is_tracks(view->layout)) {
+            view_update_tracks(view, &g_space_manager.tracks);
         } else {
             window_node_update(view, view->root);
         }

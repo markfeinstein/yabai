@@ -320,7 +320,7 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
     } else if ([type isEqualToString:@"set_space_layout"]) {
         const char *keys[] = {"type", "layout"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
-        static const char *values[] = {"bsp", "stack", "float", "accordion_horizontal", "accordion_vertical"};
+        static const char *values[] = {"bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows"};
         json_path_format(path, sizeof(path), "%s.layout", base);
         int layout = enum_value(action[@"layout"], values, sizeof(values) / sizeof(*values));
         if (layout < 0) return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid Space layout");

@@ -608,7 +608,7 @@ static bool window_manager_transfer_managed_window_internal(struct window_manage
     window_manager_adjust_layer(window, LAYER_BELOW);
 
     if (flush) {
-        if (view_layout_is_accordion(src_view->layout)) view_update(src_view);
+        if (view_layout_has_window_areas(src_view->layout)) view_update(src_view);
         if (view_space_is_visible(src_view->sid)) view_flush(src_view);
         else view_set_flag(src_view, VIEW_IS_DIRTY);
         space_manager_flush_tiled_window(dst_view, window);
@@ -656,7 +656,7 @@ void window_manager_window_did_order_out(struct window_manager *wm, struct windo
 
     struct view *view = window_manager_find_managed_window(wm, window);
     if (view) {
-        if (!flush && view->layout == VIEW_BSP) {
+        if (!flush && (view->layout == VIEW_BSP || view_layout_is_tracks(view->layout))) {
             window_manager_adjust_layer(window, LAYER_NORMAL);
             view_remove_window_node(view, window);
             view_set_flag(view, VIEW_IS_DIRTY);
@@ -1480,6 +1480,14 @@ struct window *window_manager_find_closest_managed_window_in_direction(struct wi
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        bool columns = view->layout == VIEW_COLUMNS;
+        int offset = direction == (columns ? DIR_WEST : DIR_NORTH) ? -1 :
+                     direction == (columns ? DIR_EAST : DIR_SOUTH) ? 1 : 0;
+        int track = view_track_index(view, window->id);
+        if (!offset || track < 0) return NULL;
+        return window_manager_find_window(wm, view_track_top_window(view, track + offset));
+    }
 
     struct window_node *closest = view_find_window_node_in_direction(view, node, direction);
     if (!closest) return NULL;
@@ -1494,6 +1502,9 @@ struct window *window_manager_find_prev_managed_window(struct space_manager *sm,
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        return window_manager_find_window(wm, view_track_top_window(view, view_track_index(view, window->id) - 1));
+    }
 
     struct window_node *prev = window_node_find_prev_leaf(node);
     if (!prev) return NULL;
@@ -1508,6 +1519,9 @@ struct window *window_manager_find_next_managed_window(struct space_manager *sm,
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        return window_manager_find_window(wm, view_track_top_window(view, view_track_index(view, window->id) + 1));
+    }
 
     struct window_node *next = window_node_find_next_leaf(node);
     if (!next) return NULL;
@@ -1519,6 +1533,7 @@ struct window *window_manager_find_first_managed_window(struct space_manager *sm
 {
     struct view *view = space_manager_find_view(sm, space_manager_active_space());
     if (!view) return NULL;
+    if (view_layout_is_tracks(view->layout)) return window_manager_find_window(wm, view_track_top_window(view, 0));
 
     struct window_node *first = window_node_find_first_leaf(view->root);
     if (!first) return NULL;
@@ -1530,6 +1545,9 @@ struct window *window_manager_find_last_managed_window(struct space_manager *sm,
 {
     struct view *view = space_manager_find_view(sm, space_manager_active_space());
     if (!view) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        return window_manager_find_window(wm, view_track_top_window(view, view_track_count(view) - 1));
+    }
 
     struct window_node *last = window_node_find_last_leaf(view->root);
     if (!last) return NULL;
@@ -1553,6 +1571,13 @@ struct window *window_manager_find_recent_managed_window(struct window_manager *
     return window_manager_find_managed_window(wm, window) ? window : NULL;
 }
 
+static int window_manager_first_stack_index(const struct view *view, struct window_node *node, uint32_t wid)
+{
+    if (!view_layout_is_tracks(view->layout)) return 0;
+    int start = view_track_stack_start(view, window_node_index_of_window(node, wid));
+    return start >= 0 ? start : node->window_count;
+}
+
 struct window *window_manager_find_prev_window_in_stack(struct space_manager *sm, struct window_manager *wm, struct window *window)
 {
     struct view *view = space_manager_find_view(sm, space_manager_active_space());
@@ -1561,7 +1586,8 @@ struct window *window_manager_find_prev_window_in_stack(struct space_manager *sm
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    for (int i = 1; i < node->window_count; ++i) {
+    int start = window_manager_first_stack_index(view, node, window->id);
+    for (int i = start + 1; i < node->window_count; ++i) {
         if (node->window_list[i] == window->id) {
             return window_manager_find_window(wm, node->window_list[i-1]);
         }
@@ -1578,7 +1604,8 @@ struct window *window_manager_find_next_window_in_stack(struct space_manager *sm
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    for (int i = 0; i < node->window_count - 1; ++i) {
+    int start = window_manager_first_stack_index(view, node, window->id);
+    for (int i = start; i < node->window_count - 1; ++i) {
         if (node->window_list[i] == window->id) {
             return window_manager_find_window(wm, node->window_list[i+1]);
         }
@@ -1595,7 +1622,8 @@ struct window *window_manager_find_first_window_in_stack(struct space_manager *s
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    return node->window_count > 1 ? window_manager_find_window(wm, node->window_list[0]) : NULL;
+    int start = window_manager_first_stack_index(view, node, window->id);
+    return node->window_count - start > 1 ? window_manager_find_window(wm, node->window_list[start]) : NULL;
 }
 
 struct window *window_manager_find_last_window_in_stack(struct space_manager *sm, struct window_manager *wm, struct window *window)
@@ -1606,7 +1634,8 @@ struct window *window_manager_find_last_window_in_stack(struct space_manager *sm
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    return node->window_count > 1 ? window_manager_find_window(wm, node->window_list[node->window_count-1]) : NULL;
+    int start = window_manager_first_stack_index(view, node, window->id);
+    return node->window_count - start > 1 ? window_manager_find_window(wm, node->window_list[node->window_count-1]) : NULL;
 }
 
 struct window *window_manager_find_recent_window_in_stack(struct space_manager *sm, struct window_manager *wm, struct window *window)
@@ -1617,7 +1646,17 @@ struct window *window_manager_find_recent_window_in_stack(struct space_manager *
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    return node->window_count > 1 ? window_manager_find_window(wm, node->window_order[1]) : NULL;
+    if (!view_layout_is_tracks(view->layout)) {
+        return node->window_count > 1 ? window_manager_find_window(wm, node->window_order[1]) : NULL;
+    }
+    int start = window_manager_first_stack_index(view, node, window->id);
+    if (node->window_count - start <= 1) return NULL;
+    int matched = 0;
+    for (int i = 0; i < node->window_count; ++i) {
+        uint32_t wid = node->window_order[i];
+        if (view_track_index(view, wid) == start && ++matched == 2) return window_manager_find_window(wm, wid);
+    }
+    return NULL;
 }
 
 struct window *window_manager_find_window_in_stack(struct space_manager *sm, struct window_manager *wm, struct window *window, int index)
@@ -1628,13 +1667,35 @@ struct window *window_manager_find_window_in_stack(struct space_manager *sm, str
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
-    return node->window_count > 1 && in_range_ii(index, 1, node->window_count) ? window_manager_find_window(wm, node->window_list[index-1]) : NULL;
+    int start = window_manager_first_stack_index(view, node, window->id);
+    int count = node->window_count - start;
+    return count > 1 && in_range_ii(index, 1, count) ? window_manager_find_window(wm, node->window_list[start+index-1]) : NULL;
+}
+
+static uint32_t window_manager_track_extreme_size(const struct view *view, bool largest)
+{
+    if (!view->root->has_window_areas) return 0;
+    int count = view_track_count(view);
+    int best_track = -1;
+    double best_size = 0.0;
+    for (int i = 0; i < count; ++i) {
+        struct area area = view->root->window_area[i];
+        double size = (double) area.w * area.h;
+        if (best_track < 0 || (largest ? size > best_size : size <= best_size)) {
+            best_track = i;
+            best_size = size;
+        }
+    }
+    return view_track_top_window(view, best_track);
 }
 
 struct window *window_manager_find_largest_managed_window(struct space_manager *sm, struct window_manager *wm)
 {
     struct view *view = space_manager_find_view(sm, space_manager_active_space());
     if (!view) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        return window_manager_find_window(wm, window_manager_track_extreme_size(view, true));
+    }
 
     uint32_t best_id = 0;
     double best_area = 0.0;
@@ -1658,6 +1719,9 @@ struct window *window_manager_find_smallest_managed_window(struct space_manager 
 {
     struct view *view = space_manager_find_view(sm, space_manager_active_space());
     if (!view) return NULL;
+    if (view_layout_is_tracks(view->layout)) {
+        return window_manager_find_window(wm, window_manager_track_extreme_size(view, false));
+    }
 
     uint32_t best_id = 0;
     double best_area = 0.0;
@@ -2923,6 +2987,7 @@ enum window_op_error window_manager_stack_window(struct space_manager *sm, struc
 
     struct window_node *a_node = view_find_window_node(a_view, a->id);
     if (!a_node) return WINDOW_OP_ERROR_INVALID_SRC_NODE;
+    if (view_layout_is_tracks(a_view->layout)) return WINDOW_OP_ERROR_TRACK_STACK;
     if (a_node->window_count >= NODE_MAX_WINDOW_COUNT) return WINDOW_OP_ERROR_MAX_STACK;
 
     struct view *b_view = window_manager_find_managed_window(wm, b);
@@ -3218,31 +3283,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
     struct layout_history_image before;
     layout_history_begin(wm, a_view == b_view ? a_view : NULL, &before);
     if (a_node == b_node) {
-        int a_list_index = 0;
-        int a_order_index = 0;
-
-        int b_list_index = 0;
-        int b_order_index = 0;
-
-        for (int i = 0; i < a_node->window_count; ++i) {
-            if (a_node->window_list[i] == a->id) {
-                a_list_index = i;
-            } else if (a_node->window_list[i] == b->id) {
-                b_list_index = i;
-            }
-
-            if (a_node->window_order[i] == a->id) {
-                a_order_index = i;
-            } else if (a_node->window_order[i] == b->id) {
-                b_order_index = i;
-            }
-        }
-
-        a_node->window_list[a_list_index] = b->id;
-        a_node->window_order[a_order_index] = b->id;
-
-        a_node->window_list[b_list_index] = a->id;
-        a_node->window_order[b_order_index] = a->id;
+        window_node_swap_window_slots(a_node, a->id, b->id, true);
 
         bool defer_accordion_flush = window_manager_defer_accordion_swap_flush(a_view,
             wm->focused_window_id, a->id, b->id);
@@ -3252,7 +3293,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
             window_manager_focus_window_with_raise(&a->application->psn, a->id, a->ref);
         }
 
-        if (view_layout_is_accordion(a_view->layout) && !defer_accordion_flush) {
+        if (view_layout_has_window_areas(a_view->layout) && !defer_accordion_flush) {
             view_update(a_view);
             view_flush(a_view);
         }
@@ -4045,7 +4086,7 @@ static void window_manager_finalize_mutated_views(struct view **mutated_views, i
 {
     for (int i = 0; i < mutated_count; ++i) {
         struct view *mutated_view = mutated_views[i];
-        if (view_layout_is_accordion(mutated_view->layout)) view_update(mutated_view);
+        if (view_layout_has_window_areas(mutated_view->layout)) view_update(mutated_view);
         if (view_is_dirty(mutated_view) && space_is_visible(mutated_view->sid)) {
             window_node_flush(mutated_view->root);
             view_clear_flag(mutated_view, VIEW_IS_DIRTY);

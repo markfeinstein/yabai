@@ -902,7 +902,8 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
     // restored windows need not be sampled again in this pass.
     int window_count = 0;
     const uint32_t *window_list = NULL;
-    if (view->layout == VIEW_BSP && view->root && !view_is_invalid(view) && !mission_control_is_active()) {
+    if ((view->layout == VIEW_BSP || view_layout_is_tracks(view->layout)) &&
+        view->root && !view_is_invalid(view) && !mission_control_is_active()) {
         window_list = view_find_window_list(view, &window_count);
     }
     // Live visibility state is independent of whether this Space tiles windows.
@@ -922,7 +923,10 @@ static EVENT_HANDLER(WINDOW_RECONCILE)
     }
     // Inventory reconciliation normally flushes the dirty view. An inventory
     // failure must not prevent confirmed order-outs from updating the layout.
-    if (ordered_out && view_is_dirty(view)) view_flush(view);
+    if (ordered_out && view_is_dirty(view)) {
+        if (view_layout_is_tracks(view->layout)) view_update(view);
+        view_flush(view);
+    }
     if (restored || focused_ordered_out) {
 #ifdef TESTS
         if (event_loop_test_window_reconcile_refresh_highlight) {
@@ -993,7 +997,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     }
 
     struct window_node *node = view_find_window_node(view, window->id);
-    if (node->window_count <= 1) return;
+    if (!node || node->window_count <= 1) return;
 
     window_node_make_window_order_head(node, window->id);
 }
@@ -1134,7 +1138,7 @@ static void event_loop_flush_batched_views(struct view **views, int count)
     for (int i = 0; i < count; ++i) {
         struct view *view = views[i];
         if (!view_is_dirty(view)) continue;
-        if (view_layout_is_accordion(view->layout)) event_loop_batched_view_update(view);
+        if (view_layout_has_window_areas(view->layout)) event_loop_batched_view_update(view);
         event_loop_batched_view_flush(view);
     }
 }
@@ -2165,8 +2169,12 @@ static EVENT_HANDLER(WINDOW_MOVED)
         if (!g_mouse_state.window || g_mouse_state.window != window) {
             struct view *view = window_manager_find_managed_window(&g_window_manager, window);
             struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
-            bool differs = node &&
-                (AX_DIFF(node->area.x, new_origin.x) || AX_DIFF(node->area.y, new_origin.y)) &&
+            const struct area *area = node ? &node->area : NULL;
+            if (node && node->has_window_areas && view_layout_is_tracks(view->layout)) {
+                area = &node->window_area[window_node_index_of_window(node, window->id)];
+            }
+            bool differs = area &&
+                (AX_DIFF(area->x, new_origin.x) || AX_DIFF(area->y, new_origin.y)) &&
                 (!node->zoom || AX_DIFF(node->zoom->area.x, new_origin.x) ||
                                AX_DIFF(node->zoom->area.y, new_origin.y));
             bool native_owned = false;
@@ -2294,15 +2302,16 @@ static EVENT_HANDLER(WINDOW_RESIZED)
             if (!g_mouse_state.window || g_mouse_state.window != window) {
                 struct view *view = window_manager_find_managed_window(&g_window_manager, window);
                 struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
-                bool differs = node &&
-                    (AX_DIFF(node->area.x, new_frame.origin.x)   ||
-                     AX_DIFF(node->area.y, new_frame.origin.y)   ||
-                     AX_DIFF(node->area.w, new_frame.size.width) ||
-                     AX_DIFF(node->area.h, new_frame.size.height)) &&
-                    (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
-                                   AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
-                                   AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
-                                   AX_DIFF(node->zoom->area.h, new_frame.size.height));
+                bool differs = node && (view_layout_is_tracks(view->layout)
+                    ? managed_window_frame_differs(node, window->id, new_frame)
+                    : (AX_DIFF(node->area.x, new_frame.origin.x)   ||
+                       AX_DIFF(node->area.y, new_frame.origin.y)   ||
+                       AX_DIFF(node->area.w, new_frame.size.width) ||
+                       AX_DIFF(node->area.h, new_frame.size.height)) &&
+                      (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
+                                     AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
+                                     AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
+                                     AX_DIFF(node->zoom->area.h, new_frame.size.height)));
                 bool native_owned = false;
                 if (g_mouse_state.native_resize.window_id == window->id) {
                     native_owned = native_resize_observe(window, view, node, new_frame, true);
@@ -3269,7 +3278,14 @@ static void mouse_drag_end(int64_t button, CGPoint point)
         struct window_node *a_node = view_find_window_node(src_view, drag_window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
+        if (a_node && (view_layout_is_tracks(src_view->layout) || view_layout_is_tracks(dst_view->layout))) {
+            // Flat track roots represent several tiles, not an entire drag target.
+            if (src_view == dst_view && b_node == a_node) {
+                (void) mouse_drop_action_swap(&g_window_manager, src_view, a_node, drag_window, dst_view, b_node, window);
+            } else {
+                mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, drag_window, a_node);
+            }
+        } else if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
             if (g_mouse_state.feedback_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
@@ -3453,7 +3469,8 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         struct window_node *a_node = view_find_window_node(src_view, drag_window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (a_node && b_node && a_node != b_node) {
+        if (a_node && b_node && a_node != b_node &&
+            !view_layout_is_tracks(src_view->layout) && !view_layout_is_tracks(dst_view->layout)) {
             if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
@@ -3943,7 +3960,9 @@ static struct view *event_loop_topology_create_view(const struct declarative_top
         .w = (float) bounds.size.width - view_padding_sum(view->left_padding, view->right_padding),
         .h = (float) bounds.size.height - view_padding_sum(view->top_padding, view->bottom_padding)
     };
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_is_tracks(view->layout)) {
+        root->area = view_layout_area(view, bounds);
+    } else if (view_layout_is_accordion(view->layout)) {
         float min_x = (float) bounds.origin.x, max_x = (float) CGRectGetMaxX(bounds);
         float min_y = (float) bounds.origin.y, max_y = (float) CGRectGetMaxY(bounds);
         float x = fminf(max_x, fmaxf(min_x, root->area.x));

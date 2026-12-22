@@ -187,6 +187,10 @@ static bool declarative_install_test_candidate_value_applied(
     case DECLARATIVE_CONFIG_RIGHT_PADDING: return bundle->space_manager.right_padding == value->integer;
     case DECLARATIVE_CONFIG_WINDOW_GAP: return bundle->space_manager.window_gap == value->integer;
     case DECLARATIVE_CONFIG_ACCORDION_PADDING: return bundle->space_manager.accordion_padding == value->integer;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: return bundle->space_manager.tracks.limit == value->integer;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS:
+        return memcmp(bundle->space_manager.tracks.weights.values, value->track_weights->values,
+                      sizeof(value->track_weights->values)) == 0;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH: return bundle->space_manager.single_window_max_width == value->integer;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return bundle->space_manager.single_window_min_width == value->integer;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO: return bundle->space_manager.single_window_width_ratio == value->real;
@@ -215,12 +219,14 @@ TEST_FUNC(declarative_startup_install_candidate_mapping_covers_all_settings,
     for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
         struct declarative_startup_bundle bundle = {0};
         struct declarative_value value = { .present = true };
+        struct view_track_weights weights = { .values = { 2, 1 } };
         switch (declarative_config_descriptors[id].kind) {
         case DECLARATIVE_VALUE_BOOL: value.boolean = true; break;
         case DECLARATIVE_VALUE_INT: value.integer = 7; break;
         case DECLARATIVE_VALUE_UINT: value.u32 = 7; break;
         case DECLARATIVE_VALUE_FLOAT: value.real = 0.25f; break;
         case DECLARATIVE_VALUE_ENUM: value.enumeration = 1; break;
+        case DECLARATIVE_VALUE_TRACK_WEIGHTS: value.track_weights = &weights; break;
         case DECLARATIVE_VALUE_STRUCTURED:
             value.external_bar = (struct declarative_external_bar) {
                 .mode = EXTERNAL_BAR_MAIN, .top_padding = 7, .bottom_padding = 3

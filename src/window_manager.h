@@ -24,6 +24,7 @@ enum window_op_error
     WINDOW_OP_ERROR_MAX_STACK,
     WINDOW_OP_ERROR_SAME_STACK,
     WINDOW_OP_ERROR_SPACE_MOVE_FAILED,
+    WINDOW_OP_ERROR_TRACK_STACK,
 };
 
 enum managed_window_result

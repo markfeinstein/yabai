@@ -197,7 +197,7 @@ Enum fields are:
 * `menubar_interface`: `menu`, `panel`, `auto`;
 * `menubar_style`: `automatic`, `compact`, `expanded`;
 * `menubar_space_filter`: `occupied`, `all`;
-* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`;
+* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`, `columns`, `rows`;
 * `split_type`: `vertical`, `horizontal`, `auto`;
 * `auto_balance`: `off`, `on`, `x-axis`, `y-axis`;
 * `mouse_modifier`: `alt`, `shift`, `cmd`, `ctrl`, `fn`;
@@ -220,11 +220,14 @@ Numeric fields are:
 * `insert_feedback_width`: finite display points greater than zero, default 2; rendering clamps it to half the feedback frame's shorter dimension;
 * `top_padding`, `bottom_padding`, `left_padding`, `right_padding`, `window_gap`: mathematical integer `INT_MIN...INT_MAX`;
 * `accordion_padding`: mathematical integer `0...INT_MAX`, default 30 display points;
+* `track_limit`: global mathematical integer `0...INT_MAX`, default 0 (no additional cap);
 * `single_window_max_width`: mathematical integer `0...INT_MAX`, default 0 (no ceiling);
 * `single_window_min_width`: mathematical integer `0...INT_MAX`, default 0 (no floor);
 * `single_window_width_ratio`: finite float greater than zero and at most 1, default 1;
 * `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
 * `split_ratio`: `0.1...0.9`.
+
+`track_weights` is a global string: use `"default"` for equal weights or a comma-separated list of positive integers through `UINT32_MAX`, such as `"3,2,1"`.
 
 `external_bar` is an exact object. All three fields are required: `mode` is `off`, `main` or `all`, while `top_padding` and `bottom_padding` are mathematical integers in `INT_MIN...INT_MAX`.
 
@@ -381,6 +384,28 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
       }
     }
   ]
+}
+----
+
+Weighted columns and rows
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`columns` tiles left to right; `rows` tiles top to bottom. Both use the selected Space's padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. Dropping a managed window on another in the same Space swaps their slots.
+
+By default, each managed window gets an equal track. Set global `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit beyond the shared flat-layout window capacity. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
+
+Set global `track_weights` to assign relative sizes. For `"3,2,1"`, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight `1`; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+
+Select either layout with `yabai -m space --layout columns`, a declarative `layout` setting, or a native `set_space_layout` action such as `{ "type": "set_space_layout", "layout": "rows" }`. The existing native `cycle_space_layout` sequence does not include `columns` or `rows`.
+
+For example, to use two weighted columns on Mission Control Space 9, with later windows stacked in the second column:
+
+[source,jsonc]
+----
+{
+  "version": 1,
+  "config": { "track_limit": 2, "track_weights": "3,2" },
+  "spaces": [{ "match": { "index": 9 }, "settings": { "layout": "columns" } }]
 }
 ----
 
@@ -724,6 +749,12 @@ Global Settings
     Stroke width in display points for insert feedback. Must be finite and greater than zero. +
     Rendering clamps the width to half the shorter feedback-frame dimension. (default: 2)
 
+*track_limit* ['<nonnegative integer number>']::
+    Set the maximum number of tracks on every `columns` and `rows` Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
+
+*track_weights* ['default|<weight>[,<weight>...]']::
+    Set relative sizes for `columns` and `rows` tracks. Each weight must be a positive integer through `UINT32_MAX`; at most 32 weights can be given. Missing weights are `1`. Use `default` to reset to equal weights. (default: default)
+
 *split_ratio* ['<SPLIT_RATIO_SEL>']::
     Set the default size distribution for new BSP splits on Spaces without a higher-precedence scoped value.
 
@@ -757,8 +788,8 @@ Global Settings
 Space Settings
 ^^^^^^^^^^^^^^
 
-*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical']::
-    Set the layout of the selected space. `accordion_horizontal` arranges the strips along the x-axis; `accordion_vertical` arranges them along the y-axis.
+*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows']::
+    Set the layout of the selected space. `accordion_horizontal` arranges strips along the x-axis; `accordion_vertical` arranges them along the y-axis. `columns` tiles side by side; `rows` tiles top to bottom.
 
 *split_type* ['vertical|horizontal|auto']::
     Specify how a window should be split. +
@@ -782,7 +813,7 @@ Space Settings
     Size of the gap that separates windows for the selected space.
 
 *accordion_padding* ['<nonnegative integer number>']::
-    Requested exposed strip size for accordion layouts. The default is 30 display points. This setting has no effect on `bsp`, `stack` or `float` geometry.
+    Requested exposed strip size for accordion layouts. The default is 30 display points. Other layouts are unaffected.
 
 *single_window_max_width* ['<nonnegative integer number>']::
     Optional absolute ceiling in display points when the selected Space contains exactly one managed window. Zero disables the ceiling. Multiple managed windows retain ordinary layout geometry.
@@ -891,7 +922,7 @@ COMMAND
 *--toggle* 'padding|gap|mission-control|show-desktop'::
     Toggle space setting on or off for the selected space.
 
-*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical'::
+*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows'::
     Set the layout of the selected space.
 
 *--label* ['<LABEL>']::
@@ -945,6 +976,7 @@ COMMAND
 
 *--stack* '<WINDOW_SEL>'::
     Stack the given window on top of the selected window. +
+    `columns` and `rows` stack overflow automatically and do not accept this command as a destination. +
     Any kind of warp operation performed on a stacked window will unstack it.
 
 *--insert* '<DIR_SEL>|stack'::

@@ -179,7 +179,7 @@ static bool layout_history_read_node(struct window_manager *wm, const struct vie
 static bool layout_history_capture(struct window_manager *wm, struct view *view,
                                    struct layout_history_image *image)
 {
-    if (!view || !view->sid || view->layout < VIEW_BSP || view->layout > VIEW_ACCORDION_VERTICAL ||
+    if (!view || !view->sid || !view_layout_is_valid(view->layout) ||
         view->layout == VIEW_FLOAT || !layout_history_copy_uuid(view->uuid, image->uuid)) return false;
 
     image->layout = view->layout;

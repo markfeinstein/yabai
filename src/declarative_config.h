@@ -79,7 +79,9 @@
     X(SKIP_SPACE_ANIMATION,  COMMAND_CONFIG_SKIP_SPACE_ANIMATION,  "skip_window_focus_animation",   BOOL,       GLOBAL, BOOL,             SKIP_SPACE_ANIMATION) \
     X(MINIMUM_TILE_WIDTH,    COMMAND_CONFIG_MINIMUM_TILE_WIDTH,     "minimum_tile_width",            INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_WIDTH) \
     X(MINIMUM_TILE_HEIGHT,   COMMAND_CONFIG_MINIMUM_TILE_HEIGHT,    "minimum_tile_height",           INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_HEIGHT) \
-    X(SPLIT_OVERFLOW,        COMMAND_CONFIG_SPLIT_OVERFLOW,         "split_overflow",                ENUM,       GLOBAL, SPLIT_OVERFLOW,   SPLIT_OVERFLOW)
+    X(SPLIT_OVERFLOW,        COMMAND_CONFIG_SPLIT_OVERFLOW,         "split_overflow",                ENUM,       GLOBAL, SPLIT_OVERFLOW,   SPLIT_OVERFLOW) \
+    X(TRACK_LIMIT,           COMMAND_CONFIG_TRACK_LIMIT,            "track_limit",                   INT,        GLOBAL, NONNEGATIVE_INT,  TRACK_LIMIT) \
+    X(TRACK_WEIGHTS,         COMMAND_CONFIG_TRACK_WEIGHTS,          "track_weights",                 TRACK_WEIGHTS, GLOBAL, TRACK_WEIGHTS, TRACK_WEIGHTS)
 
 #define RULE_FIELD_LIST(X) \
     X(LABEL,       ARGUMENT_RULE_KEY_LABEL,      "label",               "label",             "label",               METADATA) \
@@ -101,7 +103,7 @@
     X(FULLSCREEN,  ARGUMENT_RULE_KEY_FULLSCR,    "native_fullscreen",   "native-fullscreen", "native-fullscreen",   EFFECT) \
     X(SCRATCHPAD,  ARGUMENT_RULE_KEY_SCRATCHPAD, "scratchpad",          "scratchpad",        "scratchpad",           EFFECT)
 
-enum declarative_value_kind { DECLARATIVE_VALUE_BOOL, DECLARATIVE_VALUE_ENUM, DECLARATIVE_VALUE_INT, DECLARATIVE_VALUE_UINT, DECLARATIVE_VALUE_FLOAT, DECLARATIVE_VALUE_STRUCTURED };
+enum declarative_value_kind { DECLARATIVE_VALUE_BOOL, DECLARATIVE_VALUE_ENUM, DECLARATIVE_VALUE_INT, DECLARATIVE_VALUE_UINT, DECLARATIVE_VALUE_FLOAT, DECLARATIVE_VALUE_STRUCTURED, DECLARATIVE_VALUE_TRACK_WEIGHTS };
 enum declarative_scope { DECLARATIVE_SCOPE_GLOBAL, DECLARATIVE_SCOPE_SPACE };
 enum declarative_config_id {
 #define X(id, compat, name, kind, scope, validator, setter) DECLARATIVE_CONFIG_##id,
@@ -134,7 +136,8 @@ RULE_FIELD_LIST(X)
 enum declarative_error_stage { DECLARATIVE_ERROR_NONE, DECLARATIVE_ERROR_PATH, DECLARATIVE_ERROR_OPEN, DECLARATIVE_ERROR_READ, DECLARATIVE_ERROR_FILE, DECLARATIVE_ERROR_ENCODING, DECLARATIVE_ERROR_JSONC, DECLARATIVE_ERROR_JSON, DECLARATIVE_ERROR_SCHEMA, DECLARATIVE_ERROR_REGEX, DECLARATIVE_ERROR_ALLOCATION, DECLARATIVE_ERROR_RUNTIME };
 struct declarative_error { enum declarative_error_stage stage; size_t line; size_t column; char path[PATH_MAX * 4]; char json_path[256]; char message[160]; };
 struct declarative_external_bar { int mode; int top_padding; int bottom_padding; };
-struct declarative_value { bool present; union { bool boolean; int integer; uint32_t u32; float real; int enumeration; struct declarative_external_bar external_bar; }; };
+struct view_track_weights;
+struct declarative_value { bool present; union { bool boolean; int integer; uint32_t u32; float real; int enumeration; struct declarative_external_bar external_bar; struct view_track_weights *track_weights; }; };
 struct declarative_matcher { char *pattern; bool exclude; };
 
 enum declarative_display_boolean { DECLARATIVE_DISPLAY_UNKNOWN, DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES };

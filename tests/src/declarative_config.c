@@ -1,5 +1,5 @@
 TEST_FUNC(declarative_inventory_is_canonical,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 56);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 58);
     TEST_CHECK(DECLARATIVE_RULE_FIELD_COUNT, 18);
     for (int i = 0; i < DECLARATIVE_CONFIG_COUNT; ++i) {
         const char *name = declarative_config_descriptors[i].name;
@@ -326,6 +326,7 @@ TEST_FUNC(declarative_enums_are_runtime_values,
         {"menubar_space_filter","occupied",MENU_BAR_SPACE_FILTER_OCCUPIED},{"menubar_space_filter","all",MENU_BAR_SPACE_FILTER_ALL},
         {"layout","bsp",VIEW_BSP},{"layout","stack",VIEW_STACK},{"layout","float",VIEW_FLOAT},
         {"layout","accordion_horizontal",VIEW_ACCORDION_HORIZONTAL},{"layout","accordion_vertical",VIEW_ACCORDION_VERTICAL},
+        {"layout","columns",VIEW_COLUMNS},{"layout","rows",VIEW_ROWS},
         {"split_type","vertical",SPLIT_Y},{"split_type","horizontal",SPLIT_X},{"split_type","auto",SPLIT_AUTO},
         {"auto_balance","off",SPLIT_NONE},{"auto_balance","on",SPLIT_X|SPLIT_Y},{"auto_balance","x-axis",SPLIT_X},{"auto_balance","y-axis",SPLIT_Y},
         {"mouse_modifier","alt",MOUSE_MOD_ALT},{"mouse_modifier","shift",MOUSE_MOD_SHIFT},{"mouse_modifier","cmd",MOUSE_MOD_CMD},{"mouse_modifier","ctrl",MOUSE_MOD_CTRL},{"mouse_modifier","fn",MOUSE_MOD_FN},
@@ -350,6 +351,39 @@ TEST_FUNC(declarative_enums_are_runtime_values,
     struct enum_case layers[]={{"sub_layer","below",LAYER_BELOW},{"sub_layer","normal",LAYER_NORMAL},{"sub_layer","above",LAYER_ABOVE},{"sub_layer","auto",LAYER_AUTO}};
     for(size_t i=0;i<4;++i){char json[256];snprintf(json,sizeof(json),"{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"x\"}},\"effects\":{\"sub_layer\":\"%s\"}}]}",layers[i].spelling);struct declarative_config_model*m=NULL;struct declarative_error e={0};TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"layer",&m,&e),true);if(m)TEST_CHECK(m->rules[0].layer,layers[i].value);declarative_config_destroy(m);}
 )
+
+TEST_FUNC(declarative_columns_and_rows_config_accepts_only_global_track_settings,
+{
+    const char *accepted[] = {
+        "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"3, 1,4294967295\"}}",
+        "{\"version\":1,\"config\":{\"track_limit\":0,\"track_weights\":\"default\"},"
+        "\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"rows\"}}]}"
+    };
+    for (size_t i = 0; i < array_count(accepted); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) accepted[i], strlen(accepted[i]),
+                                                  "tracks.jsonc", &model, &error), true);
+        declarative_config_destroy(model);
+    }
+    const char *rejected[] = {
+        "{\"version\":1,\"config\":{\"track_limit\":-1}}",
+        "{\"version\":1,\"config\":{\"track_limit\":1.5}}",
+        "{\"version\":1,\"config\":{\"track_weights\":[3,1]}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"4294967296\"}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"1,0\"}}",
+        "{\"version\":1,\"config\":{\"track_weights\":\"1,\"}}",
+        "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"track_limit\":2}}]}"
+    };
+    for (size_t i = 0; i < array_count(rejected); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) rejected[i], strlen(rejected[i]),
+                                                  "tracks.jsonc", &model, &error), false);
+        TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+        declarative_config_destroy(model);
+    }
+})
 
 TEST_FUNC(declarative_window_focus_fallback_schema_is_strict_and_global_only,
     const char *accepted[] = {

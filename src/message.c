@@ -90,11 +90,6 @@ static bool message_assign_string(char **target, char *value)
 #define ARGUMENT_CONFIG_WINDOW_INSERT_FIRST   "first"
 #define ARGUMENT_CONFIG_WINDOW_INSERT_LAST    "last"
 #define ARGUMENT_CONFIG_SHADOW_FLT            "float"
-#define ARGUMENT_CONFIG_LAYOUT_BSP            "bsp"
-#define ARGUMENT_CONFIG_LAYOUT_STACK          "stack"
-#define ARGUMENT_CONFIG_LAYOUT_FLOAT          "float"
-#define ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL "accordion_horizontal"
-#define ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL   "accordion_vertical"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_Y          "vertical"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_X          "horizontal"
 #define ARGUMENT_CONFIG_SPLIT_TYPE_AUTO       "auto"
@@ -146,11 +141,6 @@ static bool message_assign_string(char **target, char *value)
 #define ARGUMENT_SPACE_TGL_GAP      "gap"
 #define ARGUMENT_SPACE_TGL_MC       "mission-control"
 #define ARGUMENT_SPACE_TGL_SD       "show-desktop"
-#define ARGUMENT_SPACE_LAYOUT_BSP   "bsp"
-#define ARGUMENT_SPACE_LAYOUT_STACK "stack"
-#define ARGUMENT_SPACE_LAYOUT_FLT   "float"
-#define ARGUMENT_SPACE_LAYOUT_ACCORDION_HORIZONTAL "accordion_horizontal"
-#define ARGUMENT_SPACE_LAYOUT_ACCORDION_VERTICAL   "accordion_vertical"
 /* ----------------------------------------------------------------------------- */
 
 /* --------------------------------DOMAIN WINDOW-------------------------------- */
@@ -866,6 +856,7 @@ static int config_integer_current(enum declarative_config_id id, const struct vi
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return view ? view->single_window_min_width : g_space_manager.single_window_min_width;
     case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return g_space_manager.minimum_tile_width;
     case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return g_space_manager.minimum_tile_height;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: return g_space_manager.tracks.limit;
     default: return 0;
     }
 }
@@ -1225,39 +1216,31 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(command, COMMAND_CONFIG_LAYOUT)) {
             struct token value = get_token(&message);
-            if (sel_sid) {
-                struct view *view = selected_view;
-                if (!token_is_valid(value)) {
-                    fprintf(rsp, "%s\n", view_type_str[view->layout]);
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_BSP)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_BSP));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_STACK)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_STACK));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_FLOAT)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_FLOAT));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_ACCORDION_HORIZONTAL));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL)) {
-                    handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, VIEW_ACCORDION_VERTICAL));
-                } else {
-                    daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
-                }
+            enum view_type layout = view_layout_for_name(value.text, (size_t) value.length);
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", view_type_str[sel_sid ? selected_view->layout : g_space_manager.layout]);
+            } else if (!view_layout_is_valid(layout)) {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            } else if (sel_sid) {
+                handle_space_layout_result(rsp, declarative_apply_runtime_layout_for_view(&g_space_manager, selected_view, sel_sid, layout));
             } else {
-                if (!token_is_valid(value)) {
-                    fprintf(rsp, "%s\n", view_type_str[g_space_manager.layout]);
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_BSP)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_BSP }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_STACK)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_STACK }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_FLOAT)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_FLOAT }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_HORIZONTAL)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_ACCORDION_HORIZONTAL }, 0));
-                } else if (token_equals(value, ARGUMENT_CONFIG_LAYOUT_ACCORDION_VERTICAL)) {
-                    handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = VIEW_ACCORDION_VERTICAL }, 0));
-                } else {
-                    daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+                handle_global_layout_result(rsp, declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &(struct declarative_value) { .present = true, .enumeration = layout }, 0));
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_TRACK_WEIGHTS)) {
+            struct token value = get_token(&message);
+            struct view_track_weights weights;
+            if (!token_is_valid(value)) {
+                const uint32_t *values = g_space_manager.tracks.weights.values;
+                if (!values[0]) fprintf(rsp, "default");
+                for (int i = 0; i < NODE_MAX_WINDOW_COUNT && values[i]; ++i) {
+                    fprintf(rsp, "%s%" PRIu32, i ? "," : "", values[i]);
                 }
+                fprintf(rsp, "\n");
+            } else if (view_track_weights_parse(value.text, (size_t) value.length, &weights)) {
+                declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS,
+                    &(struct declarative_value) { .present = true, .track_weights = &weights }, 0);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_CONFIG_SPLIT_RATIO)) {
             struct token_value value = token_to_value(get_token(&message));
@@ -1789,16 +1772,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(command, COMMAND_SPACE_LAYOUT)) {
             struct token value = get_token(&message);
-            if (token_equals(value, ARGUMENT_SPACE_LAYOUT_BSP)) {
-                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_BSP));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_STACK)) {
-                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_STACK));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_FLT)) {
-                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_FLOAT));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_HORIZONTAL)) {
-                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_ACCORDION_HORIZONTAL));
-            } else if (token_equals(value, ARGUMENT_SPACE_LAYOUT_ACCORDION_VERTICAL)) {
-                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, VIEW_ACCORDION_VERTICAL));
+            enum view_type layout = view_layout_for_name(value.text, (size_t) value.length);
+            if (view_layout_is_valid(layout)) {
+                handle_space_layout_result(rsp, layout_history_set_space_layout(acting_sid, layout));
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -2041,6 +2017,8 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot stack window, max capacity of %d reached.\n", NODE_MAX_WINDOW_COUNT);
                 } else if (result == WINDOW_OP_ERROR_SAME_WINDOW) {
                     daemon_fail(rsp, "cannot stack a window onto itself.\n");
+                } else if (result == WINDOW_OP_ERROR_TRACK_STACK) {
+                    daemon_fail(rsp, "cannot stack onto this window: columns and rows only stack overflow automatically.\n");
                 } else {
                     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW | MENU_BAR_DIRTY_SPACE);
                 }

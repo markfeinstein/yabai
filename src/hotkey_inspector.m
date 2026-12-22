@@ -127,7 +127,8 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
     static NSString *const layouts[] = {
         [HOTKEY_SPACE_LAYOUT_BSP] = @"bsp", [HOTKEY_SPACE_LAYOUT_STACK] = @"stack",
         [HOTKEY_SPACE_LAYOUT_FLOAT] = @"float", [HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL] = @"accordion_horizontal",
-        [HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL] = @"accordion_vertical"
+        [HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL] = @"accordion_vertical",
+        [HOTKEY_SPACE_LAYOUT_COLUMNS] = @"columns", [HOTKEY_SPACE_LAYOUT_ROWS] = @"rows"
     };
     switch (action->type) {
     case HOTKEY_ACTION_FOCUS_WINDOW:

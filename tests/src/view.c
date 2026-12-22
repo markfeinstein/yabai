@@ -927,7 +927,7 @@ TEST_FUNC(legacy_view_and_split_allocations_are_transactional,
 TEST_FUNC(view_insertion_preparation_enforces_single_root_capacity_and_layout,
 {
     const enum view_type single_root_layouts[] = {
-        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL
+        VIEW_STACK, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL, VIEW_COLUMNS, VIEW_ROWS
     };
     struct window window = { .id = 99 };
 

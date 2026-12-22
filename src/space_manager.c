@@ -258,7 +258,7 @@ void space_manager_untile_window(struct view *view, struct window *window)
 
     window_manager_adjust_layer(window, LAYER_NORMAL);
     struct window_node *node = view_remove_window_node(view, window);
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
         view_flush(view);
         return;
@@ -417,7 +417,7 @@ static void space_manager_layout_publish(void *opaque)
 static bool space_manager_apply_layout_transaction(struct space_manager *sm, struct view *selected,
                                                    enum view_type layout, bool global)
 {
-    if (!sm || layout < VIEW_BSP || layout > VIEW_ACCORDION_VERTICAL) return false;
+    if (!sm || !view_layout_is_valid(layout)) return false;
     size_t count = (size_t) sm->view.count;
     if (!count) {
         if (global) sm->layout = layout;
@@ -594,6 +594,24 @@ void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int w
             view_flush(view);
         }
     })
+}
+
+void space_manager_set_track_settings(struct space_manager *sm, const struct view_track_settings *settings, bool flush)
+{
+    if (sm->tracks.limit == settings->limit &&
+        memcmp(sm->tracks.weights.values, settings->weights.values, sizeof(settings->weights.values)) == 0) return;
+
+    sm->tracks = *settings;
+    table_for (struct view *view, sm->view, {
+        if (!view_layout_is_tracks(view->layout)) continue;
+        if (flush) {
+            view_update(view);
+            view_flush(view);
+        } else {
+            view_clear_flag(view, VIEW_IS_VALID);
+            view_set_flag(view, VIEW_IS_DIRTY);
+        }
+    });
 }
 
 void space_manager_set_accordion_padding_for_all_spaces(struct space_manager *sm, int accordion_padding)
@@ -847,7 +865,7 @@ void space_manager_flush_tiled_window(struct view *view, struct window *window)
     if (!view || !window || view->layout == VIEW_FLOAT) return;
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return;
-    if (view_layout_is_accordion(view->layout)) {
+    if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
         view_flush(view);
     } else if (view_space_is_visible(view->sid)) {
@@ -1781,6 +1799,7 @@ bool space_manager_begin(struct space_manager *sm)
 {
     sm->layout = VIEW_FLOAT;
     sm->accordion_padding = 30;
+    sm->tracks = (struct view_track_settings) {0};
     sm->single_window_max_width = 0;
     sm->single_window_min_width = 0;
     sm->single_window_width_ratio = 1.0f;

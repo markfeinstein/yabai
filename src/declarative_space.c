@@ -708,7 +708,7 @@ bool declarative_space_validate_root(const struct view *view,
     if (valid) {
         if (view_layout_is_single_root(view->layout) && (context.node_count != 1 || (view->root->left || view->root->right))) valid = false;
         if (view->layout == VIEW_FLOAT && (context.node_count != 1 || context.wid_count != 0)) valid = false;
-        if (view->layout < VIEW_BSP || view->layout > VIEW_ACCORDION_VERTICAL) valid = false;
+        if (!view_layout_is_valid(view->layout)) valid = false;
         bool insertion_found = view->insertion_point == 0;
         for (size_t i = 0; valid && i < context.node_count; ++i) {
             struct window_node *node = context.nodes[i];
@@ -1034,7 +1034,7 @@ static enum view_type declarative_space_final_layout(const struct declarative_sp
 {
     int layout = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer;
     /* Runtime cells are validated at ingress; retaining the live layout keeps synthetic before-image fixtures safe. */
-    return layout >= VIEW_BSP && layout <= VIEW_ACCORDION_VERTICAL ? (enum view_type) layout : target->target.view->layout;
+    return view_layout_is_valid(layout) ? (enum view_type) layout : target->target.view->layout;
 }
 
 static bool declarative_space_target_accepts(const struct declarative_space_prepared_target *target, uint64_t sid)
@@ -1218,12 +1218,12 @@ static bool declarative_space_prune_empty_leaf(struct declarative_space_prepared
     return true;
 }
 
-static bool declarative_space_stack_add(struct window_node *node, uint32_t wid)
+static bool declarative_space_stack_add(struct window_node *node, uint32_t wid, bool append)
 {
     if (node->window_count >= NODE_MAX_WINDOW_COUNT) return false;
     int index = node->window_count;
     if (node->window_count) {
-        for (int i = 0; i < node->window_count; ++i) {
+        for (int i = 0; !append && i < node->window_count; ++i) {
             if (node->window_list[i] == node->window_order[0]) { index = i + 1; break; }
         }
         memmove(node->window_list + index + 1, node->window_list + index,
@@ -1458,7 +1458,7 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
         choice = view_bsp_fit_choose(root, leaf, window, fit);
         if (choice.leaf) leaf = choice.leaf;
         if (choice.stack) {
-            if (!declarative_space_stack_add(leaf, wid)) return false;
+            if (!declarative_space_stack_add(leaf, wid, false)) return false;
             added_entry->node = leaf;
             if (view_bsp_fit_has_area(fit->root_area)) {
                 root->area = fit->root_area;
@@ -1810,7 +1810,7 @@ static bool declarative_space_make_converted_root(struct declarative_space_prepa
             uint32_t wid = target->final_wids[i];
             struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
             if (!entry || entry->node) continue;
-            if (!declarative_space_stack_add(root, wid)) return false;
+            if (!declarative_space_stack_add(root, wid, view_layout_is_tracks(layout))) return false;
             entry->node = root;
         }
         return true;
@@ -1956,7 +1956,7 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
         uint32_t wid = target->final_wids[i];
         struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
         if (!entry || entry->node) continue;
-        bool added = view_layout_is_single_root(layout) ? declarative_space_stack_add(root, wid) :
+        bool added = view_layout_is_single_root(layout) ? declarative_space_stack_add(root, wid, view_layout_is_tracks(layout)) :
                      declarative_space_bsp_add_indexed(root, target, &context, wid, target->final_insertion_point,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE].value.integer,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32,
@@ -2257,7 +2257,7 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     if ((mode != DECLARATIVE_SPACE_PRESERVE_RUNTIME && mode != DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD) ||
-        !defaults || defaults->layout < VIEW_BSP || defaults->layout > VIEW_ACCORDION_VERTICAL ||
+        !defaults || !view_layout_is_valid(defaults->layout) ||
         defaults->accordion_padding < 0 || defaults->single_window_max_width < 0 ||
         defaults->single_window_min_width < 0 || defaults->minimum_tile_width < 0 || defaults->minimum_tile_height < 0 ||
         (defaults->split_overflow != SPLIT_OVERFLOW_SPLIT && defaults->split_overflow != SPLIT_OVERFLOW_STACK) ||

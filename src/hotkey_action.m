@@ -262,6 +262,8 @@ static enum view_type hotkey_view_layout(enum hotkey_space_layout layout)
     case HOTKEY_SPACE_LAYOUT_FLOAT: return VIEW_FLOAT;
     case HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL: return VIEW_ACCORDION_HORIZONTAL;
     case HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL: return VIEW_ACCORDION_VERTICAL;
+    case HOTKEY_SPACE_LAYOUT_COLUMNS: return VIEW_COLUMNS;
+    case HOTKEY_SPACE_LAYOUT_ROWS: return VIEW_ROWS;
     }
     return VIEW_DEFAULT;
 }
@@ -401,7 +403,10 @@ static bool hotkey_cycle_space_layout(void)
     case VIEW_ACCORDION_HORIZONTAL: next = VIEW_ACCORDION_VERTICAL; break;
     case VIEW_ACCORDION_VERTICAL:
     case VIEW_FLOAT:
-    case VIEW_DEFAULT: next = VIEW_BSP; break;
+    case VIEW_COLUMNS:
+    case VIEW_ROWS:
+    case VIEW_DEFAULT:
+    case VIEW_LAYOUT_COUNT: break;
     }
     return layout_history_set_space_layout(sid, next) == DECLARATIVE_APPLY_OK;
 }

@@ -763,7 +763,9 @@ static struct view *declarative_detached_view_create(const struct declarative_to
         root->area.w -= view_padding_sum(view->left_padding, view->right_padding);
         root->area.y += (float) view->top_padding;
         root->area.h -= view_padding_sum(view->top_padding, view->bottom_padding);
-        if (view_layout_is_accordion(view->layout)) {
+        if (view_layout_is_tracks(view->layout)) {
+            root->area = view_layout_area(view, bounds);
+        } else if (view_layout_is_accordion(view->layout)) {
             float min_x = (float) bounds.origin.x, max_x = (float) CGRectGetMaxX(bounds);
             float min_y = (float) bounds.origin.y, max_y = (float) CGRectGetMaxY(bounds);
             float x = fminf(max_x, fmaxf(min_x, root->area.x));
@@ -869,7 +871,7 @@ bool declarative_detached_view_table_prepare(const struct declarative_topology *
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     if (!declarative_topology_validate_owned(topology) || !defaults ||
-        defaults->layout < VIEW_BSP || defaults->layout > VIEW_ACCORDION_VERTICAL ||
+        !view_layout_is_valid(defaults->layout) ||
         defaults->accordion_padding < 0 || defaults->single_window_max_width < 0 ||
         defaults->single_window_min_width < 0 ||
         !(defaults->single_window_width_ratio > 0.0f && defaults->single_window_width_ratio <= 1.0f) ||

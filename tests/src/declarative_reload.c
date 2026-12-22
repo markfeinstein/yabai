@@ -487,6 +487,77 @@ static void declarative_reload_set_inventory(struct declarative_reload_fixture *
     }
 }
 
+static bool declarative_reload_test_weighted_tracks_update(struct view *view, void *context)
+{
+    if (view_layout_is_tracks(view->layout)) {
+        view->root->area = view_layout_area(view, CGRectMake(-100, 0, 800, 600));
+        view_update_tracks(view, &g_space_manager.tracks);
+    }
+    return declarative_reload_test_postcommit_view(view, context);
+}
+
+TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_membership,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"window_gap\":8,"
+        "\"track_limit\":2,\"track_weights\":\"3,1\"},"
+        "\"spaces\":[{\"match\":{\"index\":2},\"settings\":{\"layout\":\"rows\"}}]}";
+    const char changed_weights[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"window_gap\":8,"
+        "\"track_limit\":2,\"track_weights\":\"1,3\"},"
+        "\"spaces\":[{\"match\":{\"index\":2},\"settings\":{\"layout\":\"rows\"}}]}";
+    struct declarative_reload_fixture fixture = { .initial_json = initial, .json = initial, .path = "/tmp/reload-tracks.jsonc" };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+
+    struct view *view = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *rows = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    TEST_CHECK(view->layout, VIEW_COLUMNS);
+    TEST_CHECK(rows->layout, VIEW_ROWS);
+    TEST_CHECK(g_space_manager.tracks.limit, 2);
+    TEST_CHECK(g_space_manager.tracks.weights.values[0], 3U);
+    declarative_reload_set_inventory(&fixture, 3);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    fixture.postcommit_ops.update = declarative_reload_test_weighted_tracks_update;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view->root->window_area[0].w, 594.0f);
+    TEST_CHECK(view->root->window_area[2].w, 198.0f);
+    TEST_CHECK(window_node_make_window_order_head(view->root, 1), true);
+
+    declarative_reload_set_inventory(&fixture, 4);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct window_node *root = view->root;
+    TEST_CHECK(root->window_count, 4);
+    TEST_CHECK(memcmp(root->window_list, fixture.wids, sizeof(fixture.wids)), 0);
+    TEST_CHECK(memcmp(&root->window_area[1], &root->window_area[3], sizeof(struct area)), 0);
+    TEST_CHECK(g_window_manager.managed_window.count, 4);
+
+    fixture.json = changed_weights;
+    fixture.query_fail = true;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_space_manager.tracks.weights.values[0], 3U);
+    TEST_CHECK(root->window_area[0].w, 594.0f);
+    fixture.query_fail = false;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_space_manager.tracks.weights.values[0], 1U);
+    TEST_CHECK(view->root->window_area[0].w, 198.0f);
+    TEST_CHECK(view->root->window_area[3].w, 594.0f);
+    TEST_CHECK(memcmp(view->root->window_list, fixture.wids, sizeof(fixture.wids)), 0);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[3]), view);
+
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"window_gap\":8}}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_space_manager.tracks.limit, 0);
+    TEST_CHECK(g_space_manager.tracks.weights.values[0], 0U);
+    TEST_CHECK(view->root->window_area[0].w, 194.0f);
+    TEST_CHECK(view->root->window_area[3].w, 194.0f);
+    TEST_CHECK(view->root->window_area[3].x, 506.0f);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
 static bool declarative_reload_ownership_present(void)
 {
     if (!g_declarative_runtime_state.global[DECLARATIVE_CONFIG_WINDOW_GAP].present ||

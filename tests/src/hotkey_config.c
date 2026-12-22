@@ -185,6 +185,25 @@ TEST_FUNC(hotkey_config_rejects_versions_conflicts_conditions_actions_and_modes,
     }
 })
 
+TEST_FUNC(hotkey_config_and_inspector_round_trip_weighted_track_layouts,
+{
+    const char json[] = "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":15,\"cases\":["
+        "{\"disposition\":\"consume\",\"action\":[{\"type\":\"set_space_layout\",\"layout\":\"columns\"},"
+        "{\"type\":\"set_space_layout\",\"layout\":\"rows\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json), "tracks-actions.jsonc", &model, &error), true);
+    if (model) {
+        const struct hotkey_binding_case *binding_case = &model->keyboard.bindings[0].cases[0];
+        TEST_CHECK(binding_case->action_count, 2U);
+        TEST_CHECK(binding_case->actions[0].data.set_space_layout.layout, HOTKEY_SPACE_LAYOUT_COLUMNS);
+        TEST_CHECK(binding_case->actions[1].data.set_space_layout.layout, HOTKEY_SPACE_LAYOUT_ROWS);
+        TEST_CHECK([hotkey_inspector_action(&binding_case->actions[0])[@"layout"] isEqualToString:@"columns"], true);
+        TEST_CHECK([hotkey_inspector_action(&binding_case->actions[1])[@"layout"] isEqualToString:@"rows"], true);
+        declarative_config_destroy(model);
+    }
+})
+
 TEST_FUNC(hotkey_config_parses_all_native_action_primitives,
 {
     const char json[] =

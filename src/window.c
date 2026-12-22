@@ -1022,7 +1022,12 @@ void window_serialize_with_context(FILE *rsp, struct window *window, uint64_t fl
     if (flags & WINDOW_PROPERTY_STACK_INDEX) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int stack_index = node && node->window_count > 1 ? window_node_index_of_window(node, window->id)+1 : 0;
+        int stack_index = 0;
+        if (node && node->window_count > 1) {
+            int index = window_node_index_of_window(node, window->id);
+            int start = view_layout_is_tracks(view->layout) ? view_track_stack_start(view, index) : 0;
+            if (start >= 0) stack_index = index - start + 1;
+        }
         fprintf(rsp, "\t\"stack-index\":%d", stack_index);
         did_output = true;
     }
