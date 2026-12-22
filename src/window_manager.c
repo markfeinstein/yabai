@@ -2673,7 +2673,8 @@ static struct window *window_manager_create_and_add_window_with_server_record(
     char *window_role = window_role_ts(window);
     char *window_subrole = window_subrole_ts(window);
 #endif
-    debug("%s:%d %s - %s (%s:%s:%d)\n", __FUNCTION__, window->id, window->application->name, window_title, window_role, window_subrole, window->is_root);
+    // Keep document names and URLs out of diagnostics; rules still use the title below.
+    debug("%s:%d %s (%s:%s:%d)\n", __FUNCTION__, window->id, window->application->name, window_role, window_subrole, window->is_root);
 
 #ifdef TESTS
     if (!test_rule_window && window_is_unknown(window)) {
