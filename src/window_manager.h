@@ -261,6 +261,7 @@ enum window_op_error window_manager_minimize_window(struct window *window);
 enum window_op_error window_manager_deminimize_window(struct window *window);
 bool window_manager_close_window(struct window *window);
 bool window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t sid, bool moved_by_rule);
+bool window_manager_summon_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t sid);
 bool window_manager_move_node_windows_between_spaces(struct window_manager *wm,
                                                       struct window_node *a_node, uint64_t a_sid,
                                                       struct window_node *b_node, uint64_t b_sid);

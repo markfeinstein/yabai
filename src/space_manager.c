@@ -1000,16 +1000,6 @@ struct space_manager_window_move_ops
     bool (*fallback)(uint64_t, uint32_t *, int);
 };
 
-static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
-                                                    const struct space_manager_window_move_ops *ops)
-{
-    if (!sid || window_count < 0 || (window_count && !window_list) || !ops) return false;
-    if (!window_count) return true;
-    if (ops->scripting_addition && ops->scripting_addition(sid, window_list, window_count)) return true;
-    if (ops->bridged && ops->bridged(sid, window_list, window_count)) return true;
-    return ops->fallback && ops->fallback(sid, window_list, window_count);
-}
-
 #define WINDOW_SPACE_MOVE_WAIT_ATTEMPTS 50
 #define WINDOW_SPACE_MOVE_WAIT_INTERVAL_US 10000
 
@@ -1018,19 +1008,35 @@ static uint64_t (*space_manager_test_window_space)(uint32_t);
 static int (*space_manager_test_move_wait)(useconds_t);
 #endif
 
-static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *window_list, int window_count)
+static uint64_t space_manager_observe_window_space(uint32_t wid)
+{
+#ifdef TESTS
+    if (space_manager_test_window_space) return space_manager_test_window_space(wid);
+#endif
+    return window_space(wid);
+}
+
+uint64_t space_manager_observe_window_single_space(uint32_t wid)
+{
+    CFArrayRef spaces = window_copy_space_membership(wid);
+    if (!spaces) return 0;
+    uint64_t sid = 0;
+    if (CFArrayGetCount(spaces) == 1) {
+        CFTypeRef number = CFArrayGetValueAtIndex(spaces, 0);
+        if (cf_is_type(number, CFNumberGetTypeID()) &&
+            !CFNumberGetValue((CFNumberRef) number, kCFNumberSInt64Type, &sid)) sid = 0;
+    }
+    CFRelease(spaces);
+    return sid;
+}
+
+static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *window_list, int window_count,
+                                                      uint64_t (*observe_space)(uint32_t))
 {
     for (int attempt = 0; attempt < WINDOW_SPACE_MOVE_WAIT_ATTEMPTS; ++attempt) {
         bool complete = true;
         for (int i = 0; i < window_count; ++i) {
-#ifdef TESTS
-            uint64_t observed_sid = space_manager_test_window_space
-                                  ? space_manager_test_window_space(window_list[i])
-                                  : window_space(window_list[i]);
-#else
-            uint64_t observed_sid = window_space(window_list[i]);
-#endif
-            if (observed_sid != sid) {
+            if (observe_space(window_list[i]) != sid) {
                 complete = false;
                 break;
             }
@@ -1046,13 +1052,21 @@ static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *win
     return false;
 }
 
-static bool space_manager_move_window_list_using_sa(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
+                                                    const struct space_manager_window_move_ops *ops,
+                                                    uint64_t (*observe_space)(uint32_t))
 {
-    if (!scripting_addition_move_window_list_to_space(sid, window_list, window_count)) return false;
-    return space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    if (!sid || window_count < 0 || (window_count && !window_list) || !ops) return false;
+    if (!window_count) return true;
+    bool (*transports[])(uint64_t, uint32_t *, int) = { ops->scripting_addition, ops->bridged, ops->fallback };
+    for (size_t i = 0; i < array_count(transports); ++i) {
+        if (transports[i] && transports[i](sid, window_list, window_count) &&
+            space_manager_wait_for_window_list_space(sid, window_list, window_count, observe_space)) return true;
+    }
+    return false;
 }
 
-static bool space_manager_move_window_list_using_bridge(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_dispatch_window_list_using_bridge(uint64_t sid, uint32_t *window_list, int window_count)
 {
     if (!SLSPerformAsynchronousBridgedWindowManagementOperation) return false;
     Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -1066,35 +1080,36 @@ static bool space_manager_move_window_list_using_bridge(uint64_t sid, uint32_t *
         [operation release];
     }
     CFRelease(window_list_ref);
-    return dispatched && space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    return dispatched;
 }
 
-static bool space_manager_move_window_list_using_compat(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_dispatch_window_list_using_compat(uint64_t sid, uint32_t *window_list, int window_count)
 {
     SLSSpaceSetCompatID(g_connection, sid, 0x79616265);
     SLSSetWindowListWorkspace(g_connection, window_list, window_count, 0x79616265);
     SLSSpaceSetCompatID(g_connection, sid, 0x0);
-    return space_manager_wait_for_window_list_space(sid, window_list, window_count);
+    return true;
 }
 
 #ifdef TESTS
 static bool (*space_manager_test_move_window_list_to_space)(uint64_t, uint32_t *, int);
 static bool (*space_manager_test_move_window_to_space)(uint64_t, struct window *);
+static const struct space_manager_window_move_ops *space_manager_test_window_move_ops;
 #endif
 
-bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
+static bool space_manager_move_window_list_to_space_internal(uint64_t sid, uint32_t *window_list, int window_count,
+                                                              uint64_t (*observe_space)(uint32_t))
 {
-#ifdef TESTS
-    if (space_manager_test_move_window_list_to_space) {
-        return space_manager_test_move_window_list_to_space(sid, window_list, window_count);
-    }
-#endif
-    struct space_manager_window_move_ops ops = {
-        .scripting_addition = space_manager_move_window_list_using_sa,
-        .bridged = space_manager_move_window_list_using_bridge,
-        .fallback = space_manager_move_window_list_using_compat
+    const struct space_manager_window_move_ops default_move_ops = {
+        .scripting_addition = scripting_addition_move_window_list_to_space,
+        .bridged = space_manager_dispatch_window_list_using_bridge,
+        .fallback = space_manager_dispatch_window_list_using_compat
     };
-    bool moved = space_manager_move_window_list_with_ops(sid, window_list, window_count, &ops);
+    const struct space_manager_window_move_ops *ops = &default_move_ops;
+#ifdef TESTS
+    if (space_manager_test_window_move_ops) ops = space_manager_test_window_move_ops;
+#endif
+    bool moved = space_manager_move_window_list_with_ops(sid, window_list, window_count, ops, observe_space);
     if (!moved) {
         warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
              window_count == 1 ? "" : "s", (unsigned long long) sid);
@@ -1109,6 +1124,16 @@ bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
     return moved;
 }
 
+bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
+{
+#ifdef TESTS
+    if (space_manager_test_move_window_list_to_space) {
+        return space_manager_test_move_window_list_to_space(sid, window_list, window_count);
+    }
+#endif
+    return space_manager_move_window_list_to_space_internal(sid, window_list, window_count, space_manager_observe_window_space);
+}
+
 bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
 {
     if (!window) return false;
@@ -1116,6 +1141,12 @@ bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
     if (space_manager_test_move_window_to_space) return space_manager_test_move_window_to_space(sid, window);
 #endif
     return space_manager_move_window_list_to_space(sid, &window->id, 1);
+}
+
+bool space_manager_move_window_to_space_verified(uint64_t sid, struct window *window)
+{
+    return window && space_manager_move_window_list_to_space_internal(sid, &window->id, 1,
+                                                                       space_manager_observe_window_single_space);
 }
 
 static inline uint64_t space_manager_find_first_user_space_for_display(uint32_t did)

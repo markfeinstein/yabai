@@ -904,13 +904,15 @@ TEST_FUNC(window_space_move_sa_requires_observed_postcondition,
     scripting_addition_transport = window_move_sa_transport_acknowledges;
     space_manager_test_window_space = window_move_observe_space;
     space_manager_test_move_wait = window_move_wait_without_sleep;
+    const struct space_manager_window_move_ops ops = { .scripting_addition = scripting_addition_move_window_list_to_space };
 
     uint32_t window_id = 41;
     window_move_observed_target = 91;
     window_move_observed_success_after = INT_MAX;
     window_move_observed_calls = 0;
     window_move_wait_calls = 0;
-    TEST_CHECK(space_manager_move_window_list_using_sa(window_move_observed_target, &window_id, 1), false);
+    TEST_CHECK(space_manager_move_window_list_with_ops(window_move_observed_target, &window_id, 1, &ops,
+                                                      space_manager_observe_window_space), false);
     TEST_CHECK(window_move_observed_calls, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
     TEST_CHECK(window_move_wait_calls, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
     TEST_CHECK(window_move_wait_interval, (useconds_t) WINDOW_SPACE_MOVE_WAIT_INTERVAL_US);
@@ -918,7 +920,8 @@ TEST_FUNC(window_space_move_sa_requires_observed_postcondition,
     window_move_observed_success_after = 2;
     window_move_observed_calls = 0;
     window_move_wait_calls = 0;
-    TEST_CHECK(space_manager_move_window_list_using_sa(window_move_observed_target, &window_id, 1), true);
+    TEST_CHECK(space_manager_move_window_list_with_ops(window_move_observed_target, &window_id, 1, &ops,
+                                                      space_manager_observe_window_space), true);
     TEST_CHECK(window_move_observed_calls, 3);
     TEST_CHECK(window_move_wait_calls, 2);
 
@@ -933,36 +936,42 @@ TEST_FUNC(window_space_move_prefers_observable_sa_then_verified_fallbacks,
         .fallback = window_move_transport_fallback
     };
     uint32_t windows[] = {41, 42};
+    window_move_observed_target = 91;
+    window_move_observed_calls = window_move_observed_success_after = 0;
+    TEST_OVERRIDE(space_manager_test_move_wait, window_move_wait_without_sleep);
+    TEST_OVERRIDE(space_manager_test_window_space, window_move_observe_space);
 
     memset(window_move_transport_result, 0, sizeof(window_move_transport_result));
     window_move_transport_count = 0;
     window_move_transport_result[0] = true;
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops), true);
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops, space_manager_observe_window_space), true);
     TEST_CHECK(window_move_transport_count, 1);
     TEST_CHECK(window_move_transport_order[0], 1);
 
     memset(window_move_transport_result, 0, sizeof(window_move_transport_result));
-    window_move_transport_count = 0;
-    window_move_transport_result[1] = true;
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops), true);
+    window_move_transport_count = window_move_observed_calls = window_move_wait_calls = 0;
+    window_move_observed_success_after = WINDOW_SPACE_MOVE_WAIT_ATTEMPTS;
+    window_move_transport_result[0] = window_move_transport_result[1] = true;
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops, space_manager_observe_window_space), true);
     TEST_CHECK(window_move_transport_count, 2);
     TEST_CHECK(window_move_transport_order[0], 1);
     TEST_CHECK(window_move_transport_order[1], 2);
+    TEST_CHECK(window_move_wait_calls, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
 
     memset(window_move_transport_result, 0, sizeof(window_move_transport_result));
     window_move_transport_count = 0;
     window_move_transport_result[2] = true;
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops), true);
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops, space_manager_observe_window_space), true);
     TEST_CHECK(window_move_transport_count, 3);
     TEST_CHECK(window_move_transport_order[2], 3);
 
     memset(window_move_transport_result, 0, sizeof(window_move_transport_result));
     window_move_transport_count = 0;
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops), false);
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, windows, 2, &ops, space_manager_observe_window_space), false);
     TEST_CHECK(window_move_transport_count, 3);
-    TEST_CHECK(space_manager_move_window_list_with_ops(0, windows, 2, &ops), false);
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, NULL, 2, &ops), false);
-    TEST_CHECK(space_manager_move_window_list_with_ops(91, NULL, 0, &ops), true);
+    TEST_CHECK(space_manager_move_window_list_with_ops(0, windows, 2, &ops, space_manager_observe_window_space), false);
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, NULL, 2, &ops, space_manager_observe_window_space), false);
+    TEST_CHECK(space_manager_move_window_list_with_ops(91, NULL, 0, &ops, space_manager_observe_window_space), true);
 });
 
 static bool node_space_move_results[8];

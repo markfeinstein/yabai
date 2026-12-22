@@ -3407,17 +3407,32 @@ bool window_manager_close_window(struct window *window)
     return result == kAXErrorSuccess;
 }
 
-bool window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, bool moved_by_rule)
+#ifdef TESTS
+static CGError (*window_manager_set_space_front_psn)(int, uint64_t, ProcessSerialNumber) = SLSSpaceSetFrontPSN;
+#else
+#define window_manager_set_space_front_psn SLSSpaceSetFrontPSN
+#endif
+
+static bool window_manager_send_window_to_space_internal(struct space_manager *sm, struct window_manager *wm,
+                                                         struct window *window, uint64_t dst_sid, bool moved_by_rule,
+                                                         bool verify_membership)
 {
     TIME_FUNCTION;
 
     if (!sm || !wm || !window || !dst_sid) return false;
-    uint64_t src_sid = window_space(window->id);
+    uint64_t src_sid = verify_membership ? space_manager_observe_window_single_space(window->id) : window_space(window->id);
+    if (!src_sid && verify_membership) return false;
     if (src_sid == dst_sid) return true;
     struct view *src_view = window_manager_find_managed_window(wm, window);
     struct view *dst_view = space_manager_find_view(sm, dst_sid);
     if (src_view && !dst_view) return false;
-    if (!space_manager_move_window_to_space(dst_sid, window)) return false;
+
+    bool (*move)(uint64_t, struct window *) = verify_membership
+                                            ? space_manager_move_window_to_space_verified : space_manager_move_window_to_space;
+    if (!move(dst_sid, window)) {
+        if (verify_membership) declarative_configuration_request_reconcile();
+        return false;
+    }
 
     if (src_view) {
         if (dst_view->layout == VIEW_FLOAT) {
@@ -3426,14 +3441,14 @@ bool window_manager_send_window_to_space(struct space_manager *sm, struct window
             window_manager_purify_window(wm, window);
         } else {
             if (!window_manager_transfer_managed_window(wm, window, src_view, dst_view, 0)) {
-                bool rolled_back = space_manager_move_window_to_space(src_sid, window);
+                bool rolled_back = move(src_sid, window);
                 if (!rolled_back) declarative_configuration_request_reconcile();
                 return false;
             }
         }
     } else if (window_manager_should_manage_window(window)) {
         if (window_manager_tile_window_on_space(sm, wm, window, dst_sid, 0, true) == MANAGED_WINDOW_FAILED) {
-            bool rolled_back = space_manager_move_window_to_space(src_sid, window);
+            bool rolled_back = move(src_sid, window);
             if (!rolled_back) declarative_configuration_request_reconcile();
             return false;
         }
@@ -3447,8 +3462,18 @@ bool window_manager_send_window_to_space(struct space_manager *sm, struct window
             _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
         }
     }
-    SLSSpaceSetFrontPSN(g_connection, dst_sid, window->application->psn);
+    window_manager_set_space_front_psn(g_connection, dst_sid, window->application->psn);
     return true;
+}
+
+bool window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, bool moved_by_rule)
+{
+    return window_manager_send_window_to_space_internal(sm, wm, window, dst_sid, moved_by_rule, false);
+}
+
+bool window_manager_summon_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid)
+{
+    return window_manager_send_window_to_space_internal(sm, wm, window, dst_sid, false, true);
 }
 
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)

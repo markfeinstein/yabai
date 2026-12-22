@@ -1177,10 +1177,10 @@ static void hotkey_app_test_raise(ProcessSerialNumber *psn, uint32_t wid, AXUIEl
 }
 
 static bool hotkey_app_test_move(struct space_manager *sm, struct window_manager *wm,
-                                 struct window *window, uint64_t sid, bool moved_by_rule)
+                                 struct window *window, uint64_t sid)
 {
     hotkey_app_test.moved = window->id;
-    if (hotkey_app_test.fail_move || moved_by_rule) return false;
+    if (hotkey_app_test.fail_move) return false;
     if (!hotkey_app_test.unchanged_membership) hotkey_app_test.window_spaces[window->id] = sid;
     return true;
 }
@@ -1323,7 +1323,7 @@ TEST_FUNC(hotkey_application_summon_requires_verified_desktop_membership,
     TEST_OVERRIDE(hotkey_application_space_visible, hotkey_app_test_space_visible);
     TEST_OVERRIDE(hotkey_application_window_spaces, hotkey_app_test_window_membership);
     TEST_OVERRIDE(hotkey_application_recent_window, hotkey_app_test_recent);
-    TEST_OVERRIDE(hotkey_application_move_window, hotkey_app_test_move);
+    TEST_OVERRIDE(hotkey_application_summon_window, hotkey_app_test_move);
     TEST_OVERRIDE(declarative_installed.generation, 0);
     TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
     TEST_OVERRIDE(hotkey_focused_window, hotkey_app_test_focused);
@@ -1369,6 +1369,158 @@ TEST_FUNC(hotkey_application_summon_requires_verified_desktop_membership,
     table_free(&g_window_manager.window);
     table_free(&g_window_manager.application);
 })
+
+enum hotkey_summon_membership_case
+{
+    HOTKEY_SUMMON_MEMBERSHIP_MISSING,
+    HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE,
+    HOTKEY_SUMMON_MEMBERSHIP_DELAYED,
+    HOTKEY_SUMMON_LEGACY_MOVE
+};
+
+static struct hotkey_summon_move_fixture
+{
+    enum hotkey_summon_membership_case membership_case;
+    int transports, post_transport_reads, display_fallback_reads, waits, front_updates;
+} hotkey_summon_move_fixture;
+
+static bool hotkey_summon_test_transport(uint64_t sid, uint32_t *windows, int count)
+{
+    ++hotkey_summon_move_fixture.transports;
+    if (count != 1 || windows[0] != 1 || sid != 10) return false;
+    hotkey_app_test.window_spaces[1] = hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE ? 10 : 0;
+    return true;
+}
+
+static uint64_t hotkey_summon_test_space_with_display_fallback(uint32_t wid)
+{
+    if (wid != 1) return 0;
+    if (!hotkey_summon_move_fixture.transports) return 20;
+    ++hotkey_summon_move_fixture.display_fallback_reads;
+    return 10;
+}
+
+static CFArrayRef hotkey_summon_test_copy_membership(int cid, int mask, CFArrayRef windows)
+{
+    (void) cid;
+    (void) mask;
+    (void) windows;
+    uint64_t spaces[] = {20, 10};
+    if (!hotkey_summon_move_fixture.transports) return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    ++hotkey_summon_move_fixture.post_transport_reads;
+    switch (hotkey_summon_move_fixture.membership_case) {
+    case HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE:
+        return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 2, kCFNumberSInt64Type);
+    case HOTKEY_SUMMON_MEMBERSHIP_DELAYED:
+        if (hotkey_summon_move_fixture.post_transport_reads < 3) return NULL;
+        hotkey_app_test.window_spaces[1] = 10;
+        return cfarray_of_cfnumbers(spaces + 1, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    default:
+        return NULL;
+    }
+}
+
+static int hotkey_summon_test_wait(useconds_t interval)
+{
+    (void) interval;
+    ++hotkey_summon_move_fixture.waits;
+    return 0;
+}
+
+static CGError hotkey_summon_test_set_front(int cid, uint64_t sid, ProcessSerialNumber psn)
+{
+    (void) cid;
+    (void) sid;
+    (void) psn;
+    ++hotkey_summon_move_fixture.front_updates;
+    return kCGErrorSuccess;
+}
+
+TEST_FUNC(hotkey_application_summon_real_move_defers_ownership_and_focus_until_membership_is_verified,
+{
+    TEST_SAVE(hotkey_app_test);
+    TEST_SAVE(hotkey_summon_move_fixture);
+    TEST_OVERRIDE(hotkey_app_test_running, [[[HotkeyTestRunningApplication alloc] init] autorelease]);
+    TEST_OVERRIDE(hotkey_running_applications_for_bundle, hotkey_app_test_running_apps);
+    TEST_OVERRIDE(hotkey_application_front_pid, hotkey_app_test_front_pid);
+    TEST_OVERRIDE(hotkey_application_active_space, hotkey_app_test_active_space);
+    TEST_OVERRIDE(hotkey_application_space_user, hotkey_app_test_space_user);
+    TEST_OVERRIDE(hotkey_application_space_visible, hotkey_app_test_space_visible);
+    TEST_OVERRIDE(hotkey_application_window_spaces, hotkey_app_test_window_membership);
+    TEST_OVERRIDE(hotkey_application_recent_window, hotkey_app_test_recent);
+    TEST_OVERRIDE(hotkey_focused_window, hotkey_app_test_focused);
+    TEST_OVERRIDE(hotkey_raise, hotkey_app_test_raise);
+    TEST_OVERRIDE(declarative_installed.generation, 0);
+    TEST_OVERRIDE(g_menu_bar_manager.initialized, false);
+    TEST_OVERRIDE(window_test_space_for_id, hotkey_summon_test_space_with_display_fallback);
+    TEST_OVERRIDE(space_manager_test_window_space, hotkey_summon_test_space_with_display_fallback);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, hotkey_summon_test_copy_membership);
+    TEST_OVERRIDE(space_manager_test_move_wait, hotkey_summon_test_wait);
+    TEST_OVERRIDE(window_manager_set_space_front_psn, hotkey_summon_test_set_front);
+    const struct space_manager_window_move_ops transport = { .scripting_addition = hotkey_summon_test_transport };
+    TEST_OVERRIDE(space_manager_test_window_move_ops, &transport);
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .space_is_visible = space_swap_test_space_is_visible, .update_windows = space_swap_test_update
+    }));
+    TEST_SAVE(g_space_manager.view);
+    TEST_SAVE(g_window_manager.application);
+    TEST_SAVE(g_window_manager.window);
+    TEST_SAVE(g_window_manager.managed_window);
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+    table_init(&g_window_manager.application, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.window, 2, hash_wm, compare_wm);
+    table_init(&g_window_manager.managed_window, 2, hash_wm, compare_wm);
+    struct application app = { .pid = hotkey_app_test_running.processIdentifier };
+    struct window window = { .id = 1, .application = &app, .is_root = true, .ref = (AXUIElementRef)(uintptr_t)1,
+                             .role = kAXWindowRole, .subrole = kAXStandardWindowSubrole, .layer = LAYER_NORMAL };
+    window.id_ptr = &window.id;
+    struct window_node src_root, dst_root;
+    struct view src = { .sid = 20, .layout = VIEW_BSP, .root = &src_root };
+    struct view dst = { .sid = 10, .layout = VIEW_BSP, .root = &dst_root };
+    table_add(&g_space_manager.view, &src.sid, &src);
+    table_add(&g_space_manager.view, &dst.sid, &dst);
+    table_add(&g_window_manager.application, &app.pid, &app);
+    table_add(&g_window_manager.window, &window.id, &window);
+    table_add(&g_window_manager.managed_window, &window.id, &src);
+
+    for (int scenario = HOTKEY_SUMMON_MEMBERSHIP_MISSING; scenario <= HOTKEY_SUMMON_LEGACY_MOVE; ++scenario) {
+        hotkey_summon_move_fixture = (struct hotkey_summon_move_fixture) { .membership_case = scenario };
+        hotkey_app_test = (struct hotkey_app_test_state) { .active_space = 10, .window_spaces = {0, 20} };
+        src.flags = dst.flags = VIEW_IS_VALID;
+        src_root = (struct window_node) { .window_count = 1, .window_list = {1}, .window_order = {1} };
+        dst_root = (struct window_node) {0};
+        TEST_CHECK(table_replace(&g_window_manager.managed_window, &window.id, &src), true);
+
+        bool legacy = scenario == HOTKEY_SUMMON_LEGACY_MOVE;
+        bool should_move = legacy || scenario == HOTKEY_SUMMON_MEMBERSHIP_DELAYED;
+        bool accepted = legacy
+                      ? window_manager_send_window_to_space(&g_space_manager, &g_window_manager, &window, dst.sid, false)
+                      : hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, "com.example.Target");
+        TEST_CHECK(accepted, should_move);
+        TEST_CHECK(hotkey_summon_move_fixture.transports, 1);
+        TEST_CHECK(hotkey_summon_move_fixture.display_fallback_reads, legacy ? 1 : 0);
+        TEST_CHECK(hotkey_summon_move_fixture.front_updates, should_move ? 1 : 0);
+        TEST_CHECK(hotkey_app_test.raised, should_move && !legacy ? 1U : 0U);
+        TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), should_move ? &dst : &src);
+        TEST_CHECK(src_root.window_count, should_move ? 0 : 1);
+        TEST_CHECK(dst_root.window_count, should_move ? 1 : 0);
+        if (!should_move) {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+            TEST_CHECK(view_is_dirty(&src) || view_is_dirty(&dst), false);
+        } else if (!legacy) {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, 3);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, 2);
+        }
+    }
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_window_manager.window);
+    table_free(&g_window_manager.application);
+    table_free(&g_space_manager.view);
+});
 
 TEST_FUNC(hotkey_application_launch_coalesces_until_native_completion_and_new_window_never_launches,
 {

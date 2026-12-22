@@ -44,8 +44,8 @@ static uint64_t *(*hotkey_application_window_spaces)(uint32_t, int *, bool *) = 
 static bool (*hotkey_application_space_visible)(uint64_t) = space_is_visible;
 static bool (*hotkey_application_space_user)(uint64_t) = space_is_user;
 static uint32_t (*hotkey_application_recent_window)(struct application *) = application_focused_window;
-static bool (*hotkey_application_move_window)(struct space_manager *, struct window_manager *, struct window *, uint64_t, bool) =
-    window_manager_send_window_to_space;
+static bool (*hotkey_application_summon_window)(struct space_manager *, struct window_manager *, struct window *, uint64_t) =
+    window_manager_summon_window_to_space;
 #else
 #define hotkey_running_applications_for_bundle hotkey_running_applications_with_bundle
 #define hotkey_application_front_pid hotkey_read_front_pid
@@ -58,7 +58,7 @@ static bool (*hotkey_application_move_window)(struct space_manager *, struct win
 #define hotkey_application_space_visible space_is_visible
 #define hotkey_application_space_user space_is_user
 #define hotkey_application_recent_window application_focused_window
-#define hotkey_application_move_window window_manager_send_window_to_space
+#define hotkey_application_summon_window window_manager_summon_window_to_space
 #endif
 
 static NSRunningApplication *hotkey_find_running_application(NSString *bundle_id, pid_t front_pid)
@@ -268,9 +268,9 @@ static bool hotkey_execute_application_action(enum hotkey_application_action act
             enum hotkey_application_window_rank rank = hotkey_rank_application_window(window, active_sid, true);
             if (rank == HOTKEY_APPLICATION_WINDOW_INELIGIBLE || hotkey_application_active_space() != active_sid) return false;
             if (rank != HOTKEY_APPLICATION_WINDOW_CURRENT) {
-                if (!hotkey_application_move_window(&g_space_manager, &g_window_manager, window, active_sid, false)) return false;
+                if (!hotkey_application_summon_window(&g_space_manager, &g_window_manager, window, active_sid)) return false;
                 if (hotkey_rank_application_window(window, active_sid, true) != HOTKEY_APPLICATION_WINDOW_CURRENT) {
-                    // The normal move path may have updated tiling; let reconciliation repair it.
+                    // Membership can change again after a verified move.
                     declarative_configuration_request_reconcile();
                     return false;
                 }
