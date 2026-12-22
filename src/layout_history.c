@@ -105,7 +105,7 @@ static bool layout_history_window_identity(struct window_manager *wm, const stru
         window_check_flag(window, WINDOW_MINIMIZE | WINDOW_ORDERED_OUT | WINDOW_FLOAT | WINDOW_FULLSCREEN | WINDOW_STICKY) ||
         __atomic_load_n(&window->id_ptr, __ATOMIC_ACQUIRE) != &window->id) return false;
     *identity = (struct layout_history_window) {
-        .wid = wid, .pid = window->application->pid,
+        .wid = wid, .pid = window->application->pid, .ax_generation = window->ax_generation,
         .psn_high = (uint32_t) window->application->psn.highLongOfPSN,
         .psn_low = (uint32_t) window->application->psn.lowLongOfPSN,
     };
@@ -115,7 +115,7 @@ static bool layout_history_window_identity(struct window_manager *wm, const stru
 static bool layout_history_window_matches(const struct layout_history_window *a,
                                           const struct layout_history_window *b)
 {
-    return a->wid == b->wid && a->pid == b->pid &&
+    return a->wid == b->wid && a->pid == b->pid && a->ax_generation == b->ax_generation &&
            a->psn_high == b->psn_high && a->psn_low == b->psn_low;
 }
 

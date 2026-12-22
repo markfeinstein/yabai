@@ -1992,9 +1992,15 @@ void window_manager_remove_window(struct window_manager *wm, uint32_t window_id)
     table_remove(&wm->window, &window_id);
 }
 
+/* Event-loop owned. Distinguish both replacement elements and new tracked
+ * windows even when the application reuses a numeric window ID. */
+static uint64_t window_manager_ax_generation;
+
 bool window_manager_add_window(struct window_manager *wm, struct window *window)
 {
-    return window && table_try_add(&wm->window, &window->id, window);
+    if (!window || !table_try_add(&wm->window, &window->id, window)) return false;
+    if (wm == &g_window_manager) window->ax_generation = ++window_manager_ax_generation;
+    return true;
 }
 
 struct application *window_manager_find_application(struct window_manager *wm, pid_t pid)
@@ -2115,7 +2121,10 @@ bool window_manager_replace_window_ref(struct window_manager *wm, struct window 
     window_unobserve(window);
 #endif
     /* A distinct element can reuse the same WID within one application. */
-    if (wm == &g_window_manager) layout_history_window_retired(window->id);
+    if (wm == &g_window_manager) {
+        layout_history_window_retired(window->id);
+        window->ax_generation = ++window_manager_ax_generation;
+    }
     if (window->ref) CFRelease(window->ref);
     window->ref = window_ref;
     window_constraints_invalidate(&window->constraints);

@@ -805,6 +805,15 @@ TEST_FUNC(message_layout_history_stale_frame_never_rebinds_with_exact_scratch_bu
     TEST_CHECK(stale_ref_test_observe_calls, 0);
     TEST_CHECK(member->ref == stale_ref_test_old, true);
     TEST_CHECK(view_is_dirty(&fixture.view) != 0, true);
+    TEST_RESTORE(g_temp_storage);
+
+    /* Ordinary edits may repair the element between capture and record.
+     * Neither the original journal nor the edit in flight may cross this. */
+    view_test_platform_ops.flush_windows = NULL;
+    TEST_CHECK(space_manager_rotate_space(&g_space_manager, fixture.view.sid, 90), true);
+    TEST_CHECK(stale_ref_test_observe_calls, 1);
+    TEST_CHECK(member->ref == stale_ref_test_fresh, true);
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_EMPTY);
     CFRelease(member->ref);
 });
 

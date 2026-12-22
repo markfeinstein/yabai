@@ -24,6 +24,7 @@ struct layout_history_window
     uint32_t wid;
     pid_t pid;
     uint32_t psn_high, psn_low;
+    uint64_t ax_generation;
 };
 
 struct layout_history_image
