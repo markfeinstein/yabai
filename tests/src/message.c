@@ -2583,6 +2583,62 @@ TEST_FUNC(message_keyboard_inspector_rejects_bad_frames_and_chords,
 #undef BAD_KEYBOARD_WIRE
 #undef TEST_KEYBOARD_JSON
 
+TEST_FUNC(message_keyboard_show_checks_arity_and_lifecycle_before_requesting_ui,
+{
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    char show[] = "keyboard\0--show\0";
+    char trailing[] = "keyboard\0--show\0extra\0";
+    struct { char *wire; size_t length; const char *error; } requests[] = {
+        { show, sizeof(show), "keyboard cheat sheet is unavailable" },
+        { trailing, sizeof(trailing), "invalid or trailing arguments" }
+    };
+    for (size_t i = 0; i < array_count(requests); ++i) {
+        char *output = NULL;
+        size_t size = 0;
+        FILE *response = open_memstream(&output, &size);
+        if (!response) return false;
+        handle_message(response, requests[i].wire, requests[i].length);
+        TEST_CHECK(fclose(response), 0);
+        TEST_CHECK(size && output[0] == DAEMON_MESSAGE_FAILURE_MARKER, true);
+        TEST_CHECK(output && strstr(output, requests[i].error) != NULL, true);
+        free(output);
+    }
+})
+
+static dispatch_function_t message_test_keyboard_show_callback;
+static int message_test_keyboard_show_submissions;
+
+static void message_test_keyboard_show_submit(dispatch_function_t callback)
+{
+    message_test_keyboard_show_callback = callback;
+    ++message_test_keyboard_show_submissions;
+}
+
+TEST_FUNC(message_keyboard_show_yabai_command_queues_one_main_thread_request,
+{
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, true);
+    TEST_OVERRIDE(hotkey_cheat_sheet_submit, message_test_keyboard_show_submit);
+    TEST_OVERRIDE(hotkey_cheat_sheet_pending, false);
+    TEST_OVERRIDE(message_test_keyboard_show_callback, NULL);
+    TEST_OVERRIDE(message_test_keyboard_show_submissions, 0);
+    struct hotkey_action show = { .type = HOTKEY_ACTION_YABAI_COMMAND };
+    const char arguments[] = "keyboard\0--show\0";
+    memcpy(show.data.yabai_command.bytes, arguments, sizeof(arguments));
+    show.data.yabai_command.length = sizeof(arguments);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), true);
+    TEST_CHECK(message_test_keyboard_show_callback, hotkey_cheat_sheet_show_main);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), true);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
+    TEST_CHECK(hotkey_cheat_sheet_panel, nil);
+
+    const char bad_arguments[] = "keyboard\0--show\0extra\0";
+    memcpy(show.data.yabai_command.bytes, bad_arguments, sizeof(bad_arguments));
+    show.data.yabai_command.length = sizeof(bad_arguments);
+    TEST_CHECK(hotkey_execute_yabai_command(&show), false);
+    TEST_CHECK(message_test_keyboard_show_submissions, 1);
+})
+
 struct message_hotkey_action_capture
 {
     int count;

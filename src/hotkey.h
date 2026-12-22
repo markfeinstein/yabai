@@ -209,6 +209,7 @@ enum hotkey_explain_result
 };
 
 bool hotkey_manager_list(FILE *response);
+bool hotkey_manager_show(void);
 enum hotkey_explain_result hotkey_manager_explain(FILE *response, const char *chord);
 
 #ifdef TESTS

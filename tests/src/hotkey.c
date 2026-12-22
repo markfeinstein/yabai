@@ -544,6 +544,55 @@ TEST_FUNC(hotkey_inspector_matches_sided_layout_and_navigation_without_deliverin
     declarative_config_destroy(model);
 })
 
+TEST_FUNC(hotkey_cheat_sheet_uses_detached_active_bindings_and_expires_on_stale_state,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume_only\"}]}],"
+        "\"modes\":[{\"name\":\"resize\",\"capture_unbound\":true,\"bindings\":["
+        "{\"keycode\":4,\"modifiers\":[\"right_ctrl\"],\"cases\":["
+        "{\"application\":{\"name\":\"Rex Beta\"},\"window\":{\"title_prefix\":\"Settings - \"},\"disposition\":\"consume\","
+          "\"action\":{\"type\":\"adaptive_resize\",\"direction\":\"grow\"}},"
+        "{\"disposition\":\"pass_through\"}]},"
+        "{\"key\":\"escape\",\"cases\":[{\"disposition\":\"consume\",\"transition\":\"default\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "cheat-sheet.jsonc", &model, &error), true);
+    if (!model) return false;
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    hotkey_manager_install_config(&model->keyboard);
+    TEST_OVERRIDE(hotkey_manager.active_mode, 0);
+    struct hotkey_keymap_stamp stamp;
+    NSDictionary *bindings = hotkey_inspector_copy_list(&stamp);
+    hotkey_manager.lifecycle_started = true;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), true);
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 20.0), false);
+    TEST_SAVE(hotkey_manager.mode_generation);
+    ++hotkey_manager.mode_generation; // Rearming the input mode's idle timer is not a mode change.
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), true);
+    hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+    hotkey_manager.active_mode = 0;
+    hotkey_manager.lifecycle_started = false;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+    hotkey_manager.active_mode = 0; // Same index does not make a reloaded keymap current.
+    hotkey_manager.lifecycle_started = true;
+    TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
+
+    NSString *(^key_label)(uint16_t) = ^NSString *(uint16_t code) {
+        return hotkey_cheat_sheet_key_label(code, NULL, 0);
+    };
+    NSArray *rows = hotkey_cheat_sheet_rows(bindings, key_label);
+    TEST_CHECK([hotkey_cheat_sheet_heading(bindings) isEqual:@"Mode: resize — unbound keys are consumed"], true);
+    TEST_CHECK([rows isEqual:(@[
+        @[@"right_ctrl+H (0x04)", @"Rex Beta · title starts with “Settings - ”: adaptive resize grow"],
+        @[@"right_ctrl+H (0x04)", @"pass through"],
+        @[@"Esc (0x35)", @"mode default"]
+    ])], true);
+    [bindings release];
+})
+
 struct hotkey_job_test_execution
 {
     const struct hotkey_action *expected;

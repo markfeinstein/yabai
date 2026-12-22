@@ -52,6 +52,7 @@ struct hotkey_manager_state
     char front_name[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     char front_window_title[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
     struct hotkey_manager_resources resources;
+    uint64_t config_generation;
     uint64_t mode_generation;
     uint8_t delivery[UINT16_MAX + 1u];
     bool lifecycle_started;
@@ -642,6 +643,7 @@ void hotkey_manager_install_config(const struct hotkey_config_model *config)
     pthread_mutex_lock(&hotkey_manager.lock);
     bool mode_changed = hotkey_manager.active_mode != HOTKEY_TRANSITION_DEFAULT;
     hotkey_manager.config = config;
+    ++hotkey_manager.config_generation;
     hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
     ++hotkey_manager.mode_generation;
     bool started = hotkey_manager.lifecycle_started;
@@ -695,11 +697,14 @@ bool hotkey_manager_begin(void)
     return hotkey_manager_reconcile_event_tap();
 }
 
+static void hotkey_cheat_sheet_shutdown(void);
+
 void hotkey_manager_end(void)
 {
     pthread_mutex_lock(&hotkey_manager.lock);
     hotkey_manager.lifecycle_started = false;
     pthread_mutex_unlock(&hotkey_manager.lock);
+    hotkey_cheat_sheet_shutdown();
     (void)hotkey_manager_reconcile_event_tap();
 }
 
@@ -730,6 +735,7 @@ void hotkey_action_job_destroy(void *context)
 }
 
 #include "hotkey_inspector.m"
+#include "hotkey_cheat_sheet.m"
 
 static EVENT_HANDLER(HOTKEY_MODE_CHANGED)
 {

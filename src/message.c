@@ -208,6 +208,7 @@ static bool message_assign_string(char **target, char *value)
 
 #define COMMAND_KEYBOARD_EXPLAIN "--explain"
 #define COMMAND_KEYBOARD_LIST "--list"
+#define COMMAND_KEYBOARD_SHOW "--show"
 
 #define ARGUMENT_QUERY_DISPLAY "--display"
 #define ARGUMENT_QUERY_SPACE   "--space"
@@ -3024,6 +3025,8 @@ static void handle_domain_keyboard(FILE *rsp, char *wire, size_t length, char *m
         }
     } else if (token_equals(command, COMMAND_KEYBOARD_LIST)) {
         if (!hotkey_manager_list(rsp)) daemon_fail(rsp, "could not list keyboard bindings.\n");
+    } else if (token_equals(command, COMMAND_KEYBOARD_SHOW)) {
+        if (!hotkey_manager_show()) daemon_fail(rsp, "keyboard cheat sheet is unavailable.\n");
     } else {
         daemon_fail(rsp, "unknown keyboard command.\n");
     }

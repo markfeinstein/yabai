@@ -163,6 +163,31 @@ changing the mode, focus, or key delivery. It does not print the actual
 focused window's title or the running application's identity. `--list` only
 includes predicates and action arguments that were written in the config.
 
+### Shortcut cheat sheet
+
+`yabai -m keyboard --show` queues a scrollable panel on the display under the
+pointer. It shows the active mode's `--list` bindings, with readable key labels
+from the current layout where available, physical keycodes, and each binding's
+cases in priority order. The panel does not activate yabai or take keyboard
+focus. Use its **Close** button to dismiss it, or let it close after 20 seconds
+or when the mode or keymap changes. Running `--show` again refreshes the display
+or extends the timeout. No dismissal key is intercepted.
+
+To bind the panel, add a binding like this to the mode where you want it (choose
+an unused chord):
+
+```jsonc
+{
+  "key": "/",
+  "modifiers": ["ctrl", "alt"],
+  "repeat": false,
+  "cases": [{
+    "disposition": "consume",
+    "action": { "type": "yabai_command", "arguments": ["keyboard", "--show"] }
+  }]
+}
+```
+
 ### Native actions
 
 An `action` is either one typed object or an ordered array of typed objects.
@@ -338,3 +363,14 @@ stopped, and verify:
 8. reload failure preserves the old keymap and successful reload resets mode;
 9. launchd restart restores the tap without creating a duplicate process;
 10. synthetic Cmd-H remapping does not recurse.
+
+On a signed, running test installation, also open the cheat sheet from a
+terminal and from a `yabai_command` binding. Check that its rows agree with
+`keyboard --list` and that the front app and focused window stay unchanged.
+Scroll a long list, then click **Close**; verify that typing still goes to the
+same window and that normal shortcuts continue to work while the panel is
+visible. Reopen in a capture mode and verify that the displayed mode and cases
+change, and that exiting the mode, reloading the keymap, or waiting 20 seconds
+closes the panel. Repeat on a second display, on a fullscreen Space, and after
+an input-source change; hardware keycodes should stay stable. Automated tests
+exercise the model and lifecycle decisions without opening a panel.

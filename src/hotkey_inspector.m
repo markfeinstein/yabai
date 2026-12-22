@@ -214,13 +214,22 @@ static NSMutableDictionary *hotkey_inspector_mode(const struct hotkey_config_mod
               @"timeout_ms": @(mode ? mode->timeout_ms : 0)} mutableCopy];
 }
 
-// Retires no config-backed pointers until the detached output model is built.
-static NSDictionary *hotkey_inspector_copy_list(void)
+struct hotkey_keymap_stamp
+{
+    uint64_t config_generation;
+    int active_mode;
+};
+
+// Build a detached model before publication can retire the inspected keymap.
+static NSDictionary *hotkey_inspector_copy_list(struct hotkey_keymap_stamp *stamp)
 {
     pthread_mutex_lock(&hotkey_manager.inspection_lock);
     pthread_mutex_lock(&hotkey_manager.lock);
     const struct hotkey_config_model *config = hotkey_manager.config;
     const struct hotkey_input_mode *mode = hotkey_mode_at(config, hotkey_manager.active_mode);
+    if (stamp) {
+        *stamp = (struct hotkey_keymap_stamp) { hotkey_manager.config_generation, hotkey_manager.active_mode };
+    }
     pthread_mutex_unlock(&hotkey_manager.lock);
 
     NSMutableDictionary *model = hotkey_inspector_mode(config, mode);
@@ -303,7 +312,7 @@ static bool hotkey_inspector_write_json(FILE *response, NSDictionary *model)
 bool hotkey_manager_list(FILE *response)
 {
     @autoreleasepool {
-        NSDictionary *model = hotkey_inspector_copy_list();
+        NSDictionary *model = hotkey_inspector_copy_list(NULL);
         bool result = hotkey_inspector_write_json(response, model);
         [model release];
         return result;
