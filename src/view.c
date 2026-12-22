@@ -1465,6 +1465,14 @@ static void view_defer_bsp_geometry(struct view *view)
     view_set_flag(view, VIEW_IS_DIRTY | VIEW_BSP_GEOMETRY_PENDING);
 }
 
+static void view_apply_bsp_fit_geometry(struct view *view, struct area root_area)
+{
+    view->root->area = root_area;
+    window_node_update(view, view->root);
+    view_clear_flag(view, VIEW_BSP_GEOMETRY_PENDING);
+    view_set_flag(view, VIEW_IS_VALID | VIEW_IS_DIRTY);
+}
+
 static struct view_bsp_fit_choice view_choose_automatic_bsp_insertion(struct view *view, struct window *window,
                                                                       uint32_t *hint, const struct space_manager *sm,
                                                                       struct area root_area)
@@ -1535,12 +1543,8 @@ struct window_node *view_commit_automatic_window_node_insertion(struct view *vie
     if (plan->fit_geometry_missing) {
         view_defer_bsp_geometry(view);
     } else {
-        view->root->area = plan->fit_root_area;
-        window_node_update(view, view->root);
-        view_clear_flag(view, VIEW_BSP_GEOMETRY_PENDING);
-        view_set_flag(view, VIEW_IS_VALID);
+        view_apply_bsp_fit_geometry(view, plan->fit_root_area);
     }
-    view_set_flag(view, VIEW_IS_DIRTY);
     return view->root;
 }
 
@@ -1552,6 +1556,296 @@ struct window_node *view_add_window_node_automatically(struct view *view, struct
     struct window_node *node = view_commit_automatic_window_node_insertion(view, window, &plan);
     view_abort_window_node_insertion(&plan);
     return node;
+}
+
+// Large layouts take the normal insertion path rather than saving an unbounded tree.
+#define FULLSCREEN_SLOT_MAX_NODES 63
+#define FULLSCREEN_SLOT_MAX_WINDOWS 64
+
+enum fullscreen_slot_zoom
+{
+    FULLSCREEN_SLOT_ZOOM_NONE,
+    FULLSCREEN_SLOT_ZOOM_PARENT,
+    FULLSCREEN_SLOT_ZOOM_ROOT,
+};
+
+struct fullscreen_slot_node
+{
+    enum window_node_split split;
+    enum window_node_child child;
+    enum fullscreen_slot_zoom zoom;
+    float ratio;
+    int window_count;
+    int insert_dir;
+};
+
+struct fullscreen_slot_tree
+{
+    struct fullscreen_slot_node nodes[FULLSCREEN_SLOT_MAX_NODES];
+    uint64_t ax_generations[FULLSCREEN_SLOT_MAX_WINDOWS];
+    uint32_t windows[FULLSCREEN_SLOT_MAX_WINDOWS];
+    int node_count;
+    int window_count;
+};
+
+struct fullscreen_slot
+{
+    CFStringRef uuid;
+    uint64_t sid;
+    uint64_t view_identity;
+    uint64_t anchor_path;
+    enum window_node_child side;
+    int stack_index;
+    uint32_t auto_balance;
+    bool zoom_persist;
+    struct fullscreen_slot_tree before;
+    struct fullscreen_slot_tree after;
+};
+
+// Event-loop owned. Never retain a pointer to a view or a surviving window.
+static uint64_t fullscreen_slot_next_view_identity;
+
+void window_clear_fullscreen_slot(struct window *window)
+{
+    struct fullscreen_slot *slot = window->fullscreen_slot;
+    if (!slot) return;
+    CFRelease(slot->uuid);
+    legacy_allocation_free(slot);
+    window->fullscreen_slot = NULL;
+    window->fullscreen_slot_exit_confirmed = false;
+    window->fullscreen_slot_exit_pending = false;
+}
+
+static bool fullscreen_slot_read_tree(struct window_manager *wm, struct window_node *root, struct window_node *node,
+                                     struct fullscreen_slot_tree *tree)
+{
+    if (!node || node->has_window_areas || tree->node_count == FULLSCREEN_SLOT_MAX_NODES ||
+        !isfinite(node->ratio) || node->window_count < 0 || node->window_count > NODE_MAX_WINDOW_COUNT ||
+        tree->window_count + node->window_count > FULLSCREEN_SLOT_MAX_WINDOWS) return false;
+    if (node->zoom && node->zoom != root && node->zoom != node->parent) return false;
+    enum fullscreen_slot_zoom zoom = !node->zoom ? FULLSCREEN_SLOT_ZOOM_NONE :
+        node->zoom == root ? FULLSCREEN_SLOT_ZOOM_ROOT : FULLSCREEN_SLOT_ZOOM_PARENT;
+    tree->nodes[tree->node_count++] = (struct fullscreen_slot_node) {
+        .split = node->split, .child = node->child, .zoom = zoom, .ratio = node->ratio,
+        .window_count = node->window_count, .insert_dir = node->insert_dir,
+    };
+    if (!window_node_is_leaf(node)) {
+        return !node->window_count && node->left && node->right &&
+               node->left->parent == node && node->right->parent == node &&
+               fullscreen_slot_read_tree(wm, root, node->left, tree) &&
+               fullscreen_slot_read_tree(wm, root, node->right, tree);
+    }
+    if (!node->window_count) return false;
+    for (int i = 0; i < node->window_count; ++i) {
+        uint32_t wid = node->window_list[i];
+        struct window *window = window_manager_find_window(wm, wid);
+        if (!window || !window->ax_generation || __atomic_load_n(&window->id_ptr, __ATOMIC_ACQUIRE) != &window->id) return false;
+        tree->windows[tree->window_count] = wid;
+        tree->ax_generations[tree->window_count++] = window->ax_generation;
+    }
+    return true;
+}
+
+static bool fullscreen_slot_tree_matches(const struct fullscreen_slot_tree *a, const struct fullscreen_slot_tree *b)
+{
+    if (a->node_count != b->node_count || a->window_count != b->window_count) return false;
+    for (int i = 0; i < a->node_count; ++i) {
+        const struct fullscreen_slot_node *left = &a->nodes[i], *right = &b->nodes[i];
+        if (left->split != right->split || left->child != right->child || left->zoom != right->zoom ||
+            left->ratio != right->ratio || left->window_count != right->window_count ||
+            left->insert_dir != right->insert_dir) return false;
+    }
+    return memcmp(a->windows, b->windows, sizeof(*a->windows) * a->window_count) == 0 &&
+           memcmp(a->ax_generations, b->ax_generations, sizeof(*a->ax_generations) * a->window_count) == 0;
+}
+
+static uint64_t fullscreen_slot_anchor_path(struct window_node *anchor)
+{
+    if (!anchor) return 0;
+    uint64_t path = 0, bit = 1;
+    for (struct window_node *node = anchor; node->parent; node = node->parent) {
+        if (window_node_is_right_child(node)) path |= bit;
+        bit <<= 1;
+        if (!bit) return 0;
+    }
+    return path | bit; // The leading one identifies the root, not a child direction.
+}
+
+static struct window_node *fullscreen_slot_find_anchor(struct window_node *root, uint64_t path)
+{
+    if (path <= 1) return path ? root : NULL;
+    struct window_node *parent = fullscreen_slot_find_anchor(root, path >> 1);
+    return !parent ? NULL : (path & 1) ? parent->right : parent->left;
+}
+
+struct window_node *view_remove_window_node_for_fullscreen(struct window_manager *wm, struct view *view, struct window *window)
+{
+    window_clear_fullscreen_slot(window);
+    if (view->layout != VIEW_BSP || !view->uuid || !CFStringGetLength(view->uuid)) return view_remove_window_node(view, window);
+    struct window_node *node = view_find_window_node(view, window->id);
+    if (!node || (!node->parent && node->window_count == 1)) return view_remove_window_node(view, window);
+
+    struct fullscreen_slot *slot = legacy_allocation_calloc(1, sizeof(*slot));
+    if (!slot) return view_remove_window_node(view, window);
+    bool stacked = node->window_count > 1;
+    slot->anchor_path = fullscreen_slot_anchor_path(stacked ? node : node->parent);
+    slot->side = stacked ? CHILD_NONE : window_node_is_right_child(node) ? CHILD_SECOND : CHILD_FIRST;
+    slot->stack_index = window_node_index_of_window(node, window->id);
+    slot->zoom_persist = g_space_manager.window_zoom_persist;
+    slot->auto_balance = view->auto_balance;
+    bool captured = slot->anchor_path && fullscreen_slot_read_tree(wm, view->root, view->root, &slot->before);
+
+    struct window_node *changed = view_remove_window_node(view, window);
+    if (captured && !view_find_window_node(view, window->id) &&
+        fullscreen_slot_read_tree(wm, view->root, view->root, &slot->after)) {
+        if (!view->fullscreen_slot_identity) view->fullscreen_slot_identity = ++fullscreen_slot_next_view_identity;
+        slot->sid = view->sid;
+        slot->uuid = CFRetain(view->uuid);
+        slot->view_identity = view->fullscreen_slot_identity;
+        window->fullscreen_slot = slot;
+    } else {
+        legacy_allocation_free(slot);
+    }
+    return changed;
+}
+
+static bool fullscreen_slot_tree_fits(struct window_manager *wm, const struct fullscreen_slot_tree *tree, struct area area,
+                                      const struct view_bsp_fit_options *options, int *node_index, int *window_index)
+{
+    const struct fullscreen_slot_node *saved = &tree->nodes[(*node_index)++];
+    if (saved->window_count) {
+        for (int i = 0; i < saved->window_count; ++i) {
+            const struct window *window = window_manager_find_window(wm, tree->windows[(*window_index)++]);
+            if (!window || !view_bsp_fit_area_meets_minimum(area, view_bsp_fit_minimum(window, options))) return false;
+        }
+        return true;
+    }
+    if (saved->split != SPLIT_X && saved->split != SPLIT_Y) return false;
+    float ratio = in_range_ii(saved->ratio, 0.1f, 0.9f) ? saved->ratio : options->split_ratio;
+    struct area left, right;
+    area_split_pair(saved->split, options->gap, ratio, &area, &left, &right);
+    return fullscreen_slot_tree_fits(wm, tree, left, options, node_index, window_index) &&
+           fullscreen_slot_tree_fits(wm, tree, right, options, node_index, window_index);
+}
+
+static void fullscreen_slot_restore_geometry(struct window_node *root, struct window_node *node,
+                                             const struct fullscreen_slot_tree *before, int *index, bool zoom_persist)
+{
+    const struct fullscreen_slot_node *saved = &before->nodes[(*index)++];
+    node->split = saved->split;
+    node->child = saved->child;
+    node->ratio = saved->ratio;
+    if (zoom_persist) {
+        node->zoom = saved->zoom == FULLSCREEN_SLOT_ZOOM_ROOT ? root :
+                     saved->zoom == FULLSCREEN_SLOT_ZOOM_PARENT ? node->parent : NULL;
+    }
+    if (!window_node_is_leaf(node)) {
+        fullscreen_slot_restore_geometry(root, node->left, before, index, zoom_persist);
+        fullscreen_slot_restore_geometry(root, node->right, before, index, zoom_persist);
+    }
+}
+
+struct window_node *view_restore_fullscreen_slot(struct space_manager *sm, struct window_manager *wm,
+                                                 struct view *view, struct window *window, bool *space_unverified)
+{
+    *space_unverified = false;
+    struct fullscreen_slot *slot = window->fullscreen_slot;
+    if (!slot || !window->fullscreen_slot_exit_confirmed || view->layout != VIEW_BSP ||
+        view->sid != slot->sid || view->fullscreen_slot_identity != slot->view_identity ||
+        !view->uuid || !CFEqual(view->uuid, slot->uuid) || view->auto_balance != slot->auto_balance ||
+        g_space_manager.window_zoom_persist != slot->zoom_persist ||
+        window_manager_find_window(wm, window->id) != window) return NULL;
+    struct fullscreen_slot_tree current = {0};
+    if (!fullscreen_slot_read_tree(wm, view->root, view->root, &current) ||
+        !fullscreen_slot_tree_matches(&slot->after, &current)) return NULL;
+    struct window_node *anchor = fullscreen_slot_find_anchor(view->root, slot->anchor_path);
+    if (!anchor) return NULL;
+
+    bool fit = sm->split_overflow == SPLIT_OVERFLOW_STACK;
+    bool requires_geometry = fit || view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING);
+    struct area root_area = {0};
+    if (requires_geometry) {
+        root_area = view_bsp_root_area(view);
+        if (!view_bsp_fit_has_area(root_area)) return NULL;
+    }
+    if (fit) {
+        // Exact recovery must prove every reconstructed tile fits. Otherwise the
+        // regular admission path can select a different split or stack and defer geometry.
+        struct view_bsp_fit_options options = {
+            .minimum = CGSizeMake(sm->minimum_tile_width, sm->minimum_tile_height),
+            .split_ratio = view->split_ratio, .gap = window_node_get_gap(view), .now = window_constraints_now(),
+        };
+        int node_index = 0, window_index = 0;
+        if (!fullscreen_slot_tree_fits(wm, &slot->before, root_area, &options, &node_index, &window_index)) return NULL;
+    }
+
+    // The target Space may have come from window_space's current-display fallback.
+    *space_unverified = !space_is_user(view->sid) || !window_is_on_space(window->id, view->sid);
+    if (*space_unverified || !window_manager_window_has_ax_identity(wm, window)) return NULL;
+    if (slot->side == CHILD_NONE) {
+        int count = anchor->window_count;
+        int index = slot->stack_index;
+        if (!window_node_is_leaf(anchor) || count == NODE_MAX_WINDOW_COUNT || index < 0 || index > count) return NULL;
+        uint32_t prev_order_head = anchor->window_order[0];
+        memmove(anchor->window_list + index + 1, anchor->window_list + index,
+                sizeof(uint32_t) * (count - index));
+        anchor->window_list[index] = window->id;
+        memmove(anchor->window_order + 1, anchor->window_order, sizeof(uint32_t) * count);
+        anchor->window_order[0] = window->id;
+        ++anchor->window_count;
+        insert_feedback_rekey(anchor, prev_order_head);
+    } else {
+        struct view_insertion_plan plan = {0};
+        if (!view_prepare_split(&plan)) return NULL;
+        struct window_node *added = plan.left, *moved = plan.right;
+        *moved = *anchor;
+        moved->feedback_window = (struct feedback_window) {0};
+        insert_feedback_adopt(moved, anchor);
+        moved->parent = anchor;
+        if (moved->left) moved->left->parent = moved;
+        if (moved->right) moved->right->parent = moved;
+        added->parent = anchor;
+        added->window_list[0] = added->window_order[0] = window->id;
+        added->window_count = 1;
+        anchor->left = slot->side == CHILD_FIRST ? added : moved;
+        anchor->right = slot->side == CHILD_SECOND ? added : moved;
+        anchor->insert_dir = 0;
+        anchor->window_count = 0;
+        anchor->zoom = NULL;
+    }
+
+    // Even for a stack restore, the usable display bounds may have changed.
+    bool only_stack = slot->side == CHILD_NONE && !view_is_dirty(view) && !view_is_invalid(view);
+    struct area other_areas[FULLSCREEN_SLOT_MAX_NODES];
+    if (only_stack) {
+        int i = 0;
+        for (struct window_node *leaf = window_node_find_first_leaf(view->root); leaf; leaf = window_node_find_next_leaf(leaf)) {
+            if (leaf == anchor) continue;
+            other_areas[i++] = leaf->zoom ? leaf->zoom->area : leaf->area;
+        }
+    }
+
+    // Undo the removal's rebalance without rebalancing unrelated splits again.
+    int index = 0;
+    fullscreen_slot_restore_geometry(view->root, view->root, &slot->before, &index, slot->zoom_persist);
+    assert(index == slot->before.node_count);
+    view_clear_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
+    // Commit the same display bounds used for the fit proof rather than sampling them again.
+    if (requires_geometry) view_apply_bsp_fit_geometry(view, root_area);
+    else view_update(view);
+    if (only_stack) {
+        int i = 0;
+        for (struct window_node *leaf = window_node_find_first_leaf(view->root); leaf; leaf = window_node_find_next_leaf(leaf)) {
+            if (leaf == anchor) continue;
+            struct area before = other_areas[i++];
+            struct area after = leaf->zoom ? leaf->zoom->area : leaf->area;
+            if (before.x != after.x || before.y != after.y || before.w != after.w || before.h != after.h) {
+                only_stack = false;
+                break;
+            }
+        }
+    }
+    return only_stack ? anchor : view->root;
 }
 
 uint32_t *view_find_window_list(struct view *view, int *window_count)
@@ -1613,19 +1907,26 @@ static bool view_can_flush(struct view *view)
     return true;
 }
 
-void view_flush(struct view *view)
+void view_flush_node(struct view *view, struct window_node *node)
 {
+    if (node != view->root && view_requires_bsp_fit_geometry(view) &&
+        (view_is_invalid(view) || view_check_flag(view, VIEW_BSP_GEOMETRY_PENDING))) node = view->root;
     if (view_can_flush(view)) {
 #ifdef TESTS
         if (view_test_platform_ops.flush_windows) {
-            view_test_platform_ops.flush_windows(view->root, view_test_platform_ops.context);
+            view_test_platform_ops.flush_windows(node, view_test_platform_ops.context);
         } else
 #endif
-        window_node_flush(view->root);
+        window_node_flush(node);
         view_clear_flag(view, VIEW_IS_DIRTY);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
+}
+
+void view_flush(struct view *view)
+{
+    view_flush_node(view, view->root);
 }
 
 void view_flush_direct(struct view *view)
@@ -2081,6 +2382,7 @@ struct view *view_create(uint64_t sid)
 
 void view_clear(struct view *view)
 {
+    view->fullscreen_slot_identity = 0;
     view_clear_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
     if (view->root) {
         if (view->root->left)  window_node_destroy(view->root->left);

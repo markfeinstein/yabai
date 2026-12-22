@@ -1435,17 +1435,21 @@ CGRect window_ax_frame(struct window *window)
 
 // Reads frame and native-fullscreen state in one AX batch. Each field keeps
 // the fallback of its standalone reader: the cached frame for an incomplete
-// or invalid frame, and false for an unavailable fullscreen attribute.
-CGRect window_ax_frame_and_fullscreen(struct window *window, bool *is_fullscreen)
+// or invalid frame, and false for an unavailable fullscreen attribute. Callers
+// making transition decisions can distinguish that fallback through fullscreen_valid.
+CGRect window_ax_frame_and_fullscreen(struct window *window, bool *is_fullscreen, bool *fullscreen_valid)
 {
     CGRect frame = window ? window->frame : CGRectZero;
     if (is_fullscreen) *is_fullscreen = false;
+    if (fullscreen_valid) *fullscreen_valid = false;
     if (!window || !window->ref) return frame;
 
     struct window_ax_snapshot snapshot = {0};
     (void) window_ax_snapshot_read(window->ref, WINDOW_AX_POSITION | WINDOW_AX_SIZE | WINDOW_AX_FULLSCREEN, &snapshot);
     (void) window_ax_snapshot_frame(&snapshot, &frame);
-    if (is_fullscreen && (snapshot.valid & WINDOW_AX_FULLSCREEN)) *is_fullscreen = snapshot.fullscreen;
+    bool valid = snapshot.valid & WINDOW_AX_FULLSCREEN;
+    if (fullscreen_valid) *fullscreen_valid = valid;
+    if (is_fullscreen && valid) *is_fullscreen = snapshot.fullscreen;
     window_ax_snapshot_destroy(&snapshot);
     return frame;
 }
@@ -1918,6 +1922,7 @@ static void (*window_test_ref_release)(CFTypeRef);
 
 void window_destroy(struct window *window)
 {
+    window_clear_fullscreen_slot(window);
     active_window_highlight_destroy(&window->dim);
     window->id = 0;
     if (window->role) CFRelease(window->role);

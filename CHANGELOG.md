@@ -26,6 +26,7 @@ preserved separately in [UPSTREAM_CHANGELOG.md](UPSTREAM_CHANGELOG.md).
 
 ### Fixed
 - Keep tiling and other non-mouse features running when the mouse event tap is unavailable, and retry the tap every five seconds.
+- Restore a window's BSP split or stack position after native fullscreen when the originating Space, remaining layout, and tile-fit requirements still match; otherwise use normal placement.
 - Report a failed rollback during `space --switch` across displays and request topology reconciliation instead of reporting success.
 - Stop `window` and `space` commands at unknown commands or invalid leading selectors, so a mistyped window ID or Space label cannot close the focused window or destroy the active Space.
 - Reject malformed stack selectors without acting on the current window. In particular, `window --close stack.` no longer closes a window after reporting an error.

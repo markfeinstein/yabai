@@ -3,6 +3,7 @@
 
 #include "active_window_highlight.h"
 
+struct fullscreen_slot;
 struct window_server_window_record;
 
 const CFStringRef kAXFullscreenAttribute = CFSTR("AXFullScreen");
@@ -180,6 +181,9 @@ struct window
     struct active_window_highlight dim;
     int layer;
     char *scratchpad;
+    struct fullscreen_slot *fullscreen_slot;
+    bool fullscreen_slot_exit_confirmed;
+    bool fullscreen_slot_exit_pending;
 };
 
 enum window_frame_correction_source
@@ -257,7 +261,7 @@ bool window_ax_snapshot_frame(const struct window_ax_snapshot *snapshot, CGRect 
 CGPoint window_ax_origin(struct window *window);
 bool window_ax_frame_with_status(struct window *window, CGRect *frame);
 CGRect window_ax_frame(struct window *window);
-CGRect window_ax_frame_and_fullscreen(struct window *window, bool *is_fullscreen);
+CGRect window_ax_frame_and_fullscreen(struct window *window, bool *is_fullscreen, bool *fullscreen_valid);
 CFStringRef window_ax_role(struct window *window);
 CFStringRef window_role(struct window *window);
 char *window_role_ts(struct window *window);
@@ -285,6 +289,7 @@ struct window *window_create_with_server_record(struct application *application,
                                                 uint32_t window_id,
                                                 const struct window_server_window_record *server_record);
 struct window *window_create(struct application *application, AXUIElementRef CF_CONSUMED window_ref, uint32_t window_id);
+void window_clear_fullscreen_slot(struct window *window);
 void window_destroy(struct window *window);
 
 #endif

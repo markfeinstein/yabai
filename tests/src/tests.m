@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <ApplicationServices/ApplicationServices.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ColorSync/ColorSyncDevice.h>
@@ -97,17 +98,23 @@ static uid_t test_runtime_effective_uid(void)
 #define YABAI_RUNTIME_HOME_OVERRIDE g_test_runtime_home_override
 #define YABAI_RUNTIME_GETEUID() test_runtime_effective_uid()
 
-// BSP validation and untile call these platform getters directly. Keep their calls real
-// for legacy fixtures; fully mocked fixtures can substitute the native boundary.
+// Keep these platform calls real for legacy fixtures; fully mocked fixtures
+// can substitute the native boundary.
 extern CF_RETURNS_RETAINED CFArrayRef SLSCopySpacesForWindows(int, int, CFArrayRef);
 extern CF_RETURNS_RETAINED CFStringRef SLSCopyManagedDisplayForSpace(int, uint64_t);
+extern CF_RETURNS_RETAINED CFStringRef SLSCopyManagedDisplayForWindow(int, uint32_t);
 extern uint64_t SLSManagedDisplayGetCurrentSpace(int, CFStringRef);
+extern int SLSSpaceGetType(int, uint64_t);
+extern CF_RETURNS_RETAINED CFTypeRef SLSWindowQueryWindows(int, CFArrayRef, int);
 
 struct test_space_platform_ops
 {
     CFArrayRef (*copy_window_spaces)(int, int, CFArrayRef);
     CFStringRef (*copy_space_display)(int, uint64_t);
+    CFStringRef (*copy_window_display)(int, uint32_t);
     uint64_t (*get_current_space)(int, CFStringRef);
+    int (*space_type)(int, uint64_t);
+    CFTypeRef (*query_windows)(int, CFArrayRef, int);
     CGDirectDisplayID (*get_display_id)(CFUUIDRef);
     CFUUIDRef (*copy_display_uuid)(CGDirectDisplayID);
 };
@@ -127,10 +134,27 @@ CF_RETURNS_RETAINED CFStringRef test_copy_space_display(int cid, uint64_t sid)
         ? test_space_platform.copy_space_display(cid, sid) : SLSCopyManagedDisplayForSpace(cid, sid);
 }
 
+CF_RETURNS_RETAINED CFStringRef test_copy_window_display(int cid, uint32_t wid)
+{
+    return test_space_platform.copy_window_display
+        ? test_space_platform.copy_window_display(cid, wid) : SLSCopyManagedDisplayForWindow(cid, wid);
+}
+
 uint64_t test_get_current_space(int cid, CFStringRef uuid)
 {
     return test_space_platform.get_current_space
         ? test_space_platform.get_current_space(cid, uuid) : SLSManagedDisplayGetCurrentSpace(cid, uuid);
+}
+
+int test_space_type(int cid, uint64_t sid)
+{
+    return test_space_platform.space_type ? test_space_platform.space_type(cid, sid) : SLSSpaceGetType(cid, sid);
+}
+
+CF_RETURNS_RETAINED CFTypeRef test_query_windows(int cid, CFArrayRef windows, int count)
+{
+    return test_space_platform.query_windows
+        ? test_space_platform.query_windows(cid, windows, count) : SLSWindowQueryWindows(cid, windows, count);
 }
 
 CGDirectDisplayID test_get_display_id(CFUUIDRef uuid)
@@ -145,15 +169,38 @@ CF_RETURNS_RETAINED CFUUIDRef test_copy_display_uuid(CGDirectDisplayID did)
         ? test_space_platform.copy_display_uuid(did) : CGDisplayCreateUUIDFromDisplayID(did);
 }
 
+static AXError (*test_ax_copy_attribute_value)(AXUIElementRef, CFStringRef, CFTypeRef *) = AXUIElementCopyAttributeValue;
+static AXError (*test_ax_is_attribute_settable)(AXUIElementRef, CFStringRef, Boolean *) = AXUIElementIsAttributeSettable;
+
+static AXError test_copy_attribute_value(AXUIElementRef ref, CFStringRef attribute, CFTypeRef *value)
+{
+    return test_ax_copy_attribute_value(ref, attribute, value);
+}
+
+static AXError test_is_attribute_settable(AXUIElementRef ref, CFStringRef attribute, Boolean *settable)
+{
+    return test_ax_is_attribute_settable(ref, attribute, settable);
+}
+
+#define AXUIElementCopyAttributeValue test_copy_attribute_value
+#define AXUIElementIsAttributeSettable test_is_attribute_settable
 #define SLSCopySpacesForWindows test_copy_window_spaces
 #define SLSCopyManagedDisplayForSpace test_copy_space_display
+#define SLSCopyManagedDisplayForWindow test_copy_window_display
 #define SLSManagedDisplayGetCurrentSpace test_get_current_space
+#define SLSSpaceGetType test_space_type
+#define SLSWindowQueryWindows test_query_windows
 #define CGDisplayGetDisplayIDFromUUID test_get_display_id
 #define CGDisplayCreateUUIDFromDisplayID test_copy_display_uuid
 #include "../../src/manifest.m"
+#undef AXUIElementCopyAttributeValue
+#undef AXUIElementIsAttributeSettable
 #undef SLSCopySpacesForWindows
 #undef SLSCopyManagedDisplayForSpace
+#undef SLSCopyManagedDisplayForWindow
 #undef SLSManagedDisplayGetCurrentSpace
+#undef SLSSpaceGetType
+#undef SLSWindowQueryWindows
 #undef CGDisplayGetDisplayIDFromUUID
 #undef CGDisplayCreateUUIDFromDisplayID
 #include "../../src/osax/message_validation.h"
@@ -284,6 +331,7 @@ static bool test_temp_storage_ensure(uint64_t size);
 #include "native_tab_event_recorder.c"
 #include "space_window_inventory.c"
 #include "view.c"
+#include "fullscreen_slot.c"
 #include "active_window_highlight.c"
 #include "accordion.c"
 #include "window_manager.c"

@@ -252,12 +252,13 @@ void space_manager_mark_view_invalid(struct space_manager *sm,  uint64_t sid)
     view_clear_flag(view, VIEW_IS_VALID);
 }
 
-void space_manager_untile_window(struct view *view, struct window *window)
+static void space_manager_untile_window_internal(struct view *view, struct window *window, struct window_manager *fullscreen_wm)
 {
     if (!view || view->layout == VIEW_FLOAT) return;
 
     window_manager_adjust_layer(window, LAYER_NORMAL);
-    struct window_node *node = view_remove_window_node(view, window);
+    struct window_node *node = fullscreen_wm ? view_remove_window_node_for_fullscreen(fullscreen_wm, view, window)
+                                             : view_remove_window_node(view, window);
     if (view_layout_has_window_areas(view->layout)) {
         view_update(view);
         view_flush(view);
@@ -272,6 +273,16 @@ void space_manager_untile_window(struct view *view, struct window *window)
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
+}
+
+void space_manager_untile_window(struct view *view, struct window *window)
+{
+    space_manager_untile_window_internal(view, window, NULL);
+}
+
+void space_manager_untile_fullscreen_window(struct window_manager *wm, struct view *view, struct window *window)
+{
+    space_manager_untile_window_internal(view, window, wm);
 }
 
 struct space_label *space_manager_get_label_for_space(struct space_manager *sm, uint64_t sid)

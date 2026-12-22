@@ -629,30 +629,199 @@ bool window_manager_transfer_managed_window(struct window_manager *wm, struct wi
                                                            insertion_point, false);
 }
 
+static bool window_manager_read_fullscreen_for_slot(struct window *window, bool *fullscreen)
+{
+    if (!window->ref) return false;
+    struct window_ax_snapshot snapshot = {0};
+    (void) window_ax_snapshot_read(window->ref, WINDOW_AX_FULLSCREEN, &snapshot);
+    bool valid = snapshot.valid & WINDOW_AX_FULLSCREEN;
+    *fullscreen = snapshot.fullscreen;
+    window_ax_snapshot_destroy(&snapshot);
+    return valid;
+}
+
+enum fullscreen_slot_transition
+{
+    FULLSCREEN_SLOT_TRANSITION_UNKNOWN,
+    FULLSCREEN_SLOT_TRANSITION_NATIVE,
+    FULLSCREEN_SLOT_TRANSITION_EXITED,
+};
+
+static enum fullscreen_slot_transition window_manager_fullscreen_slot_transition(struct window *window)
+{
+    if (!window->fullscreen_slot) return FULLSCREEN_SLOT_TRANSITION_UNKNOWN;
+    if (window->fullscreen_slot_exit_confirmed) return FULLSCREEN_SLOT_TRANSITION_EXITED;
+    bool fullscreen;
+    if (window_manager_read_fullscreen_for_slot(window, &fullscreen)) {
+        window->fullscreen_slot_exit_confirmed = !fullscreen;
+        return fullscreen ? FULLSCREEN_SLOT_TRANSITION_NATIVE : FULLSCREEN_SLOT_TRANSITION_EXITED;
+    }
+    return window_check_flag(window, WINDOW_FULLSCREEN) ? FULLSCREEN_SLOT_TRANSITION_NATIVE : FULLSCREEN_SLOT_TRANSITION_UNKNOWN;
+}
+
+bool window_manager_window_has_ax_identity(struct window_manager *wm, struct window *window)
+{
+    return window->ref && window_manager_find_window(wm, window->id) == window &&
+           __atomic_load_n(&window->id_ptr, __ATOMIC_ACQUIRE) == &window->id;
+}
+
+static void window_manager_finish_fullscreen_exit(struct window *window)
+{
+    window_clear_flag(window, WINDOW_FULLSCREEN);
+    window_clear_fullscreen_slot(window);
+    menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW | MENU_BAR_DIRTY_SPACE);
+}
+
+static bool window_manager_slot_admission_is_current(struct window_manager *wm, struct window *window,
+                                                       uint64_t sid, bool require_verified_space)
+{
+    return (!require_verified_space || (space_is_user(sid) && window_is_on_space(window->id, sid))) &&
+           window_manager_window_has_ax_identity(wm, window);
+}
+
+static enum managed_window_result window_manager_admit_window_to_view(struct space_manager *sm, struct window_manager *wm,
+                                                                       struct window *window, struct view *view,
+                                                                       uint32_t insertion_point, bool flush,
+                                                                       enum fullscreen_slot_transition transition,
+                                                                       bool require_verified_space)
+{
+    if (transition == FULLSCREEN_SLOT_TRANSITION_NATIVE) return MANAGED_WINDOW_UNMANAGED;
+    // Inventory can win the retry after a deferred order-in. Successful admission
+    // must then finish that pending exit even though this is not the order-in path.
+    bool finish_exit = transition == FULLSCREEN_SLOT_TRANSITION_EXITED &&
+                       (require_verified_space || window->fullscreen_slot_exit_pending);
+    uint64_t sid = view->sid;
+    bool restore_slot = false;
+    if (window->fullscreen_slot) {
+        bool ordered_known;
+        bool ordered_in = window_is_ordered_in(window->id, &ordered_known);
+        if (!ordered_in && ordered_known) {
+            // Leave the slot for ordered-in notification or reconciliation.
+            window_set_flag(window, WINDOW_ORDERED_OUT);
+            return MANAGED_WINDOW_UNMANAGED;
+        }
+        restore_slot = ordered_in && transition == FULLSCREEN_SLOT_TRANSITION_EXITED;
+    }
+    if (!table_try_add(&wm->managed_window, &window->id, view)) return MANAGED_WINDOW_FAILED;
+
+    bool space_unverified = false;
+    struct window_node *flush_node = restore_slot ? view_restore_fullscreen_slot(sm, wm, view, window, &space_unverified) : NULL;
+    if (flush_node) {
+        window_manager_adjust_layer(window, LAYER_BELOW);
+    } else if (window->fullscreen_slot) {
+        // A failed exact fit can return before checking membership; an observed loss cannot be retried in this event.
+        if (require_verified_space && space_unverified) goto failed;
+        if (!window_manager_slot_admission_is_current(wm, window, sid, require_verified_space && restore_slot)) goto failed;
+        struct view_insertion_plan plan;
+        if (!view_prepare_automatic_window_node_insertion(view, window, insertion_point, sm, &plan)) goto failed;
+        // Preparation can sample fit geometry. Validate again before the first view edit.
+        struct window_node *node = NULL;
+        if (window_manager_slot_admission_is_current(wm, window, sid, require_verified_space)) {
+            node = view_commit_automatic_window_node_insertion(view, window, &plan);
+        }
+        view_abort_window_node_insertion(&plan);
+        if (!node) goto failed;
+        window_manager_adjust_layer(window, LAYER_BELOW);
+    } else if (!space_manager_tile_window_on_space_with_insertion_point(sm, window, sid, insertion_point)) {
+        goto failed;
+    }
+    if (!view_find_window_node(view, window->id) || !table_replace(&wm->managed_window, &window->id, view)) goto failed;
+
+    if (finish_exit) {
+        window_manager_finish_fullscreen_exit(window);
+    } else {
+        window_clear_fullscreen_slot(window);
+    }
+    window_manager_purify_window(wm, window);
+    if (wm == &g_window_manager) {
+        layout_history_clear_space(sid);
+        if (declarative_installed_has_scaffold()) declarative_configuration_request_reconcile();
+    }
+    if (flush) {
+        if (flush_node) view_flush_node(view, flush_node);
+        else space_manager_flush_tiled_window(view, window);
+    }
+    return MANAGED_WINDOW_SUCCESS;
+
+failed:
+    table_remove(&wm->managed_window, &window->id);
+    return MANAGED_WINDOW_FAILED;
+}
+
 enum managed_window_result window_manager_tile_window_on_space(struct space_manager *sm, struct window_manager *wm,
                                                                 struct window *window, uint64_t sid, uint32_t insertion_point,
                                                                 bool flush)
 {
     struct view *view = space_manager_find_view(sm, sid);
     if (!view) return MANAGED_WINDOW_FAILED;
-    if (view->layout == VIEW_FLOAT) return MANAGED_WINDOW_UNMANAGED;
-    if (table_find(&wm->managed_window, &window->id)) return MANAGED_WINDOW_FAILED;
-    if (!table_try_add(&wm->managed_window, &window->id, view)) return MANAGED_WINDOW_FAILED;
-
-    struct view *tiled = space_manager_tile_window_on_space_with_insertion_point(sm, window, sid, insertion_point);
-    if (!tiled || !view_find_window_node(view, window->id) ||
-        !table_replace(&wm->managed_window, &window->id, view)) {
-        table_remove(&wm->managed_window, &window->id);
-        return MANAGED_WINDOW_FAILED;
+    if (view->layout == VIEW_FLOAT) {
+        // AX can report exit while WindowServer still places the window on its native Space.
+        if (window->fullscreen_slot && space_is_user(sid) &&
+            window_manager_fullscreen_slot_transition(window) == FULLSCREEN_SLOT_TRANSITION_EXITED &&
+            window_is_on_space(window->id, sid) && window_manager_window_has_ax_identity(wm, window)) {
+            window_clear_fullscreen_slot(window);
+        }
+        return MANAGED_WINDOW_UNMANAGED;
     }
+    if (window_manager_find_managed_window(wm, window)) return MANAGED_WINDOW_FAILED;
+    if (window->fullscreen_slot && window_check_flag(window, WINDOW_ORDERED_OUT)) return MANAGED_WINDOW_UNMANAGED;
 
-    window_manager_purify_window(wm, window);
-    if (wm == &g_window_manager) {
-        layout_history_clear_space(sid);
-        if (declarative_installed_has_scaffold()) declarative_configuration_request_reconcile();
+    enum fullscreen_slot_transition transition = window_manager_fullscreen_slot_transition(window);
+    return window_manager_admit_window_to_view(sm, wm, window, view, insertion_point, flush, transition, false);
+}
+
+struct fullscreen_eligibility
+{
+    bool movable, resizable;
+    CFStringRef role, subrole;
+};
+
+static struct fullscreen_eligibility window_manager_read_fullscreen_eligibility(struct window *window)
+{
+    return (struct fullscreen_eligibility) {
+        .movable = window_ax_can_move(window), .resizable = window_ax_can_resize(window),
+        .role = window_ax_role(window), .subrole = window_ax_subrole(window),
+    };
+}
+
+static void window_manager_set_fullscreen_eligibility(struct window *window, struct fullscreen_eligibility eligibility)
+{
+    if (eligibility.movable) window_set_flag(window, WINDOW_MOVABLE);
+    else window_clear_flag(window, WINDOW_MOVABLE);
+    if (eligibility.resizable) window_set_flag(window, WINDOW_RESIZABLE);
+    else window_clear_flag(window, WINDOW_RESIZABLE);
+    if (window->role) CFRelease(window->role);
+    window->role = eligibility.role;
+    if (window->subrole) CFRelease(window->subrole);
+    window->subrole = eligibility.subrole;
+}
+
+void window_manager_refresh_fullscreen_eligibility(struct window *window)
+{
+    window_manager_set_fullscreen_eligibility(window, window_manager_read_fullscreen_eligibility(window));
+}
+
+enum managed_window_result window_manager_complete_fullscreen_exit(struct window_manager *wm, struct window *window)
+{
+    if (!window_manager_window_has_ax_identity(wm, window)) return MANAGED_WINDOW_FAILED;
+    if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(wm, window)) {
+        // Resize keeps ordinary admission to window_space's fallback when exact recovery cannot verify a Space.
+        uint64_t sid = window_space(window->id);
+        if (!window_manager_window_has_ax_identity(wm, window)) return MANAGED_WINDOW_FAILED;
+        return window_manager_tile_window_on_space(&g_space_manager, wm, window, sid, 0, true);
     }
-    if (flush) space_manager_flush_tiled_window(view, window);
-    return MANAGED_WINDOW_SUCCESS;
+    if (!window_check_flag(window, WINDOW_ORDERED_OUT)) window_clear_fullscreen_slot(window);
+    return MANAGED_WINDOW_UNMANAGED;
+}
+
+static bool window_manager_should_save_fullscreen_slot(struct view *view, struct window *window)
+{
+    if (view->layout != VIEW_BSP || !view->uuid ||
+        window_check_flag(window, WINDOW_MINIMIZE | WINDOW_FLOAT) ||
+        (window->application && window->application->is_hidden)) return false;
+    // Visibility or inventory events can precede the AX resize notification.
+    bool fullscreen;
+    return window_manager_read_fullscreen_for_slot(window, &fullscreen) && fullscreen;
 }
 
 void window_manager_window_did_order_out(struct window_manager *wm, struct window *window, bool flush)
@@ -665,6 +834,8 @@ void window_manager_window_did_order_out(struct window_manager *wm, struct windo
             window_manager_adjust_layer(window, LAYER_NORMAL);
             view_remove_window_node(view, window);
             view_set_flag(view, VIEW_IS_DIRTY);
+        } else if (window_manager_should_save_fullscreen_slot(view, window)) {
+            space_manager_untile_fullscreen_window(wm, view, window);
         } else {
             space_manager_untile_window(view, window);
         }
@@ -673,20 +844,75 @@ void window_manager_window_did_order_out(struct window_manager *wm, struct windo
     }
 }
 
-// NOTE: sid is the active space when the window is on it, and 0 otherwise; a window
-// ordered in on an inactive space is tiled when that space becomes active.
+static uint32_t window_manager_order_in_insertion_point(struct window_manager *wm, struct window *window)
+{
+    struct window *last_window = window_manager_find_window(wm, wm->last_window_id);
+    return last_window && last_window->application->pid != window->application->pid ? last_window->id : 0;
+}
+
+static void window_manager_order_in_fullscreen_slot(struct window_manager *wm, struct window *window, uint64_t sid)
+{
+    if (!space_is_user(sid) || !window->application || !window_manager_window_has_ax_identity(wm, window)) return;
+
+    bool refresh = window_check_flag(window, WINDOW_FULLSCREEN) || !window->fullscreen_slot_exit_confirmed;
+    enum fullscreen_slot_transition transition = window_manager_fullscreen_slot_transition(window);
+    if (transition == FULLSCREEN_SLOT_TRANSITION_NATIVE) return;
+    bool exited = transition == FULLSCREEN_SLOT_TRANSITION_EXITED;
+    struct fullscreen_eligibility eligibility = {0};
+    CGRect frame = window->frame;
+    if (exited) {
+        // Order-out can save the slot before resize ever sets WINDOW_FULLSCREEN.
+        window->fullscreen_slot_exit_pending = true;
+        if (refresh) {
+            eligibility = window_manager_read_fullscreen_eligibility(window);
+            frame = window_ax_frame(window);
+        }
+    }
+
+    // Unlike resize, ordered-in must not wait for a Space transition or infer a destination.
+    if (!window_manager_slot_admission_is_current(wm, window, sid, true)) {
+        if (eligibility.role) CFRelease(eligibility.role);
+        if (eligibility.subrole) CFRelease(eligibility.subrole);
+        return;
+    }
+    if (exited && refresh) {
+        window_constraints_invalidate(&window->constraints);
+        window_manager_set_fullscreen_eligibility(window, eligibility);
+        window->frame = frame;
+    }
+
+    bool managed = window_manager_find_managed_window(wm, window) != NULL;
+    if (managed || window_check_flag(window, WINDOW_FLOAT)) {
+        if (exited) window_manager_finish_fullscreen_exit(window);
+        return;
+    }
+    struct view *view = space_manager_find_view(&g_space_manager, sid);
+    if (!view) return;
+    if (view->layout == VIEW_FLOAT) {
+        if (exited && window_manager_slot_admission_is_current(wm, window, sid, true)) {
+            window_manager_finish_fullscreen_exit(window);
+        }
+        return;
+    }
+    // False AX eligibility is not a terminal disposition. Keep the slot and cached fullscreen
+    // state if admission is deferred or fails, so resize can refresh and retry.
+    if (!window_manager_should_manage_window(window)) return;
+    uint32_t insertion_point = window_manager_order_in_insertion_point(wm, window);
+    (void) window_manager_admit_window_to_view(&g_space_manager, wm, window, view, insertion_point, true, transition, true);
+}
+
+// sid is a visible Space containing the window, or zero if none could be verified.
 void window_manager_window_did_order_in(struct window_manager *wm, struct window *window, uint64_t sid)
 {
     window_clear_flag(window, WINDOW_ORDERED_OUT);
-
     if (!sid) return;
-    if (!window_manager_should_manage_window(window)) return;
-    if (window_manager_find_managed_window(wm, window)) return;
 
-    struct window *last_window = window_manager_find_window(wm, wm->last_window_id);
-    uint32_t insertion_point = last_window && last_window->application->pid != window->application->pid ? last_window->id : 0;
-    enum managed_window_result managed_result = window_manager_tile_window_on_space(&g_space_manager, wm, window, sid, insertion_point, true);
-    if (managed_result == MANAGED_WINDOW_FAILED) return;
+    if (window->fullscreen_slot) {
+        window_manager_order_in_fullscreen_slot(wm, window, sid);
+    } else if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(wm, window)) {
+        uint32_t insertion_point = window_manager_order_in_insertion_point(wm, window);
+        (void) window_manager_tile_window_on_space(&g_space_manager, wm, window, sid, insertion_point, true);
+    }
 }
 
 enum window_op_error window_manager_adjust_window_ratio(struct window_manager *wm, struct window *window, int type, float ratio)
@@ -2142,6 +2368,7 @@ bool window_manager_replace_window_ref(struct window_manager *wm, struct window 
     window_unobserve(window);
 #endif
     /* A distinct element can reuse the same WID within one application. */
+    window_clear_fullscreen_slot(window);
     if (wm == &g_window_manager) {
         layout_history_window_retired(window->id);
         window->ax_generation = ++window_manager_ax_generation;
@@ -4099,7 +4326,11 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
             // This is necessary to make sure that we do not call the AX API for each modification to the tree.
             //
 
-            view_remove_window_node(view, window);
+            if (window_manager_should_save_fullscreen_slot(view, window)) {
+                view_remove_window_node_for_fullscreen(wm, view, window);
+            } else {
+                view_remove_window_node(view, window);
+            }
             window_manager_adjust_layer(window, LAYER_NORMAL);
             window_manager_remove_managed_window(wm, window->id);
             window_manager_purify_window(wm, window);

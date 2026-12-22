@@ -54,6 +54,7 @@ struct area
 
 struct window;
 struct space_manager;
+struct window_manager;
 struct window_capture
 {
     struct window *window;
@@ -304,6 +305,7 @@ struct view
 {
     CFStringRef uuid;
     uint64_t sid;
+    uint64_t fullscreen_slot_identity;
     struct declarative_space_identity declarative_identity;
     struct window_node *root;
     uint32_t insertion_point;
@@ -415,6 +417,10 @@ struct window_node *view_commit_automatic_window_node_insertion(struct view *vie
 void view_abort_window_node_insertion(struct view_insertion_plan *plan);
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point);
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
+struct window_node *view_remove_window_node_for_fullscreen(struct window_manager *wm, struct view *view, struct window *window);
+// Returns the subtree to flush. A failed live Space check also disallows strict fallback.
+struct window_node *view_restore_fullscreen_slot(struct space_manager *sm, struct window_manager *wm,
+                                                 struct view *view, struct window *window, bool *space_unverified);
 uint32_t *view_find_window_list(struct view *view, int *window_count);
 
 struct view_serialization_context
@@ -431,6 +437,8 @@ bool view_is_dirty(struct view *view);
 bool view_space_is_visible(uint64_t sid);
 /* Failed fit geometry must still be refreshed if the setting changes before retry. */
 bool view_requires_bsp_fit_geometry(struct view *view);
+// The subtree must cover all pending frame updates for the view.
+void view_flush_node(struct view *view, struct window_node *node);
 void view_flush(struct view *view);
 void view_flush_direct(struct view *view);
 void view_update(struct view *view);
@@ -442,7 +450,7 @@ struct view_test_platform_ops
 {
     bool (*space_is_visible)(uint64_t sid, void *context);
     void (*update_windows)(struct view *view, void *context);
-    void (*flush_windows)(struct window_node *root, void *context);
+    void (*flush_windows)(struct window_node *node, void *context);
     void *context;
     CFStringRef (*copy_space_uuid)(uint64_t sid, void *context);
     bool (*space_is_user)(uint64_t sid, void *context);

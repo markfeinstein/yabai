@@ -2212,10 +2212,22 @@ static EVENT_HANDLER(WINDOW_RESIZED)
         return;
     }
 
-    bool is_fullscreen = false;
-    CGRect new_frame = window_ax_frame_and_fullscreen(window, &is_fullscreen);
+    bool is_fullscreen, fullscreen_valid;
+    CGRect new_frame = window_ax_frame_and_fullscreen(window, &is_fullscreen, &fullscreen_valid);
     bool was_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
-    if (window_resize_should_debounce(was_fullscreen, is_fullscreen, window->frame, new_frame)) {
+    // Reuse positive AX exit evidence across resize and ordered-in; an unavailable
+    // attribute is not an exit and does not undo an already confirmed one.
+    if (window->fullscreen_slot) {
+        if (fullscreen_valid) {
+            window->fullscreen_slot_exit_confirmed = !is_fullscreen;
+            if (is_fullscreen) window->fullscreen_slot_exit_pending = false;
+        } else {
+            is_fullscreen = was_fullscreen && !window->fullscreen_slot_exit_confirmed;
+        }
+    }
+    bool retry_fullscreen_exit = !is_fullscreen && window->fullscreen_slot_exit_pending &&
+                                 !window_check_flag(window, WINDOW_ORDERED_OUT);
+    if (!retry_fullscreen_exit && window_resize_should_debounce(was_fullscreen, is_fullscreen, window->frame, new_frame)) {
         debug("%s:DEBOUNCED %s %d\n", __FUNCTION__, window->application->name, window->id);
         return;
     }
@@ -2231,24 +2243,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 
     if (was_fullscreen != is_fullscreen) {
         window_constraints_invalidate(&window->constraints);
-        if (window_ax_can_move(window)) {
-            window_set_flag(window, WINDOW_MOVABLE);
-        } else {
-            window_clear_flag(window, WINDOW_MOVABLE);
-        }
-
-        if (window_ax_can_resize(window)) {
-            window_set_flag(window, WINDOW_RESIZABLE);
-        } else {
-            window_clear_flag(window, WINDOW_RESIZABLE);
-        }
-
-        if (window->role) CFRelease(window->role);
-        window->role = window_ax_role(window);
-
-        if (window->subrole) CFRelease(window->subrole);
-        window->subrole = window_ax_subrole(window);
-
+        window_manager_refresh_fullscreen_eligibility(window);
         menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW | MENU_BAR_DIRTY_SPACE);
     }
 
@@ -2267,32 +2262,21 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     if (!was_fullscreen && is_fullscreen) {
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
-            space_manager_untile_window(view, window);
+            space_manager_untile_fullscreen_window(&g_window_manager, view, window);
             window_manager_remove_managed_window(&g_window_manager, window->id);
             window_manager_purify_window(&g_window_manager, window);
         }
-    } else if (was_fullscreen && !is_fullscreen) {
+    } else if ((was_fullscreen && !is_fullscreen) || retry_fullscreen_exit) {
         if (!window_manager_wait_for_native_fullscreen_transition(window, false)) {
             menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_TOPOLOGY | MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_WINDOW);
             declarative_configuration_request_reconcile();
             return;
         }
 
-        if (window_ax_can_move(window)) window_set_flag(window, WINDOW_MOVABLE);
-        else window_clear_flag(window, WINDOW_MOVABLE);
-        if (window_ax_can_resize(window)) window_set_flag(window, WINDOW_RESIZABLE);
-        else window_clear_flag(window, WINDOW_RESIZABLE);
-        if (window->role) CFRelease(window->role);
-        window->role = window_ax_role(window);
-        if (window->subrole) CFRelease(window->subrole);
-        window->subrole = window_ax_subrole(window);
+        window_manager_refresh_fullscreen_eligibility(window);
         window->frame = window_ax_frame(window);
-
-        if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            enum managed_window_result managed_result = window_manager_tile_window_on_space(&g_space_manager, &g_window_manager,
-                                                                                             window, window_space(window->id), 0, true);
-            if (managed_result == MANAGED_WINDOW_FAILED) return;
-        }
+        if (window_manager_complete_fullscreen_exit(&g_window_manager, window) == MANAGED_WINDOW_FAILED) return;
+        if (window->fullscreen_slot && window_check_flag(window, WINDOW_ORDERED_OUT)) window_reconcile_schedule(window);
     } else if (!was_fullscreen == !is_fullscreen) {
         if (g_mouse_state.current_action == MOUSE_MODE_MOVE && g_mouse_state.window == window) {
             g_mouse_state.window_frame.size = g_mouse_state.window->frame.size;
