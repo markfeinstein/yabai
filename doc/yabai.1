@@ -171,7 +171,7 @@ The reader opens the selected path once with \f(CRO_RDONLY | O_CLOEXEC | O_NONBL
 .sp
 Raw NUL bytes, malformed UTF\-8, a BOM away from byte zero, UTF\-16 or UTF\-32 input, unpaired Unicode surrogates, and decoded U+0000 in any key or string are rejected. Decoded object keys must be unique within their object. Unknown keys and \f(CRnull\fP are rejected. Diagnostic JSON paths use known schema names, array indices and fixed placeholders; unknown or duplicate key text is not repeated.
 .sp
-Version 1 remains compatible and accepts exactly \f(CRversion\fP, \f(CRconfig\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. \f(CRversion\fP is required and must have the mathematical integer value 1, 2 or 3; \f(CRmodes\fP and \f(CRactive_mode\fP are rejected in version 1, and \f(CRkeyboard\fP is rejected before version 3. All other fields shown here are optional:
+Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplays\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. \f(CRversion\fP is required and must have the mathematical integer value 1, 2 or 3; \f(CRmodes\fP and \f(CRactive_mode\fP are rejected in version 1, and \f(CRkeyboard\fP is rejected before version 3. All other fields shown here are optional:
 .sp
 .if n .RS 4
 .nf
@@ -179,6 +179,7 @@ Version 1 remains compatible and accepts exactly \f(CRversion\fP, \f(CRconfig\fP
 {
   "version": 3,
   "config": {},
+  "displays": [],
   "spaces": [],
   "modes": [
     { "name": "work", "spaces": [] }
@@ -233,6 +234,17 @@ nesting depth: 64 containers;
 .  IP \(bu 2.3
 .\}
 members in one object: 256;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+display policies: 1,024;
 .RE
 .sp
 .RS 4
@@ -331,7 +343,7 @@ decoded key: 128 UTF\-8 bytes;
 .  sp -1
 .  IP \(bu 2.3
 .\}
-Space UUID, rule label or scratchpad: 1,024 UTF\-8 bytes;
+display UUID or name, Space UUID, rule label or scratchpad: 1,024 UTF\-8 bytes;
 .RE
 .sp
 .RS 4
@@ -775,6 +787,95 @@ Numeric fields are:
 \f(CRexternal_bar\fP is an exact object. All three fields are required: \f(CRmode\fP is \f(CRoff\fP, \f(CRmain\fP or \f(CRall\fP, while \f(CRtop_padding\fP and \f(CRbottom_padding\fP are mathematical integers in \f(CRINT_MIN...INT_MAX\fP.
 .sp
 The native \f(CRwindow_shadow\fP, \f(CRwindow_opacity\fP, \f(CRwindow_opacity_duration\fP, \f(CRactive_window_opacity\fP and \f(CRnormal_window_opacity\fP settings use the scripting addition when yabai applies them to windows. The scripting addition requires partial SIP disablement. Other native settings do not gain that requirement merely by being stored in JSONC; \f(CRwindow_animation_duration\fP has the separate Screen Recording and SIP preflight described above.
+.SS "Display policy"
+.sp
+The optional top\-level \f(CRdisplays\fP array applies Space settings to ordinary user Desktops on matching displays. Each entry must contain exactly a nonempty \f(CRmatch\fP object and a nonempty \f(CRsettings\fP object. It accepts the same setting names, types and ranges as a Space policy below, but does not accept \f(CRscaffold\fP or global\-only settings.
+.sp
+All selectors in an entry must match the display containing the Desktop:
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRbuiltin\fP: \f(CRtrue\fP for a built\-in display, \f(CRfalse\fP for a non\-built\-in display;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRmain\fP: \f(CRtrue\fP for the primary display in macOS, \f(CRfalse\fP for another display; this is not the focused display;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRuuid\fP: exact, case\-sensitive display UUID, as reported by \f(CRyabai \-m query \-\-displays\fP;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRname\fP: exact, case\-sensitive localized display name reported by macOS, not a yabai label;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRmin_width\fP, \f(CRmax_width\fP: inclusive limits on full logical width in display points, before any Dock, menu bar, or padding deductions; each is an integer in \f(CR1...INT_MAX\fP, and \f(CRmin_width\fP must not exceed \f(CRmax_width\fP;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+\f(CRorientation\fP: \f(CRlandscape\fP if wider than tall, \f(CRportrait\fP if taller than wide; a square display matches neither.
+.RE
+.sp
+.if n .RS 4
+.nf
+.fam C
+{
+  "version": 1,
+  "config": { "layout": "bsp", "window_gap": 10 },
+  "displays": [
+    { "match": { "builtin": true }, "settings": { "window_gap": 4 } },
+    { "match": { "builtin": false, "min_width": 1800, "orientation": "landscape" },
+      "settings": { "window_gap": 16, "left_padding": 20, "right_padding": 20 } }
+  ]
+}
+.fam
+.fi
+.if n .RE
+.sp
+Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for \f(CRfalse\fP selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native\-fullscreen Spaces are not affected.
 .SS "Space policy"
 .sp
 Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
@@ -788,7 +889,7 @@ Effective precedence is:
 .if n .RS 4
 .nf
 .fam C
-built\-in < native global < native Space < runtime global < runtime Space
+built\-in < native global < native display < native Space < selected mode < runtime global < runtime Space
 .fam
 .fi
 .if n .RE
@@ -1542,7 +1643,7 @@ Proportion of usable width assigned when the selected Space contains exactly one
 .sp
 \fBsplit_ratio\fP [\fI<SPLIT_RATIO_SEL>\fP]
 .RS 4
-Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right\-side subdivision remains \f(CR0.5\fP. Native and imperative values follow \f(CRbuilt\-in < native global < native Space < runtime global < runtime Space\fP, and runtime ownership clears on the next successful native reload like other Space settings.
+Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right\-side subdivision remains \f(CR0.5\fP. Native and imperative values follow the Space policy precedence above, and runtime ownership clears on the next successful native reload like other Space settings.
 .RE
 .sp
 \fBauto_balance\fP [\fI<BOOL_SEL>|x\-axis|y\-axis\fP]
