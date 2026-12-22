@@ -131,6 +131,8 @@ static bool message_assign_string(char **target, char *value)
 #define COMMAND_SPACE_ROTATE   "--rotate"
 #define COMMAND_SPACE_UNDO     "--undo"
 #define COMMAND_SPACE_REDO     "--redo"
+#define COMMAND_SPACE_SNAPSHOT "--snapshot"
+#define COMMAND_SPACE_RESTORE  "--restore"
 #define COMMAND_SPACE_PADDING  "--padding"
 #define COMMAND_SPACE_GAP      "--gap"
 #define COMMAND_SPACE_TOGGLE   "--toggle"
@@ -1461,24 +1463,57 @@ static enum space_op_error (*message_space_destroy)(uint64_t) = space_manager_de
 #define message_space_destroy space_manager_destroy_space
 #endif
 
-static void handle_space_history_step(FILE *rsp, uint64_t sid, bool redo)
+static void handle_space_layout_history(FILE *rsp, uint64_t sid, struct token command, char **message)
 {
-    const char *operation = redo ? "redo" : "undo";
-    switch (layout_history_step(sid, redo)) {
+    bool snapshot = token_equals(command, COMMAND_SPACE_SNAPSHOT);
+    bool restore = token_equals(command, COMMAND_SPACE_RESTORE);
+    bool redo = token_equals(command, COMMAND_SPACE_REDO);
+    const char *operation = snapshot ? "snapshot" : restore ? "restore" : redo ? "redo" : "undo";
+    enum layout_history_result result;
+    if (snapshot || restore) {
+        struct token name = get_token(message);
+        if (!layout_history_name_is_valid(name.text, (size_t) name.length)) {
+            daemon_fail(rsp, "invalid snapshot name: use 1-%d ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.\n",
+                        LAYOUT_HISTORY_NAME_LIMIT);
+            return;
+        }
+        if (token_is_valid(get_token(message))) {
+            daemon_fail(rsp, "'--%s' takes exactly one name.\n", operation);
+            return;
+        }
+        result = snapshot ? layout_history_take_snapshot(sid, name.text) : layout_history_restore_snapshot(sid, name.text);
+    } else {
+        if (token_is_valid(get_token(message))) {
+            daemon_fail(rsp, "'--%s' does not take arguments.\n", operation);
+            return;
+        }
+        result = layout_history_step(sid, redo);
+    }
+
+    switch (result) {
     case LAYOUT_HISTORY_OK:
-        menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_WINDOW);
+        if (!snapshot) menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_SPACE | MENU_BAR_DIRTY_WINDOW);
         break;
     case LAYOUT_HISTORY_EMPTY:
-        daemon_fail(rsp, "no layout history to %s for the selected space.\n", operation);
+        if (restore) daemon_fail(rsp, "no named layout snapshot for the selected space.\n");
+        else daemon_fail(rsp, "no layout history to %s for the selected space.\n", operation);
         break;
     case LAYOUT_HISTORY_STALE:
-        daemon_fail(rsp, "cannot %s: layout history is stale for the selected space.\n", operation);
+        daemon_fail(rsp, "cannot %s: %s is stale for the selected space.\n",
+                    operation, restore ? "the snapshot or its window inventory" : "layout history");
         break;
     case LAYOUT_HISTORY_UNAVAILABLE:
         daemon_fail(rsp, "cannot %s: the selected space or its window inventory could not be verified.\n", operation);
         break;
     case LAYOUT_HISTORY_RESOURCE:
-        daemon_fail(rsp, "cannot %s: could not allocate a replacement layout.\n", operation);
+        daemon_fail(rsp, "cannot %s: could not allocate %s.\n", operation,
+                    snapshot ? "snapshot storage" : "a replacement layout");
+        break;
+    case LAYOUT_HISTORY_INCOMPATIBLE:
+        daemon_fail(rsp, "cannot restore: the snapshot requires the same layout mode and scaffold.\n");
+        break;
+    case LAYOUT_HISTORY_LIMIT:
+        daemon_fail(rsp, "cannot snapshot: named layout snapshot limit reached; reuse a name on this space.\n");
         break;
     }
 }
@@ -1709,12 +1744,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
-        } else if (token_equals(command, COMMAND_SPACE_UNDO) || token_equals(command, COMMAND_SPACE_REDO)) {
-            if (token_is_valid(get_token(&message))) {
-                daemon_fail(rsp, "'%.*s' does not take arguments.\n", command.length, command.text);
-            } else {
-                handle_space_history_step(rsp, acting_sid, token_equals(command, COMMAND_SPACE_REDO));
-            }
+        } else if (token_equals(command, COMMAND_SPACE_UNDO) || token_equals(command, COMMAND_SPACE_REDO) ||
+                   token_equals(command, COMMAND_SPACE_SNAPSHOT) || token_equals(command, COMMAND_SPACE_RESTORE)) {
+            handle_space_layout_history(rsp, acting_sid, command, &message);
             return;
         } else if (token_equals(command, COMMAND_SPACE_PADDING)) {
             int t, b, l, r;

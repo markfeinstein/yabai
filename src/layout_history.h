@@ -6,6 +6,7 @@
 #define LAYOUT_HISTORY_NODE_LIMIT 127
 #define LAYOUT_HISTORY_WINDOW_LIMIT 128
 #define LAYOUT_HISTORY_UUID_CAPACITY 64
+#define LAYOUT_HISTORY_NAME_LIMIT 63
 
 struct layout_history_node
 {
@@ -50,6 +51,8 @@ enum layout_history_result
     LAYOUT_HISTORY_STALE,
     LAYOUT_HISTORY_UNAVAILABLE,
     LAYOUT_HISTORY_RESOURCE,
+    LAYOUT_HISTORY_INCOMPATIBLE,
+    LAYOUT_HISTORY_LIMIT,
 };
 
 static void layout_history_begin(struct window_manager *wm, struct view *view,
@@ -58,7 +61,11 @@ static void layout_history_record(struct window_manager *wm, struct view *view,
                                   const struct layout_history_image *before);
 static void layout_history_clear_space(uint64_t sid);
 static void layout_history_window_retired(uint32_t wid);
+static void layout_history_space_retired(uint64_t sid, CFStringRef known_uuid);
 static enum layout_history_result layout_history_step(uint64_t sid, bool redo);
+static bool layout_history_name_is_valid(const char *name, size_t length);
+static enum layout_history_result layout_history_take_snapshot(uint64_t sid, const char *name);
+static enum layout_history_result layout_history_restore_snapshot(uint64_t sid, const char *name);
 static enum declarative_apply_result layout_history_set_space_layout(uint64_t sid, enum view_type layout);
 static enum window_op_error layout_history_resize_window(struct window *window, int direction, float dx, float dy);
 

@@ -1593,9 +1593,11 @@ enum space_op_error space_manager_destroy_space(uint64_t sid)
     uint32_t did = space_display_id(sid);
     uint64_t first_sid = space_manager_find_first_user_space_for_display(did);
 
+    CFStringRef uuid = SLSSpaceCopyName(g_connection, sid);
     bool success = scripting_addition_destroy_space(sid);
+    if (success) layout_history_space_retired(sid, uuid);
+    if (uuid) CFRelease(uuid);
     if (!success) return SPACE_OP_ERROR_SCRIPTING_ADDITION;
-    layout_history_clear_space(sid);
 
     if (first_sid) {
         window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, first_sid);

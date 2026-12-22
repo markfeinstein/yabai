@@ -1,5 +1,6 @@
 #define LAYOUT_HISTORY_DEPTH 16
 #define LAYOUT_HISTORY_SPACE_LIMIT 16
+#define LAYOUT_HISTORY_SNAPSHOT_LIMIT 32
 
 extern int g_connection;
 
@@ -15,9 +16,17 @@ struct layout_history_journal
     struct layout_history_entry *entries[LAYOUT_HISTORY_DEPTH];
 };
 
+struct layout_history_snapshot
+{
+    char name[LAYOUT_HISTORY_NAME_LIMIT + 1];
+    struct layout_history_image *image;
+    bool retired;
+};
+
 /* Event-loop-owned, including calls through the in-process hotkey path. */
 static struct layout_history_journal layout_history_journals[LAYOUT_HISTORY_SPACE_LIMIT];
 static unsigned layout_history_next_journal;
+static struct layout_history_snapshot layout_history_snapshots[LAYOUT_HISTORY_SNAPSHOT_LIMIT];
 
 static struct layout_history_journal *layout_history_find_journal(uint64_t sid)
 {
@@ -261,6 +270,19 @@ static void layout_history_push(struct layout_history_journal *journal, struct l
     journal->cursor = journal->count;
 }
 
+static void layout_history_append(struct layout_history_entry *entry)
+{
+    uint64_t sid = entry->before.sid;
+    struct layout_history_journal *journal = layout_history_find_journal(sid);
+    /* Focusing a stacked window changes MRU order, but is not a layout edit. */
+    if (journal && !layout_history_same_state(layout_history_expected(journal), &entry->before, false)) {
+        layout_history_clear_journal(journal);
+        journal->sid = sid;
+    }
+    if (!journal) journal = layout_history_new_journal(sid);
+    layout_history_push(journal, entry);
+}
+
 static void layout_history_record(struct window_manager *wm, struct view *view,
                                   const struct layout_history_image *before)
 {
@@ -282,28 +304,39 @@ static void layout_history_record(struct window_manager *wm, struct view *view,
     }
     entry->before = *before;
     entry->after = after;
-    struct layout_history_journal *journal = layout_history_find_journal(view->sid);
-    /* Focusing a stacked window changes MRU order, but is not a layout edit. */
-    if (journal && !layout_history_same_state(layout_history_expected(journal), before, false)) {
-        layout_history_clear_journal(journal);
-        journal->sid = view->sid;
+    layout_history_append(entry);
+}
+
+static bool layout_history_mentions_window(const struct layout_history_image *image, uint32_t wid)
+{
+    for (unsigned i = 0; i < image->window_count; ++i) {
+        if (image->inventory[i].wid == wid) return true;
     }
-    if (!journal) journal = layout_history_new_journal(view->sid);
-    layout_history_push(journal, entry);
+    return false;
 }
 
 static void layout_history_window_retired(uint32_t wid)
 {
     for (unsigned i = 0; i < LAYOUT_HISTORY_SPACE_LIMIT; ++i) {
         struct layout_history_journal *journal = &layout_history_journals[i];
-        if (!journal->count) continue;
-        const struct layout_history_image *image = layout_history_expected(journal);
-        for (unsigned j = 0; j < image->window_count; ++j) {
-            if (image->inventory[j].wid == wid) {
-                layout_history_clear_journal(journal);
-                break;
-            }
+        if (journal->count && layout_history_mentions_window(layout_history_expected(journal), wid)) {
+            layout_history_clear_journal(journal);
         }
+    }
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (snapshot->image && layout_history_mentions_window(snapshot->image, wid)) snapshot->retired = true;
+    }
+}
+
+static void layout_history_space_retired(uint64_t sid, CFStringRef known_uuid)
+{
+    layout_history_clear_space(sid);
+    char uuid[LAYOUT_HISTORY_UUID_CAPACITY];
+    if (!layout_history_copy_uuid(known_uuid, uuid)) return;
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (snapshot->image && !strcmp(snapshot->image->uuid, uuid)) snapshot->retired = true;
     }
 }
 
@@ -356,25 +389,35 @@ static void layout_history_release_tree(struct window_node *node)
     legacy_allocation_free(node);
 }
 
-static enum layout_history_result layout_history_apply(struct view *view,
-                                                       const struct layout_history_image *current,
-                                                       const struct layout_history_image *target)
+static enum layout_history_result layout_history_verify_live(struct view *view,
+                                                             const struct layout_history_image *image)
 {
-    /* The managed table must have exactly the same members as the current tree.
-     * Capture checked each tree member's ownership; the count excludes extras. */
+    /* Capture checked each tree member's owner. The count excludes extra
+     * managed mappings that are not represented in the tree. */
     unsigned managed_count = 0;
     table_for (struct view *owner, g_window_manager.managed_window, {
         if (owner == view) ++managed_count;
     })
-    if (managed_count != current->window_count || !layout_history_same_inventory(current, target)) {
-        return LAYOUT_HISTORY_STALE;
-    }
-    enum layout_history_result status = layout_history_live_space(view->sid, current->uuid);
+    if (managed_count != image->window_count) return LAYOUT_HISTORY_STALE;
+    enum layout_history_result status = layout_history_live_space(view->sid, image->uuid);
     if (status != LAYOUT_HISTORY_OK) return status;
-    for (unsigned i = 0; i < current->window_count; ++i) {
-        status = layout_history_live_window(view->sid, &current->inventory[i]);
+    for (unsigned i = 0; i < image->window_count; ++i) {
+        status = layout_history_live_window(view->sid, &image->inventory[i]);
         if (status != LAYOUT_HISTORY_OK) return status;
     }
+    return LAYOUT_HISTORY_OK;
+}
+
+static enum layout_history_result layout_history_apply(struct view *view,
+                                                       const struct layout_history_image *current,
+                                                       const struct layout_history_image *target)
+{
+    if (current->sid != target->sid || strcmp(current->uuid, target->uuid) ||
+        !layout_history_same_inventory(current, target) || !layout_history_same_scaffold(current, target)) {
+        return LAYOUT_HISTORY_STALE;
+    }
+    enum layout_history_result status = layout_history_verify_live(view, current);
+    if (status != LAYOUT_HISTORY_OK) return status;
 
     /* Reserve the whole frame buffer up front: the ordinary flush grows a
      * temporary stretch buffer and treats exhaustion as fatal. */
@@ -465,6 +508,90 @@ static enum layout_history_result layout_history_step(uint64_t sid, bool redo)
         else --journal->cursor;
     } else if (result == LAYOUT_HISTORY_STALE) {
         layout_history_clear_journal(journal);
+    }
+    return result;
+}
+
+static bool layout_history_name_is_valid(const char *name, size_t length)
+{
+    if (!name || !length || length > LAYOUT_HISTORY_NAME_LIMIT) return false;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char) name[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) continue;
+        if (!i || (c != '-' && c != '_' && c != '.')) return false;
+    }
+    return true;
+}
+
+static struct layout_history_snapshot *layout_history_find_snapshot(const char *uuid, const char *name)
+{
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (snapshot->image && !strcmp(snapshot->image->uuid, uuid) && !strcmp(snapshot->name, name)) return snapshot;
+    }
+    return NULL;
+}
+
+static struct layout_history_snapshot *layout_history_snapshot_slot(void)
+{
+    struct layout_history_snapshot *retired = NULL;
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        struct layout_history_snapshot *snapshot = &layout_history_snapshots[i];
+        if (!snapshot->image) return snapshot;
+        if (!retired && snapshot->retired) retired = snapshot;
+    }
+    return retired;
+}
+
+static enum layout_history_result layout_history_take_snapshot(uint64_t sid, const char *name)
+{
+    struct view *view = space_manager_lookup_view(&g_space_manager, sid);
+    struct layout_history_image current = {0};
+    if (!layout_history_capture(&g_window_manager, view, &current)) return LAYOUT_HISTORY_UNAVAILABLE;
+    enum layout_history_result status = layout_history_verify_live(view, &current);
+    if (status != LAYOUT_HISTORY_OK) return status;
+    struct layout_history_snapshot *slot = layout_history_find_snapshot(current.uuid, name);
+    if (!slot) slot = layout_history_snapshot_slot();
+    if (!slot) return LAYOUT_HISTORY_LIMIT;
+    struct layout_history_image *image = legacy_allocation_calloc(1, sizeof(*image));
+    if (!image) return LAYOUT_HISTORY_RESOURCE;
+    *image = current;
+    legacy_allocation_free(slot->image);
+    slot->image = image;
+    slot->retired = false;
+    memcpy(slot->name, name, strlen(name) + 1);
+    return LAYOUT_HISTORY_OK;
+}
+
+static enum layout_history_result layout_history_restore_snapshot(uint64_t sid, const char *name)
+{
+    struct view *view = space_manager_lookup_view(&g_space_manager, sid);
+    struct layout_history_image current = {0};
+    if (!layout_history_capture(&g_window_manager, view, &current)) return LAYOUT_HISTORY_UNAVAILABLE;
+    struct layout_history_snapshot *snapshot = layout_history_find_snapshot(current.uuid, name);
+    if (!snapshot) return LAYOUT_HISTORY_EMPTY;
+    if (snapshot->retired || !layout_history_same_inventory(&current, snapshot->image)) return LAYOUT_HISTORY_STALE;
+    if (current.layout != snapshot->image->layout || !layout_history_same_scaffold(&current, snapshot->image)) {
+        return LAYOUT_HISTORY_INCOMPATIBLE;
+    }
+
+    /* Recovery matches the Space UUID, not the display, ordinal, or numeric
+     * SID. It restores the arrangement without changing current layout policy. */
+    struct layout_history_image target = *snapshot->image;
+    target.sid = current.sid;
+    target.explicit_layout = current.explicit_layout;
+    target.layout_ownership = current.layout_ownership;
+    struct layout_history_entry *entry = NULL;
+    if (!layout_history_same_state(&current, &target, true)) {
+        entry = legacy_allocation_calloc(1, sizeof(*entry));
+        if (!entry) return LAYOUT_HISTORY_RESOURCE;
+        entry->before = current;
+        entry->after = target;
+    }
+    enum layout_history_result result = layout_history_apply(view, &current, &target);
+    if (entry) {
+        if (result == LAYOUT_HISTORY_OK) layout_history_append(entry);
+        else legacy_allocation_free(entry);
     }
     return result;
 }

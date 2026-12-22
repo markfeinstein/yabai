@@ -72,6 +72,10 @@ static void message_test_layout_destroy(struct message_test_layout *test)
 {
     if (!test->owns_tables) return;
     layout_history_clear_space(test->view.sid);
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        legacy_allocation_free(layout_history_snapshots[i].image);
+        layout_history_snapshots[i] = (struct layout_history_snapshot) {0};
+    }
     layout_history_release_tree(test->view.root);
     table_free(&g_space_manager.view);
     table_free(&g_window_manager.window);
@@ -415,6 +419,154 @@ TEST_FUNC(message_layout_history_records_split_resize_insert_swap_and_warp,
     TEST_CHECK(view->root->left->window_list[0], a->id);
     TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
     TEST_CHECK(view->root->left->window_list[0], c->id);
+});
+
+static uint64_t message_test_layout_reconnected_space(void)
+{
+    return message_test_layout_history_active() + 1;
+}
+
+TEST_FUNC(message_layout_history_named_snapshot_recovers_on_reconnected_space,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    char snapshot[] = "--snapshot\0before-dock\0";
+    char restore[] = "--restore\0before-dock\0";
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_X);
+
+    table_remove(&g_space_manager.view, &view->sid);
+    layout_history_clear_space(view->sid);
+    view->sid = message_test_layout_reconnected_space();
+    TEST_CHECK(table_try_add(&g_space_manager.view, &view->sid, view), true);
+    fixture.area = (struct area) {.x = -1200.0f, .w = 1000.0f, .h = 700.0f};
+    TEST_OVERRIDE(message_space_active, message_test_layout_reconnected_space);
+    view_set_flag(view, VIEW_LAYOUT);
+    view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_SPACE, .value.integer = VIEW_BSP,
+    };
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_Y);
+    TEST_CHECK(view->root->ratio, 0.31f);
+    TEST_CHECK(view->root->left->area.x, -1200.0f);
+    TEST_CHECK(view->root->left->window_order[0], fixture.windows[1].id);
+    TEST_CHECK(view_check_flag(view, VIEW_LAYOUT), VIEW_LAYOUT);
+    TEST_CHECK(view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT].present, true);
+
+    /* Explicit recovery also reflows an identical logical layout, without
+     * creating another undo entry. */
+    fixture.area.x = 800.0f;
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(view->root->left->area.x, 800.0f);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(view->root->split, SPLIT_X);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_rejects_invalid_names_and_trailing_tokens,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char missing[] = "--snapshot\0";
+    char invalid[] = "--snapshot\0../oops\0";
+    char extra[] = "--snapshot\0safe-name\0--undo\0";
+    char restore[] = "--restore\0safe-name\0";
+    TEST_CHECK(message_test_layout_history_response(missing, "invalid snapshot name"), true);
+    TEST_CHECK(message_test_layout_history_response(invalid, "invalid snapshot name"), true);
+    TEST_CHECK(message_test_layout_history_response(extra, "takes exactly one name"), true);
+    TEST_CHECK(message_test_layout_history_response(restore, "no named layout snapshot"), true);
+});
+
+static enum layout_history_result message_test_layout_window_moved(uint64_t sid, const struct layout_history_window *identity)
+{
+    (void) sid;
+    return identity->wid == 12301 ? LAYOUT_HISTORY_STALE : LAYOUT_HISTORY_OK;
+}
+
+TEST_FUNC(message_layout_history_named_snapshot_requires_matching_live_space_and_windows,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    char snapshot[] = "--snapshot\0same-space\0";
+    char restore[] = "--restore\0same-space\0";
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_OVERRIDE(view->uuid, CFSTR("F1004321-4321-1234-ABCD-000000000001"));
+    TEST_CHECK(message_test_layout_history_response(restore, "no named layout snapshot"), true);
+    TEST_RESTORE(view->uuid);
+    TEST_OVERRIDE(layout_history_live_window, message_test_layout_window_moved);
+    TEST_CHECK(message_test_layout_history_response(restore, "window inventory is stale"), true);
+    TEST_RESTORE(layout_history_live_window);
+    TEST_OVERRIDE(view->scaffold_fingerprint, 1);
+    TEST_CHECK(message_test_layout_history_response(restore, "same layout mode and scaffold"), true);
+    TEST_RESTORE(view->scaffold_fingerprint);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+
+    /* Reusing an ID (even within the same application lifetime) must not
+     * attach an old snapshot to the new window. */
+    window_manager_remove_window(&g_window_manager, fixture.windows[1].id);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &fixture.windows[1]), true);
+    TEST_CHECK(message_test_layout_history_response(restore, "window inventory is stale"), true);
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_replacement_and_restore_are_atomic,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char snapshot[] = "--snapshot\0checkpoint\0";
+    char restore[] = "--restore\0checkpoint\0";
+    char rotate[] = "--rotate\0" "90\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = fixture.view.root;
+    size_t outstanding = legacy_allocation_test_outstanding();
+
+    legacy_allocation_test_fail_at(1);
+    TEST_CHECK(message_test_layout_history_response(snapshot, "could not allocate snapshot storage"), true);
+    legacy_allocation_test_reset();
+    TEST_CHECK(legacy_allocation_test_outstanding(), outstanding);
+    for (size_t i = 1; i <= 4; ++i) {
+        legacy_allocation_test_fail_at(i);
+        TEST_CHECK(message_test_layout_history_response(restore, "could not allocate a replacement layout"), true);
+        legacy_allocation_test_reset();
+        TEST_CHECK(fixture.view.root, root);
+        TEST_CHECK(fixture.view.root->split, SPLIT_X);
+        TEST_CHECK(legacy_allocation_test_outstanding(), outstanding);
+    }
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+    TEST_CHECK(message_test_layout_history_response(snapshot, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+});
+
+TEST_FUNC(message_layout_history_named_snapshot_bound_never_evicts_a_live_checkpoint,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    for (unsigned i = 0; i < LAYOUT_HISTORY_SNAPSHOT_LIMIT; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "recovery-%u", i);
+        TEST_CHECK(layout_history_take_snapshot(fixture.view.sid, name), LAYOUT_HISTORY_OK);
+    }
+    char extra[] = "--snapshot\0one-more\0";
+    char replace[] = "--snapshot\0recovery-0\0";
+    char restore[] = "--restore\0recovery-0\0";
+    TEST_CHECK(message_test_layout_history_response(extra, "snapshot limit reached"), true);
+    TEST_CHECK(message_test_layout_history_response(restore, NULL), true);
+    TEST_CHECK(message_test_layout_history_response(replace, NULL), true);
+    window_manager_remove_window(&g_window_manager, fixture.windows[1].id);
+    TEST_CHECK(window_manager_add_window(&g_window_manager, &fixture.windows[1]), true);
+    TEST_CHECK(message_test_layout_history_response(extra, NULL), true);
 });
 
 #undef MESSAGE_TEST_LAYOUT_FIXTURE
