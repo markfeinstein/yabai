@@ -2764,6 +2764,14 @@ static EVENT_HANDLER(SLS_SPACE_DESTROYED)
              * batch. Let the UUID-validated plan decide whether to retire it. */
             event_loop_reserve_topology_resync(&g_event_loop);
         } else {
+            /* Only an explicit destruction retires snapshots. A disappearing
+             * parent display can take a Desktop offline until reconnect. */
+            const struct declarative_space_identity *identity = &view->declarative_identity;
+            char parent[DISPLAY_UUID_STRING_CAPACITY];
+            bool detached = identity->parent_display_uuid[0] &&
+                (!display_manager_read_uuid_string(identity->parent_did, parent) ||
+                 strcasecmp(parent, identity->parent_display_uuid));
+            layout_history_space_retired(sid, detached ? NULL : view->uuid);
             space_manager_remove_label_for_space(&g_space_manager, sid);
             table_remove(&g_space_manager.view, &sid);
             view_destroy(view);
