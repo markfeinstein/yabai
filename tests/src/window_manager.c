@@ -1304,6 +1304,137 @@ TEST_FUNC(managed_tiling_reserves_publication_before_tree_mutation,
     table_free(&wm.managed_window); table_free(&sm.view);
 });
 
+struct bsp_reconcile_fit_fixture
+{
+    struct window windows[2];
+    uint32_t wids[2];
+    uint64_t dst_sid;
+    struct area area;
+};
+
+static bool bsp_reconcile_fit_inventory(uint64_t sid, const uint32_t **wids, size_t *count, void *context)
+{
+    struct bsp_reconcile_fit_fixture *fixture = context;
+    *wids = fixture->wids;
+    *count = sid == fixture->dst_sid ? 2 : 0;
+    return true;
+}
+
+static struct window *bsp_reconcile_fit_find(uint32_t wid, void *context)
+{
+    struct bsp_reconcile_fit_fixture *fixture = context;
+    for (int i = 0; i < 2; ++i) if (fixture->windows[i].id == wid) return &fixture->windows[i];
+    return NULL;
+}
+
+static bool bsp_reconcile_fit_eligible(struct window *window, void *context)
+{
+    (void) context;
+    return window_manager_should_manage_window(window);
+}
+
+static struct area bsp_reconcile_fit_area(struct view *view, void *context)
+{
+    (void) view;
+    return ((struct bsp_reconcile_fit_fixture *) context)->area;
+}
+
+TEST_FUNC(window_reconciliation_bsp_fit_matches_declarative_transfer,
+{
+    struct space_manager saved_sm = g_space_manager;
+    struct window_manager wm = { .purify_mode = PURIFY_DISABLED };
+    struct table views = {0};
+    table_init(&views, 4, hash_view, compare_view);
+    table_init(&wm.window, 4, hash_wm, compare_wm);
+    table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+    struct application application = {0};
+    struct bsp_reconcile_fit_fixture fixture = {
+        .dst_sid = 202, .wids = { 77, 42 }, .area = { 0, 0, 1000, 700 }, .windows = {
+            { .application = &application, .id = 77, .is_root = true, .rule_flags = WINDOW_RULE_MANAGED, .layer = LAYER_NORMAL },
+            { .application = &application, .id = 42, .is_root = true, .rule_flags = WINDOW_RULE_MANAGED, .layer = LAYER_NORMAL }
+        }
+    };
+    struct window *moving = &fixture.windows[1];
+    struct window_node src_root = { .window_list = {42}, .window_order = {42}, .window_count = 1, .area = fixture.area };
+    struct window_node dst_root = { .window_list = {77}, .window_order = {77}, .window_count = 1, .area = fixture.area };
+    struct view src = { .sid = 101, .uuid = CFSTR("bsp-fit-source"), .layout = VIEW_BSP, .root = &src_root, .split_ratio = 0.5f };
+    struct view dst = { .sid = fixture.dst_sid, .uuid = CFSTR("bsp-fit-destination"), .layout = VIEW_BSP, .root = &dst_root, .split_ratio = 0.5f };
+    table_add(&views, &src.sid, &src);
+    table_add(&views, &dst.sid, &dst);
+    table_add(&wm.window, &fixture.windows[0].id, &fixture.windows[0]);
+    table_add(&wm.window, &moving->id, moving);
+    table_add(&wm.managed_window, &fixture.windows[0].id, &dst);
+    table_add(&wm.managed_window, &moving->id, &src);
+
+    struct view_test_platform_ops ops = {
+        .space_is_visible = space_swap_test_space_is_visible, .update_windows = space_swap_test_update,
+        .bsp_root_area = bsp_reconcile_fit_area, .context = &fixture
+    };
+    view_test_set_platform_ops(&ops);
+    g_space_manager.split_overflow = SPLIT_OVERFLOW_STACK;
+    g_space_manager.split_type = SPLIT_AUTO;
+    g_space_manager.window_placement = CHILD_SECOND;
+    g_space_manager.minimum_tile_width = 400;
+    g_space_manager.minimum_tile_height = 400;
+
+    struct window_node src_before = src_root, dst_before = dst_root;
+    for (size_t ordinal = 1; ordinal <= 2; ++ordinal) {
+        legacy_allocation_test_fail_at(ordinal);
+        TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &dst, fixture.wids, 2, true), false);
+        TEST_CHECK(memcmp(&src_root, &src_before, sizeof(src_root)), 0);
+        TEST_CHECK(memcmp(&dst_root, &dst_before, sizeof(dst_root)), 0);
+        TEST_CHECK(window_manager_find_managed_window(&wm, moving), &src);
+        TEST_CHECK(legacy_allocation_test_outstanding(), 0UL);
+    }
+    legacy_allocation_test_reset();
+
+    g_space_manager.minimum_tile_width = 600;
+    struct declarative_topology_display display = { .bounds = { { 0, 0 }, { fixture.area.w, fixture.area.h } } };
+    struct declarative_space_target targets[] = {
+        { &src, src.sid, 1, "bsp-fit-source", true, .display = &display },
+        { &dst, dst.sid, 2, "bsp-fit-destination", true, .display = &display }
+    };
+    struct declarative_space_topology_entry topology[] = {
+        { src.sid, 1, "bsp-fit-source", true, .display = &display },
+        { dst.sid, 2, "bsp-fit-destination", true, .display = &display }
+    };
+    struct declarative_space_table_contract vc = { hash_view, compare_view, sizeof(uint64_t) };
+    struct declarative_space_table_contract mc = { hash_wm, compare_wm, sizeof(uint32_t) };
+    struct declarative_space_capture_ops capture = {
+        bsp_reconcile_fit_inventory, bsp_reconcile_fit_find, bsp_reconcile_fit_eligible, &fixture
+    };
+    struct declarative_space_defaults defaults = {
+        .layout = VIEW_BSP, .split_type = SPLIT_AUTO, .split_ratio = 0.5f,
+        .single_window_width_ratio = 1.0f, .window_placement = CHILD_SECOND, .window_insertion_point = INSERT_FIRST,
+        .split_overflow = SPLIT_OVERFLOW_STACK, .minimum_tile_width = 600, .minimum_tile_height = 400
+    };
+    struct declarative_space_preparation prepared;
+    bool did_prepare = declarative_space_prepare(targets, 2, topology, 2, &views, &vc, &wm.managed_window, &mc,
+                                                 NULL, NULL, &defaults, DECLARATIVE_SPACE_PRESERVE_RUNTIME,
+                                                 &capture, &prepared);
+    TEST_CHECK(did_prepare, true);
+    if (did_prepare) {
+        struct window_node *expected = prepared.targets[1].final_root;
+        TEST_CHECK(expected->window_count, 2);
+        TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &dst, fixture.wids, 2, true), true);
+        TEST_CHECK(window_manager_find_managed_window(&wm, moving), &dst);
+        TEST_CHECK(src_root.window_count, 0);
+        TEST_CHECK(dst_root.window_count, expected->window_count);
+        TEST_CHECK(dst_root.left == NULL && dst_root.right == NULL, true);
+        TEST_CHECK(memcmp(dst_root.window_list, expected->window_list, sizeof(uint32_t) * 2), 0);
+        TEST_CHECK(memcmp(dst_root.window_order, expected->window_order, sizeof(uint32_t) * 2), 0);
+        declarative_space_preparation_destroy(&prepared);
+        view_remove_window_node(&dst, moving);
+    }
+    TEST_CHECK(legacy_allocation_test_outstanding(), 0UL);
+    TEST_CHECK(declarative_space_test_outstanding_allocations(), 0UL);
+    view_test_set_platform_ops(NULL);
+    g_space_manager = saved_sm;
+    table_free(&wm.managed_window);
+    table_free(&wm.window);
+    table_free(&views);
+});
+
 TEST_FUNC(window_reconciliation_prepares_destination_before_detaching_source,
 {
     struct window *saved_dragged_window = g_mouse_state.window;

@@ -1299,7 +1299,7 @@ static struct window_node *view_default_insertion_leaf(struct view *view)
 bool view_prepare_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan)
 {
     if (!view || !view->root || !window || !plan) return false;
-    *plan = (struct view_insertion_plan) {0};
+    *plan = (struct view_insertion_plan) { .insertion_point = insertion_point };
 
     bool empty_root = !window_node_is_occupied(view->root) && window_node_is_leaf(view->root);
     if (view_layout_is_single_root(view->layout)) {
@@ -1442,20 +1442,20 @@ static const struct window *view_bsp_fit_find_window(void *context, uint32_t wid
     return window_manager_find_window(&g_window_manager, wid);
 }
 
-struct window_node *view_add_window_node_automatically(struct view *view, struct window *window, uint32_t hint,
-                                                       const struct space_manager *sm)
+bool view_prepare_automatic_window_node_insertion(struct view *view, struct window *window, uint32_t hint,
+                                                  const struct space_manager *sm, struct view_insertion_plan *plan)
 {
-    if (!view || !view->root || !window || !sm) return NULL;
+    if (!view || !view->root || !window || !sm || !plan) return false;
     if (sm->split_overflow != SPLIT_OVERFLOW_STACK || view->layout != VIEW_BSP ||
         (!window_node_is_occupied(view->root) && window_node_is_leaf(view->root))) {
-        return view_add_window_node_with_insertion_point(view, window, hint);
+        return view_prepare_window_node_insertion(view, window, hint, plan);
     }
 
     struct window_node *explicit_leaf = view->insertion_point ? view_find_window_node(view, view->insertion_point) : NULL;
-    if (explicit_leaf && explicit_leaf->insert_dir) return view_add_window_node_with_insertion_point(view, window, 0);
+    if (explicit_leaf && explicit_leaf->insert_dir) return view_prepare_window_node_insertion(view, window, 0, plan);
     struct window_node *preferred = hint ? view_find_window_node(view, hint) : explicit_leaf;
     if (!preferred) preferred = view_default_insertion_leaf(view);
-    if (!preferred || preferred->insert_dir) return view_add_window_node_with_insertion_point(view, window, hint);
+    if (!preferred || preferred->insert_dir) return view_prepare_window_node_insertion(view, window, hint, plan);
 
     struct view_bsp_fit_options options = {
         .root_area = view_bsp_root_area(view),
@@ -1469,21 +1469,30 @@ struct window_node *view_add_window_node_automatically(struct view *view, struct
         .find_window = view_bsp_fit_find_window
     };
     struct view_bsp_fit_choice choice = view_bsp_fit_choose(view->root, preferred, window, &options);
-    if (!choice.leaf) return view_add_window_node_with_insertion_point(view, window, hint);
+    if (!choice.leaf) return view_prepare_window_node_insertion(view, window, hint, plan);
+
+    *plan = (struct view_insertion_plan) { .fit = choice, .fit_root_area = options.root_area, .insertion_point = hint };
+    return choice.stack || view_prepare_split(plan);
+}
+
+struct window_node *view_commit_automatic_window_node_insertion(struct view *view, struct window *window,
+                                                                 struct view_insertion_plan *plan)
+{
+    struct view_bsp_fit_choice choice = plan->fit;
+    if (!choice.leaf) return view_commit_window_node_insertion(view, window, plan->insertion_point, plan);
 
     if (choice.stack) {
         if (!view_stack_window_node(choice.leaf, window)) return NULL;
     } else {
-        struct view_insertion_plan split_nodes = {0};
-        if (!view_prepare_split(&split_nodes)) return NULL;
         choice.leaf->split = choice.split;
-        window_node_split_prepared(view, choice.leaf, window, split_nodes.left, split_nodes.right);
+        window_node_split_prepared(view, choice.leaf, window, plan->left, plan->right);
+        plan->left = plan->right = NULL;
         if (view->auto_balance != SPLIT_NONE) window_node_balance(view->root, view->auto_balance);
     }
-    if (!hint) view->insertion_point = 0;
+    if (!plan->insertion_point) view->insertion_point = 0;
     view_clear_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
-    if (view_bsp_fit_has_area(options.root_area)) {
-        view->root->area = options.root_area;
+    if (view_bsp_fit_has_area(plan->fit_root_area)) {
+        view->root->area = plan->fit_root_area;
         window_node_update(view, view->root);
         view_set_flag(view, VIEW_IS_VALID);
     } else {
@@ -1491,6 +1500,16 @@ struct window_node *view_add_window_node_automatically(struct view *view, struct
     }
     view_set_flag(view, VIEW_IS_DIRTY);
     return view->root;
+}
+
+struct window_node *view_add_window_node_automatically(struct view *view, struct window *window, uint32_t hint,
+                                                       const struct space_manager *sm)
+{
+    struct view_insertion_plan plan;
+    if (!view_prepare_automatic_window_node_insertion(view, window, hint, sm, &plan)) return NULL;
+    struct window_node *node = view_commit_automatic_window_node_insertion(view, window, &plan);
+    view_abort_window_node_insertion(&plan);
+    return node;
 }
 
 uint32_t *view_find_window_list(struct view *view, int *window_count)

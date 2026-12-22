@@ -583,7 +583,7 @@ bool window_manager_add_managed_window(struct window_manager *wm, struct window 
 
 static bool window_manager_transfer_managed_window_internal(struct window_manager *wm, struct window *window,
                                                              struct view *src_view, struct view *dst_view,
-                                                             uint32_t insertion_point, bool flush)
+                                                             uint32_t insertion_point, bool reconcile)
 {
     if (!wm || !window || !src_view || !dst_view || src_view == dst_view) return false;
     if (src_view->layout == VIEW_FLOAT || dst_view->layout == VIEW_FLOAT) return false;
@@ -592,10 +592,15 @@ static bool window_manager_transfer_managed_window_internal(struct window_manage
 
     /* Reserve every destination resource before changing the source tree. */
     struct view_insertion_plan plan;
-    if (!view_prepare_window_node_insertion(dst_view, window, insertion_point, &plan)) return false;
+    bool prepared = reconcile
+                  ? view_prepare_automatic_window_node_insertion(dst_view, window, insertion_point, &g_space_manager, &plan)
+                  : view_prepare_window_node_insertion(dst_view, window, insertion_point, &plan);
+    if (!prepared) return false;
 
     view_remove_window_node(src_view, window);
-    struct window_node *dst_node = view_commit_window_node_insertion(dst_view, window, insertion_point, &plan);
+    struct window_node *dst_node = reconcile
+                                 ? view_commit_automatic_window_node_insertion(dst_view, window, &plan)
+                                 : view_commit_window_node_insertion(dst_view, window, insertion_point, &plan);
     view_abort_window_node_insertion(&plan);
     if (!dst_node) {
         /* Preparation and the checks above make this an invariant, not a recoverable allocation path. */
@@ -607,7 +612,7 @@ static bool window_manager_transfer_managed_window_internal(struct window_manage
     }
     window_manager_adjust_layer(window, LAYER_BELOW);
 
-    if (flush) {
+    if (!reconcile) {
         if (view_layout_has_window_areas(src_view->layout)) view_update(src_view);
         if (view_space_is_visible(src_view->sid)) view_flush(src_view);
         else view_set_flag(src_view, VIEW_IS_DIRTY);
@@ -621,7 +626,7 @@ bool window_manager_transfer_managed_window(struct window_manager *wm, struct wi
                                             uint32_t insertion_point)
 {
     return window_manager_transfer_managed_window_internal(wm, window, src_view, dst_view,
-                                                           insertion_point, true);
+                                                           insertion_point, false);
 }
 
 enum managed_window_result window_manager_tile_window_on_space(struct space_manager *sm, struct window_manager *wm,
@@ -4061,7 +4066,7 @@ static bool window_manager_check_for_windows_on_space(struct window_manager *wm,
             // inventory before mouse-up. Leave ownership with the gesture until
             // its drop handler commits the transfer.
             if (window == g_mouse_state.window) continue;
-            if (!window_manager_transfer_managed_window_internal(wm, window, existing_view, view, 0, false)) {
+            if (!window_manager_transfer_managed_window_internal(wm, window, existing_view, view, 0, true)) {
                 return false;
             }
             view_set_flag(existing_view, VIEW_IS_DIRTY);

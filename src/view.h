@@ -400,9 +400,16 @@ struct view_insertion_plan
 {
     struct window_node *left;
     struct window_node *right;
+    struct view_bsp_fit_choice fit;
+    struct area fit_root_area;
+    uint32_t insertion_point;
 };
 bool view_prepare_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
 struct window_node *view_commit_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan);
+bool view_prepare_automatic_window_node_insertion(struct view *view, struct window *window, uint32_t hint,
+                                                  const struct space_manager *sm, struct view_insertion_plan *plan);
+struct window_node *view_commit_automatic_window_node_insertion(struct view *view, struct window *window,
+                                                                 struct view_insertion_plan *plan);
 void view_abort_window_node_insertion(struct view_insertion_plan *plan);
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point);
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
