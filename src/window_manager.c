@@ -4203,6 +4203,11 @@ bool window_manager_handle_display_add_and_remove(struct space_manager *sm, stru
     int space_count;
     uint64_t *space_list = display_space_list(did, &space_count);
     if (!space_list || space_count < 0) return false;
+    /* Validate the same inventory we are about to populate, not an earlier
+     * query that may have raced a display reconfiguration. */
+    for (int i = 0; i < space_count; ++i) {
+        if (event_loop_space_creation_needs_remap(space_list[i])) return false;
+    }
 
     for (int i = 0; i < space_count; ++i) {
         if (space_is_user(space_list[i])) {

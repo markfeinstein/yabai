@@ -1498,6 +1498,15 @@ TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_li
     struct view *provisional = space_manager_find_view(&g_space_manager, 20);
     TEST_CHECK(provisional != NULL, true);
     if (provisional) {
+        g_event_loop.topology_resync_pending = 0;
+        event_loop_test_copy_space_uuid = topology_fixture_unresolved_uuid;
+        CFStringRef known_uuid = provisional->uuid;
+        provisional->uuid = NULL;
+        EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+        TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+        TEST_CHECK(topology_early_inventories, 0);
+        provisional->uuid = known_uuid;
+        event_loop_test_copy_space_uuid = topology_fixture_uuid;
         struct bucket **view_buckets = g_space_manager.view.buckets;
         struct bucket **managed_buckets = g_window_manager.managed_window.buckets;
         TEST_CHECK(space_manager_set_label_for_space(&g_space_manager, 20, strdup("conflict")), true);

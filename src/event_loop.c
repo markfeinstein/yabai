@@ -2709,9 +2709,14 @@ static bool event_loop_space_creation_needs_remap(uint64_t sid)
     bool identified = uuid && CFStringGetLength(uuid);
     /* A newly observed SID with no UUID is not proof of a new Space.
      * Let the two-sample repair establish it, including UUID-less Spaces. */
-    bool needs_remap = !identified ? !known :
-        event_loop_space_uuid_exists_at_another_sid(sid, uuid) ||
-        (known && known->uuid && CFStringGetLength(known->uuid) && !CFEqual(known->uuid, uuid));
+    const struct declarative_space_identity *identity = known ? &known->declarative_identity : NULL;
+    bool needs_remap;
+    if (!identified) {
+        needs_remap = !declarative_space_identity_valid(identity) || identity->has_uuid || identity->sid != sid;
+    } else {
+        needs_remap = event_loop_space_uuid_exists_at_another_sid(sid, uuid) ||
+            (known && known->uuid && CFStringGetLength(known->uuid) && !CFEqual(known->uuid, uuid));
+    }
     if (uuid) CFRelease(uuid);
     return needs_remap;
 }
@@ -2933,14 +2938,8 @@ static EVENT_HANDLER(DISPLAY_ADDED)
 
 static bool event_loop_refresh_after_display_removal(void)
 {
-    uint32_t did = display_manager_main_display_id();
-    int count = 0;
-    uint64_t *spaces = display_space_list(did, &count);
-    if (!spaces || count < 0) return false;
-    for (int i = 0; i < count; ++i) {
-        if (event_loop_space_creation_needs_remap(spaces[i])) return false;
-    }
-    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did);
+    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
+                                                        display_manager_main_display_id());
 }
 
 #ifdef TESTS

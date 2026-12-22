@@ -766,6 +766,7 @@ static uint64_t ordered_bsp_current_space(int cid, CFStringRef uuid)
 }
 
 static uint32_t ordered_bsp_active_display(void) { return TEST_ORDERED_DISPLAY_ID; }
+static CFStringRef ordered_bsp_uuidless_space(uint64_t sid) { return NULL; }
 
 static bool ordered_bsp_inventory_changed(struct space_manager *sm) { return true; }
 static struct window *ordered_bsp_find_focus(struct window_manager *wm) { return window_manager_find_window(wm, 42); }
@@ -805,7 +806,11 @@ TEST_FUNC(mocked_upstream_display_change_and_space_change_both_reconcile_focus,
     TEST_OVERRIDE(g_signal_event[SIGNAL_DISPLAY_CHANGED], NULL);
     TEST_OVERRIDE(window_manager_test_active_window_highlight_refresh_observer, ordered_bsp_active_highlight);
     TEST_OVERRIDE(ordered_bsp_highlight_refreshes, 0);
-    struct view active = { .sid = TEST_ORDERED_SID };
+    TEST_OVERRIDE(event_loop_test_copy_space_uuid, ordered_bsp_uuidless_space);
+    struct view active = { .sid = TEST_ORDERED_SID, .declarative_identity = {
+        .sid = TEST_ORDERED_SID, .parent_did = TEST_ORDERED_DISPLAY_ID, .parent_display_uuid = "verified-display"
+    } };
+    active.declarative_identity.fingerprint = declarative_space_identity_fingerprint(&active.declarative_identity);
     table_init(&g_space_manager.view, 8, hash_view, compare_view);
     table_add(&g_space_manager.view, &active.sid, &active);
     struct application app = { .pid = 17 };
