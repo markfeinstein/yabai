@@ -291,6 +291,7 @@ static bool test_temp_storage_ensure(uint64_t size);
 #include "event_loop.c"
 #include "inactive_space_launch.c"
 #include "space_gesture.c"
+#include "mouse_handler.c"
 #include "window_ordered.c"
 #include "event_queue.c"
 #include "menu_bar_model.c"

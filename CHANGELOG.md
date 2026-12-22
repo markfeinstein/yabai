@@ -25,6 +25,7 @@ preserved separately in [UPSTREAM_CHANGELOG.md](UPSTREAM_CHANGELOG.md).
 - Move the Home Manager interface to `programs.yabai` and expose declarative JSONC through the conventional `settings` and `settingsFile` options.
 
 ### Fixed
+- Keep tiling and other non-mouse features running when the mouse event tap is unavailable, and retry the tap every five seconds.
 - Report a failed rollback during `space --switch` across displays and request topology reconciliation instead of reporting success.
 - Stop `window` and `space` commands at unknown commands or invalid leading selectors, so a mistyped window ID or Space label cannot close the focused window or destroy the active Space.
 - Reject malformed stack selectors without acting on the current window. In particular, `window --close stack.` no longer closes a window after reporting an error.

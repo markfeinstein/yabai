@@ -635,6 +635,16 @@ struct mouse_handler_resources
     struct mouse_handler_context *context;
 };
 
+#ifdef TESTS
+static __typeof__(CGEventTapCreate) *mouse_handler_tap_create = CGEventTapCreate;
+static __typeof__(CGEventTapEnable) *mouse_handler_tap_enable = CGEventTapEnable;
+static __typeof__(CGEventTapIsEnabled) *mouse_handler_tap_is_enabled = CGEventTapIsEnabled;
+#else
+#define mouse_handler_tap_create CGEventTapCreate
+#define mouse_handler_tap_enable CGEventTapEnable
+#define mouse_handler_tap_is_enabled CGEventTapIsEnabled
+#endif
+
 struct mouse_handler_thread_start
 {
     struct mouse_handler_resources *resources;
@@ -644,7 +654,7 @@ struct mouse_handler_thread_start
     bool live;
 };
 
-static void mouse_handler_release_uninstalled_resources(struct mouse_handler_resources resources)
+static void mouse_handler_dispose_resources(struct mouse_handler_resources resources)
 {
     if (resources.runloop_source) {
         CFRunLoopSourceInvalidate(resources.runloop_source);
@@ -652,7 +662,7 @@ static void mouse_handler_release_uninstalled_resources(struct mouse_handler_res
     }
 
     if (resources.handle) {
-        CGEventTapEnable(resources.handle, false);
+        mouse_handler_tap_enable(resources.handle, false);
         CFMachPortInvalidate(resources.handle);
         CFRelease(resources.handle);
     }
@@ -668,29 +678,19 @@ static bool mouse_handler_create_resources(struct mouse_state *mouse_state, uint
     resources->context->direct_space_switch_available =
         window_management_bridge_direct_space_switch_available();
 
-    resources->handle = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, mouse_handler, resources->context);
-    if (!resources->handle) {
-        mouse_handler_release_uninstalled_resources(*resources);
-        *resources = (struct mouse_handler_resources) {0};
-        return false;
-    }
+    resources->handle = mouse_handler_tap_create(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, mouse_handler, resources->context);
+    if (!resources->handle || !mouse_handler_tap_is_enabled(resources->handle)) goto failed;
     resources->context->handle = resources->handle;
-
-    if (!CGEventTapIsEnabled(resources->handle)) {
-        mouse_handler_release_uninstalled_resources(*resources);
-        *resources = (struct mouse_handler_resources) {0};
-        return false;
-    }
-    CGEventTapEnable(resources->handle, false);
+    mouse_handler_tap_enable(resources->handle, false);
 
     resources->runloop_source = CFMachPortCreateRunLoopSource(NULL, resources->handle, 0);
-    if (!resources->runloop_source) {
-        mouse_handler_release_uninstalled_resources(*resources);
-        *resources = (struct mouse_handler_resources) {0};
-        return false;
-    }
-
+    if (!resources->runloop_source) goto failed;
     return true;
+
+failed:
+    mouse_handler_dispose_resources(*resources);
+    *resources = (struct mouse_handler_resources) {0};
+    return false;
 }
 
 static void mouse_handler_signal_thread_start(struct mouse_handler_thread_start *start, CFRunLoopRef runloop, bool live)
@@ -720,9 +720,9 @@ static void *mouse_handler_thread_proc(void *context)
         return NULL;
     }
 
+    // Transfer the retained run loop to the owner so it can stop it even as the worker exits.
     mouse_handler_signal_thread_start(start, runloop, true);
     CFRunLoopRun();
-    CFRelease(runloop);
     return NULL;
 }
 
@@ -766,37 +766,24 @@ static bool mouse_handler_start_resources(struct mouse_handler_resources *resour
 static bool mouse_handler_enable_resources(struct mouse_handler_resources resources)
 {
     if (!resources.handle) return false;
-    CGEventTapEnable(resources.handle, true);
-    return CGEventTapIsEnabled(resources.handle);
+    mouse_handler_tap_enable(resources.handle, true);
+    return mouse_handler_tap_is_enabled(resources.handle);
 }
 
 static void mouse_handler_stop_resources(struct mouse_handler_resources *resources)
 {
-    if (resources->handle) CGEventTapEnable(resources->handle, false);
+    if (resources->handle) mouse_handler_tap_enable(resources->handle, false);
     if (resources->runloop && resources->runloop_source) {
         CFRunLoopRemoveSource(resources->runloop, resources->runloop_source, kCFRunLoopCommonModes);
         CFRunLoopStop(resources->runloop);
         CFRunLoopWakeUp(resources->runloop);
     }
     if (resources->thread_started) pthread_join(resources->thread, NULL);
+    if (resources->runloop) CFRelease(resources->runloop);
 
     resources->runloop = NULL;
     resources->thread = (pthread_t) {0};
     resources->thread_started = false;
-}
-
-static void mouse_handler_dispose_resources(struct mouse_handler_resources resources)
-{
-    if (resources.runloop_source) {
-        CFRunLoopSourceInvalidate(resources.runloop_source);
-        CFRelease(resources.runloop_source);
-    }
-    if (resources.handle) {
-        CGEventTapEnable(resources.handle, false);
-        CFMachPortInvalidate(resources.handle);
-        CFRelease(resources.handle);
-    }
-    free(resources.context);
 }
 
 static void mouse_handler_remove_installed_resources(struct mouse_handler_resources resources)
@@ -815,12 +802,10 @@ static void mouse_handler_install_resources(struct mouse_state *mouse_state, str
     mouse_state->handler_context = resources.context;
 }
 
-static bool mouse_handler_begin_on_main_thread(struct mouse_state *mouse_state, uint32_t mask)
+static bool mouse_handler_try_start(struct mouse_state *mouse_state)
 {
-    if (__atomic_load_n(&mouse_state->handle, __ATOMIC_ACQUIRE)) return true;
-
     struct mouse_handler_resources resources = {0};
-    if (!mouse_handler_create_resources(mouse_state, mask, &resources)) return false;
+    if (!mouse_handler_create_resources(mouse_state, mouse_state->requested_mask, &resources)) return false;
     if (!mouse_handler_start_resources(&resources) || !mouse_handler_enable_resources(resources)) {
         mouse_handler_remove_installed_resources(resources);
         return false;
@@ -828,6 +813,49 @@ static bool mouse_handler_begin_on_main_thread(struct mouse_state *mouse_state, 
 
     mouse_handler_install_resources(mouse_state, resources);
     return true;
+}
+
+#define MOUSE_HANDLER_RETRY_INTERVAL 5.0
+
+static void mouse_handler_cancel_retry(struct mouse_state *mouse_state)
+{
+    if (!mouse_state->retry_timer) return;
+    CFRunLoopTimerInvalidate(mouse_state->retry_timer);
+    CFRelease(mouse_state->retry_timer);
+    mouse_state->retry_timer = NULL;
+}
+
+static void mouse_handler_retry(CFRunLoopTimerRef timer, void *context)
+{
+    struct mouse_state *mouse_state = context;
+    if (timer != mouse_state->retry_timer) return;
+
+    if (mouse_handler_try_start(mouse_state)) {
+        mouse_handler_cancel_retry(mouse_state);
+        warn("yabai: mouse event tap is available again; mouse features are enabled\n");
+    } else {
+        CFRunLoopTimerSetNextFireDate(timer, CFAbsoluteTimeGetCurrent() + MOUSE_HANDLER_RETRY_INTERVAL);
+    }
+}
+
+static bool mouse_handler_begin_on_main_thread(struct mouse_state *mouse_state, uint32_t mask)
+{
+    if (__atomic_load_n(&mouse_state->handle, __ATOMIC_ACQUIRE)) return true;
+    mouse_state->requested_mask = mask;
+    if (mouse_state->retry_timer) return false;
+    if (mouse_handler_try_start(mouse_state)) return true;
+
+    CFRunLoopTimerContext context = { .info = mouse_state };
+    mouse_state->retry_timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + MOUSE_HANDLER_RETRY_INTERVAL,
+                                                   MOUSE_HANDLER_RETRY_INTERVAL, 0, 0, mouse_handler_retry, &context);
+    if (mouse_state->retry_timer) {
+        CFRunLoopAddTimer(CFRunLoopGetMain(), mouse_state->retry_timer, kCFRunLoopCommonModes);
+        warn("yabai: could not start the mouse event tap; continuing without mouse features and retrying every %.0fs\n",
+             MOUSE_HANDLER_RETRY_INTERVAL);
+    } else {
+        warn("yabai: could not start the mouse event tap or its retry timer; continuing without mouse features\n");
+    }
+    return false;
 }
 
 bool mouse_handler_begin(struct mouse_state *mouse_state, uint32_t mask)
@@ -839,4 +867,22 @@ bool mouse_handler_begin(struct mouse_state *mouse_state, uint32_t mask)
         result = mouse_handler_begin_on_main_thread(mouse_state, mask);
     });
     return result;
+}
+
+void mouse_handler_end(struct mouse_state *mouse_state)
+{
+    assert(pthread_main_np());
+    mouse_handler_cancel_retry(mouse_state);
+    struct mouse_handler_resources resources = {
+        .handle = __atomic_load_n(&mouse_state->handle, __ATOMIC_ACQUIRE),
+        .runloop_source = mouse_state->runloop_source,
+        .runloop = mouse_state->runloop,
+        .thread = mouse_state->thread,
+        .thread_started = mouse_state->thread_started,
+        .context = mouse_state->handler_context,
+    };
+    mouse_handler_install_resources(mouse_state, (struct mouse_handler_resources) {0});
+    mouse_handler_remove_installed_resources(resources);
+    mouse_click_state_release(&mouse_state->left_click);
+    mouse_click_state_release(&mouse_state->right_click);
 }

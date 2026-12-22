@@ -549,9 +549,7 @@ int main(int argc, char **argv)
         warn("yabai: native keyboard shortcuts are unavailable; verify Accessibility permission and secure-input state\n");
     }
 
-    if (!mouse_handler_begin(&g_mouse_state, MOUSE_EVENT_MASK_FFM)) {
-        error("yabai: could not start mouse handler! abort..\n");
-    }
+    (void) mouse_handler_begin(&g_mouse_state, MOUSE_EVENT_MASK_FFM);
 
     mission_control_ensure_observed();
     SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1327, NULL);
@@ -590,6 +588,7 @@ int main(int argc, char **argv)
     (void) event_loop_perform_sync(&g_event_loop, declarative_startup_reconcile_uuid_rules, NULL);
 
     [NSApp run];
+    mouse_handler_end(&g_mouse_state);
     hotkey_manager_end();
     accessibility_preferences_end();
 
