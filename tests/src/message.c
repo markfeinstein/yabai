@@ -719,6 +719,29 @@ static enum layout_history_result message_test_layout_window_moved(uint64_t sid,
     return identity->wid == 12301 ? LAYOUT_HISTORY_STALE : LAYOUT_HISTORY_OK;
 }
 
+static struct area message_test_layout_bounds(struct view *view, void *context)
+{
+    return ((struct message_test_layout *) context)->area;
+}
+
+TEST_FUNC(message_layout_history_defers_frame_writes_when_fit_bounds_disappear,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_STACK);
+    view_test_platform_ops.update_windows = NULL;
+    view_test_platform_ops.bsp_root_area = message_test_layout_bounds;
+    fixture.area = (struct area) {0};
+    TEST_CHECK(layout_history_step(fixture.view.sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view_is_invalid(&fixture.view), true);
+    TEST_CHECK(view_is_dirty(&fixture.view), true);
+    fixture.area = (struct area) {0, 0, 1000, 700};
+    event_loop_flush_active_view(&fixture.view);
+    TEST_CHECK(view_is_dirty(&fixture.view), false);
+    TEST_CHECK(fixture.view.root->area.w, 1000.0f);
+});
+
 TEST_FUNC(message_layout_history_retires_unverified_ax_replacements,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;

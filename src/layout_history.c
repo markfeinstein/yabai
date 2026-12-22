@@ -500,7 +500,9 @@ static enum layout_history_result layout_history_apply(struct view *view,
     if (target->single_window_zoom) view_set_flag(view, VIEW_SINGLE_WINDOW_ZOOM);
     layout_history_release_tree(retired);
     view_update(view);
-    if (visible) {
+    /* Bounds can disappear after preflight. Keep the committed logical tree
+     * dirty rather than applying uninitialized frames. */
+    if (visible && !view_is_invalid(view)) {
         window_node_capture_windows(view->root, &captures);
         view_clear_flag(view, VIEW_IS_DIRTY);
         if (ts_buf_len(captures)) {

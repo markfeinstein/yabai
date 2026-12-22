@@ -534,6 +534,10 @@ TEST_FUNC(bsp_fit_tile_flushes_retry_invalid_geometry_without_applying_stale_fra
             TEST_CHECK(view_is_dirty(&view), true);
             TEST_CHECK(fixture.flushes, 0);
 
+            event_loop_flush_active_view(&view);
+            TEST_CHECK(view_is_dirty(&view), true);
+            TEST_CHECK(fixture.flushes, 0);
+
             // Repeated flush attempts cannot consume the retry, even if fit is now disabled.
             g_space_manager.split_overflow = SPLIT_OVERFLOW_SPLIT;
             if (batched) TEST_CHECK(window_manager_reconcile_windows_on_space(&wm, &view, wids, 2, true), true);

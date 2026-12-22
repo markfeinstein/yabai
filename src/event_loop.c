@@ -2796,6 +2796,19 @@ static bool event_loop_inventory_deferred(void)
     return __atomic_load_n(&g_event_loop.topology_resync_pending, __ATOMIC_ACQUIRE) != 0;
 }
 
+static void event_loop_flush_active_view(struct view *view)
+{
+    if (view_requires_bsp_fit_geometry(view)) {
+        if (view_is_invalid(view) || view_is_dirty(view)) view_flush(view);
+        return;
+    }
+    if (view_is_invalid(view)) view_update(view);
+    if (view_is_dirty(view)) {
+        window_node_flush(view->root);
+        view_clear_flag(view, VIEW_IS_DIRTY);
+    }
+}
+
 static void event_loop_reconcile_active_space(uint64_t sid)
 {
     space_manager_complete_gesture(sid);
@@ -2828,14 +2841,7 @@ static void event_loop_reconcile_active_space(uint64_t sid)
     if (view && !mission_control_is_active() && space_is_user(sid)) {
         window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, sid);
 
-        if (view_is_invalid(view)) {
-            view_update(view);
-        }
-
-        if (view_is_dirty(view)) {
-            window_node_flush(view->root);
-            view_clear_flag(view, VIEW_IS_DIRTY);
-        }
+        event_loop_flush_active_view(view);
     }
 
     window_manager_refresh_active_window_highlight(&g_window_manager);
