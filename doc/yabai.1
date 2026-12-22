@@ -1917,12 +1917,54 @@ Toggle space setting on or off for the selected space.
 Set the layout of the selected space.
 .RE
 .sp
+\fB\-\-undo\fP
+.RS 4
+Undo the last recorded layout edit on the selected Space. Takes no arguments.
+.RE
+.sp
+\fB\-\-redo\fP
+.RS 4
+Reapply the next undone layout edit on the selected Space. Takes no arguments. A new recorded edit discards redo history on that Space.
+.RE
+.sp
+\fB\-\-snapshot\fP \fI<name>\fP
+.RS 4
+Save a named arrangement on the selected tiled Space after verifying its identity and managed windows. Saving the same name on the same Space UUID replaces the snapshot.
+.RE
+.sp
+\fB\-\-restore\fP \fI<name>\fP
+.RS 4
+Restore a named arrangement for the same Space UUID, even if its display or numeric Space ID changed. The same live managed windows, tiled layout mode and scaffold must still match. A restore that changes the arrangement can itself be undone.
+.RE
+.sp
 \fB\-\-label\fP [\fI<LABEL>\fP]
 .RS 4
 Label the selected space, allowing that label to be used as an alias in commands that take a \f(CRSPACE_SEL\fP parameter.
 .br
 If the command is called without an argument it will try to remove a previously assigned label.
 .RE
+.SS "Layout history and recovery"
+.sp
+With no selector these commands target the active Space. They do not switch Spaces, focus windows, move windows between Spaces, or launch apps.
+.sp
+.if n .RS 4
+.nf
+.fam C
+yabai \-m space \-\-undo
+yabai \-m space \-\-redo
+yabai \-m space 2 \-\-undo
+
+yabai \-m space \-\-snapshot before\-undocking
+yabai \-m space \-\-restore before\-undocking
+.fam
+.fi
+.if n .RE
+.sp
+Undo and redo cover recorded edits such as BSP rotation, mirroring, balancing, resizing and zoom, supported same\-Space swaps, warps and stacking, and changes between tiled layout modes when managed membership and scaffold stay the same. A change in managed window membership clears that Space\(cqs journal; it cannot undo closing, floating, or moving a window to another Space. Incompatible layout policy or unrecorded changes can also invalidate the journal.
+.sp
+For named recovery, save before disconnecting and restore after the Space and its windows reappear. Recovery is manual and fails if the live Space or windows cannot be verified. It restores the logical arrangement using current geometry and settings, not saved frames. For \f(CRcolumns\fP and \f(CRrows\fP this means restoring window order while using the current \f(CRtrack_limit\fP and \f(CRtrack_weights\fP to determine track sizes and overflow.
+.sp
+The journal holds up to 16 edits per Space and tracks up to 16 Spaces. There are up to 32 named snapshots total. Snapshot names are case\-sensitive, scoped to the Space UUID, and use 1 to 63 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. Both mechanisms require a Space UUID and support up to 128 managed windows and 127 tree nodes per arrangement, subject to the selected layout\(cqs own limits. All history and snapshots are kept only in daemon memory and are lost on restart.
 .SS "Window"
 .SS "General Syntax"
 .sp
