@@ -257,7 +257,10 @@ static const struct declarative_command_case declarative_command_cases[DECLARATI
     { DECLARATIVE_CONFIG_MOUSE_DROP_ACTION, "stack", "stack\n", DECLARATIVE_TEST_EFFECT_MOUSE_DROP },
     { DECLARATIVE_CONFIG_EXTERNAL_BAR, "main:2:3", "main:2:3\n", DECLARATIVE_TEST_EFFECT_EXTERNAL_INVALIDATE },
     { DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH, "on", "on\n", -1 },
-    { DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION, "on", "on\n", -1 }
+    { DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION, "on", "on\n", -1 },
+    { DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH, "640", "640\n", -1 },
+    { DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT, "480", "480\n", -1 },
+    { DECLARATIVE_CONFIG_SPLIT_OVERFLOW, "stack", "stack\n", -1 }
 };
 
 static char *declarative_test_config_message(const char *command, const char *value)
@@ -281,6 +284,31 @@ static char *declarative_test_run_config(const char *command, const char *value)
     free(message);
     return output;
 }
+
+TEST_FUNC(declarative_bsp_fit_runtime_set_query_and_invalid_values,
+{
+    struct space_manager saved = g_space_manager;
+    const char *keys[] = { "minimum_tile_width", "minimum_tile_height", "split_overflow" };
+    const char *defaults[] = { "0\n", "0\n", "split\n" };
+    const char *values[] = { "640", "480", "stack" };
+    const char *expected[] = { "640\n", "480\n", "stack\n" };
+    const char *invalid[] = { "-1", "3.5", "auto" };
+    for (size_t i = 0; i < array_count(keys); ++i) {
+        char *out = declarative_test_run_config(keys[i], NULL);
+        TEST_CHECK(strcmp(out, defaults[i]), 0);
+        free(out);
+        out = declarative_test_run_config(keys[i], values[i]);
+        TEST_CHECK(out[0], '\0');
+        free(out);
+        out = declarative_test_run_config(keys[i], invalid[i]);
+        TEST_CHECK(strstr(out, "unknown value") != NULL, true);
+        free(out);
+        out = declarative_test_run_config(keys[i], NULL);
+        TEST_CHECK(strcmp(out, expected[i]), 0);
+        free(out);
+    }
+    g_space_manager = saved;
+});
 
 static char *declarative_test_run_space_layout_surface(bool config_surface)
 {
@@ -869,7 +897,7 @@ TEST_FUNC(declarative_scoped_missing_view_fails_before_query_preflight_or_batch_
 )
 
 TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 53);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 56);
     bool initialized_application_table = false;
     if (!g_window_manager.application.buckets) {
         table_init(&g_window_manager.application, 23, hash_wm, compare_wm);

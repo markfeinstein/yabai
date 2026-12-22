@@ -1756,6 +1756,9 @@ bool space_manager_begin(struct space_manager *sm)
     sm->split_type = SPLIT_AUTO;
     sm->window_placement = CHILD_SECOND;
     sm->window_insertion_point = INSERT_FOCUSED;
+    sm->split_overflow = SPLIT_OVERFLOW_SPLIT;
+    sm->minimum_tile_width = 0;
+    sm->minimum_tile_height = 0;
     sm->window_zoom_persist = true;
     sm->labels = NULL;
     sm->direct_space_switch = false;

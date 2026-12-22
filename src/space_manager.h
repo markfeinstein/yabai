@@ -3,6 +3,14 @@
 
 struct window_manager;
 
+enum split_overflow
+{
+    SPLIT_OVERFLOW_SPLIT,
+    SPLIT_OVERFLOW_STACK
+};
+
+static const char *split_overflow_str[] = { "split", "stack" };
+
 struct space_label
 {
     uint64_t sid;
@@ -29,6 +37,9 @@ struct space_manager
     enum window_node_split split_type;
     enum window_node_child window_placement;
     enum window_insertion_point window_insertion_point;
+    enum split_overflow split_overflow;
+    int minimum_tile_width;
+    int minimum_tile_height;
     bool window_zoom_persist;
     uint32_t auto_balance;
     struct space_label *labels;

@@ -1,5 +1,5 @@
 TEST_FUNC(declarative_inventory_is_canonical,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 53);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 56);
     TEST_CHECK(DECLARATIVE_RULE_FIELD_COUNT, 18);
     for (int i = 0; i < DECLARATIVE_CONFIG_COUNT; ++i) {
         const char *name = declarative_config_descriptors[i].name;
@@ -41,6 +41,29 @@ TEST_FUNC(declarative_jsonc_rejects_encoding_duplicates_and_surrogates,
     uint8_t bad[] = {'{','/', '/', 0xff, '\n','}'};
     TEST_CHECK(declarative_config_parse_bytes(bad, sizeof(bad), "x", &model, &error), false);
     TEST_CHECK(error.stage, DECLARATIVE_ERROR_ENCODING);
+)
+
+TEST_FUNC(declarative_bsp_fit_jsonc_settings_are_global_and_validated,
+    const struct { const char *key, *value; bool valid; } cases[] = {
+        { "minimum_tile_width", "0", true }, { "minimum_tile_width", "2147483647", true },
+        { "minimum_tile_width", "-1", false }, { "minimum_tile_width", "2147483648", false },
+        { "minimum_tile_height", "400", true }, { "minimum_tile_height", "0.5", false },
+        { "minimum_tile_height", "true", false },
+        { "split_overflow", "\"split\"", true }, { "split_overflow", "\"stack\"", true },
+        { "split_overflow", "\"float\"", false }, { "split_overflow", "0", false }
+    };
+    for (size_t i = 0; i < array_count(cases); ++i) {
+        char json[256];
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        snprintf(json, sizeof(json), "{\"version\":1,\"config\":{\"%s\":%s}}", cases[i].key, cases[i].value);
+        TEST_CHECK(declarative_config_parse_bytes((uint8_t *) json, strlen(json), "fit.jsonc", &model, &error), cases[i].valid);
+        declarative_config_destroy(model);
+        model = NULL;
+        snprintf(json, sizeof(json), "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"%s\":%s}}]}", cases[i].key, cases[i].value);
+        TEST_CHECK(declarative_config_parse_bytes((uint8_t *) json, strlen(json), "fit.jsonc", &model, &error), false);
+        declarative_config_destroy(model);
+    }
 )
 
 TEST_FUNC(declarative_json_numeric_domain_table_matches_documented_contract,

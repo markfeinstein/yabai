@@ -283,6 +283,9 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: wm->window_focus_fallback = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: sm->window_placement = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: sm->window_insertion_point = value->enumeration; break;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: sm->split_overflow = value->enumeration; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: sm->minimum_tile_width = value->integer; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: sm->minimum_tile_height = value->integer; break;
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: sm->window_zoom_persist = value->boolean; break;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: sm->direct_space_switch = value->boolean; break;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: sm->skip_window_focus_animation = value->boolean; break;
@@ -793,6 +796,9 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     g_space_manager.auto_balance = bundle->space_manager.auto_balance;
     g_space_manager.window_placement = bundle->space_manager.window_placement;
     g_space_manager.window_insertion_point = bundle->space_manager.window_insertion_point;
+    g_space_manager.split_overflow = bundle->space_manager.split_overflow;
+    g_space_manager.minimum_tile_width = bundle->space_manager.minimum_tile_width;
+    g_space_manager.minimum_tile_height = bundle->space_manager.minimum_tile_height;
     g_space_manager.window_zoom_persist = bundle->space_manager.window_zoom_persist;
     g_space_manager.direct_space_switch = bundle->space_manager.direct_space_switch;
     g_space_manager.skip_window_focus_animation = bundle->space_manager.skip_window_focus_animation;

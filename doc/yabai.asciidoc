@@ -191,6 +191,8 @@ Enum fields are:
 * `window_focus_fallback`: `off`, `recent`;
 * `window_placement`: `first_child`, `second_child`;
 * `window_insertion_point`: `focused`, `first`, `last`;
+* `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
+* `split_overflow`: global `split` (default) or `stack`;
 * `window_shadow`: `off`, `float`, `on`;
 * `menubar`: `off`, `on`;
 * `menubar_interface`: `menu`, `panel`, `auto`;

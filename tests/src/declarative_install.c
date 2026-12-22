@@ -155,6 +155,9 @@ static bool declarative_install_test_candidate_value_applied(
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: return (int) bundle->window_manager.window_focus_fallback == value->enumeration;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: return (int) bundle->space_manager.window_placement == value->enumeration;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: return (int) bundle->space_manager.window_insertion_point == value->enumeration;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: return (int) bundle->space_manager.split_overflow == value->enumeration;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return bundle->space_manager.minimum_tile_width == value->integer;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return bundle->space_manager.minimum_tile_height == value->integer;
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: return bundle->space_manager.window_zoom_persist == value->boolean;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: return bundle->space_manager.direct_space_switch == value->boolean;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: return bundle->space_manager.skip_window_focus_animation == value->boolean;

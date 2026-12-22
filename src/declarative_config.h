@@ -76,7 +76,10 @@
     X(MOUSE_DROP_ACTION,     COMMAND_CONFIG_MOUSE_DROP_ACTION,     "mouse_drop_action",              ENUM,       GLOBAL, DROP_ACTION,      MOUSE_DROP_ACTION) \
     X(EXTERNAL_BAR,          COMMAND_CONFIG_EXTERNAL_BAR,          "external_bar",                  STRUCTURED, GLOBAL, EXTERNAL_BAR,     EXTERNAL_BAR) \
     X(DIRECT_SPACE_SWITCH,   COMMAND_CONFIG_DIRECT_SPACE_SWITCH,   "direct_space_switch",           BOOL,       GLOBAL, BOOL,             DIRECT_SPACE_SWITCH) \
-    X(SKIP_SPACE_ANIMATION,  COMMAND_CONFIG_SKIP_SPACE_ANIMATION,  "skip_window_focus_animation",   BOOL,       GLOBAL, BOOL,             SKIP_SPACE_ANIMATION)
+    X(SKIP_SPACE_ANIMATION,  COMMAND_CONFIG_SKIP_SPACE_ANIMATION,  "skip_window_focus_animation",   BOOL,       GLOBAL, BOOL,             SKIP_SPACE_ANIMATION) \
+    X(MINIMUM_TILE_WIDTH,    COMMAND_CONFIG_MINIMUM_TILE_WIDTH,     "minimum_tile_width",            INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_WIDTH) \
+    X(MINIMUM_TILE_HEIGHT,   COMMAND_CONFIG_MINIMUM_TILE_HEIGHT,    "minimum_tile_height",           INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_HEIGHT) \
+    X(SPLIT_OVERFLOW,        COMMAND_CONFIG_SPLIT_OVERFLOW,         "split_overflow",                ENUM,       GLOBAL, SPLIT_OVERFLOW,   SPLIT_OVERFLOW)
 
 #define RULE_FIELD_LIST(X) \
     X(LABEL,       ARGUMENT_RULE_KEY_LABEL,      "label",               "label",             "label",               METADATA) \

@@ -233,6 +233,9 @@ static bool declarative_value_valid(enum declarative_config_id id, const struct 
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: return value->enumeration >= WINDOW_FOCUS_FALLBACK_OFF && value->enumeration <= WINDOW_FOCUS_FALLBACK_RECENT;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: return value->enumeration == CHILD_FIRST || value->enumeration == CHILD_SECOND;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: return value->enumeration >= INSERT_FOCUSED && value->enumeration <= INSERT_LAST;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: return value->enumeration == SPLIT_OVERFLOW_SPLIT || value->enumeration == SPLIT_OVERFLOW_STACK;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH:
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return value->integer >= 0;
     case DECLARATIVE_CONFIG_OPACITY_DURATION: return value->real >= 0.0f && isfinite(value->real) && sa_opacity_duration_is_safe(value->real);
     case DECLARATIVE_CONFIG_ANIMATION_DURATION: return value->real >= 0.0f && isfinite(value->real);
     case DECLARATIVE_CONFIG_ANIMATION_EASING: return value->enumeration >= 0 && value->enumeration < EASING_TYPE_COUNT;
@@ -328,6 +331,9 @@ static enum declarative_apply_result declarative_apply_runtime_setting_to_view(e
     case DECLARATIVE_CONFIG_WINDOW_FOCUS_FALLBACK: g_window_manager.window_focus_fallback = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_PLACEMENT: g_space_manager.window_placement = value->enumeration; break;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT: g_space_manager.window_insertion_point = value->enumeration; break;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW: g_space_manager.split_overflow = value->enumeration; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: g_space_manager.minimum_tile_width = value->integer; break;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: g_space_manager.minimum_tile_height = value->integer; break;
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: g_space_manager.window_zoom_persist = value->boolean; break;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: g_space_manager.direct_space_switch = value->boolean; break;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: g_space_manager.skip_window_focus_animation = value->boolean; break;

@@ -860,13 +860,15 @@ static int config_integer_current(enum declarative_config_id id, const struct vi
     case DECLARATIVE_CONFIG_ACCORDION_PADDING: return view ? view->accordion_padding : g_space_manager.accordion_padding;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH: return view ? view->single_window_max_width : g_space_manager.single_window_max_width;
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return view ? view->single_window_min_width : g_space_manager.single_window_min_width;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return g_space_manager.minimum_tile_width;
+    case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return g_space_manager.minimum_tile_height;
     default: return 0;
     }
 }
 
 static bool config_integer_is_valid(enum declarative_config_id id, int value)
 {
-    return id < DECLARATIVE_CONFIG_ACCORDION_PADDING || value >= 0;
+    return declarative_config_descriptors[id].validator_id != VALIDATOR_NONNEGATIVE_INT || value >= 0;
 }
 
 static void handle_config_integer(FILE *rsp, struct token domain, struct token command,
@@ -986,6 +988,9 @@ static bool config_enum_spec(enum declarative_config_id id, struct config_enum_s
         return true;
     case DECLARATIVE_CONFIG_WINDOW_INSERT_POINT:
         *spec = (struct config_enum_spec) { window_insertion_point_str, 0, array_count(window_insertion_point_str), g_space_manager.window_insertion_point };
+        return true;
+    case DECLARATIVE_CONFIG_SPLIT_OVERFLOW:
+        *spec = (struct config_enum_spec) { split_overflow_str, 0, array_count(split_overflow_str), g_space_manager.split_overflow };
         return true;
     case DECLARATIVE_CONFIG_ANIMATION_EASING:
         *spec = (struct config_enum_spec) { (const char **) animation_easing_type_str, 0, EASING_TYPE_COUNT, g_window_manager.window_animation_easing };
