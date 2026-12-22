@@ -475,7 +475,10 @@ static enum layout_history_result layout_history_apply(struct view *view,
                                                        const struct layout_history_image *target,
                                                        const uint32_t *order)
 {
-    if (current->sid != target->sid || strcmp(current->uuid, target->uuid) ||
+    /* Even an empty Space is captured with a root node. */
+    const unsigned node_count = target->node_count;
+    if (!node_count || node_count > LAYOUT_HISTORY_NODE_LIMIT ||
+        current->sid != target->sid || strcmp(current->uuid, target->uuid) ||
         !layout_history_same_inventory(current, target) || !layout_history_same_scaffold(current, target)) {
         return LAYOUT_HISTORY_STALE;
     }
@@ -490,12 +493,12 @@ static enum layout_history_result layout_history_apply(struct view *view,
 
     struct window_node *nodes[LAYOUT_HISTORY_NODE_LIMIT];
     unsigned allocated = 0;
-    while (allocated < target->node_count) {
+    while (allocated < node_count) {
         struct window_node *node = legacy_allocation_calloc(1, sizeof(*node));
         if (!node) { status = LAYOUT_HISTORY_RESOURCE; goto fail; }
         nodes[allocated++] = node;
     }
-    for (unsigned i = 0; i < target->node_count; ++i) {
+    for (unsigned i = 0; i < node_count; ++i) {
         const struct layout_history_node *saved = &target->nodes[i];
         struct window_node *node = nodes[i];
         node->ratio = saved->ratio;
@@ -513,8 +516,12 @@ static enum layout_history_result layout_history_apply(struct view *view,
             node->right->parent = node;
         }
         if (saved->zoom_up) {
-            node->zoom = node->parent;
-            for (unsigned j = 1; j < saved->zoom_up; ++j) node->zoom = node->zoom->parent;
+            struct window_node *ancestor = node;
+            for (unsigned j = 0; j < saved->zoom_up; ++j) {
+                ancestor = ancestor->parent;
+                if (!ancestor) { status = LAYOUT_HISTORY_STALE; goto fail; }
+            }
+            node->zoom = ancestor;
         }
     }
     /* The AX destruction callback can invalidate a tracked window during preflight. */

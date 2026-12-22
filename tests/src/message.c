@@ -213,6 +213,31 @@ static CFStringRef message_test_layout_parent(int cid, uint64_t sid)
     TEST_OVERRIDE(window_test_space_for_id, message_test_layout_window_space); \
     TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
 
+TEST_FUNC(message_layout_history_rejects_invalid_tree_before_replacing_root,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    struct window_node *root = view->root;
+    struct layout_history_image current = {0};
+    TEST_CHECK(layout_history_capture(&g_window_manager, view, &current), true);
+    struct layout_history_image target = current;
+
+    /* The left leaf has only one ancestor. */
+    for (unsigned depth = 2; depth <= 3; ++depth) {
+        target.nodes[1].zoom_up = (uint16_t) depth;
+        TEST_CHECK(layout_history_apply(view, &current, &target, target.window_order), LAYOUT_HISTORY_STALE);
+        TEST_CHECK(view->root, root);
+    }
+
+    target = current;
+    target.node_count = 0;
+    TEST_CHECK(layout_history_apply(view, &current, &target, target.window_order), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+    target.node_count = LAYOUT_HISTORY_NODE_LIMIT + 1;
+    TEST_CHECK(layout_history_apply(view, &current, &target, target.window_order), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+});
+
 TEST_FUNC(message_layout_history_round_trip_uses_current_bounds_and_managed_owners,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;
