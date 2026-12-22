@@ -1861,7 +1861,7 @@ struct window *window_create_with_server_record(struct application *application,
         (server_record->valid_fields & WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS)) {
         const CGSize *ax_size = (snapshot.valid & WINDOW_AX_SIZE) ? &snapshot.size : NULL;
         window_constraints_update(&window->constraints, &server_record->constraints,
-                                  WINDOW_CONSTRAINT_SOURCE_ITERATOR, ax_size, 0);
+                                  WINDOW_CONSTRAINT_SOURCE_ITERATOR, ax_size, server_record->constraints_observed_at);
     }
     uint32_t parent_id = record_matches &&
                          (server_record->valid_fields & WINDOW_SERVER_WINDOW_FIELD_PARENT_ID)

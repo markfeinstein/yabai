@@ -79,6 +79,9 @@ TEST_FUNC(window_constraints_bsp_fit_minimum_requires_recent_corroborated_frame,
     struct window_constraints constraints = {0};
     CGSize frame = observation.current;
     CGSize minimum = CGSizeZero;
+    window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, 0);
+    TEST_CHECK(constraints.observed_at, 0ULL);
+    TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, window_constraints_now(), &minimum), false);
     uint64_t observed_at = 10;
     window_constraints_update(&constraints, &observation, WINDOW_CONSTRAINT_SOURCE_ITERATOR, &frame, observed_at);
     TEST_CHECK(window_constraints_bsp_minimum(&constraints, frame, observed_at, &minimum), true);

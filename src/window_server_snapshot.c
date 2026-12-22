@@ -266,6 +266,8 @@ struct window_server_snapshot *window_server_snapshot_create(int connection,
         return snapshot;
     }
 
+    // Date the entire batch before the query, not when AX later consumes a record.
+    uint64_t observed_at = backend->iterator_constraints ? window_constraints_now() : 0;
     CFTypeRef query = backend->query_windows(connection, window_ids, expected_count);
     if (!query) goto fail;
 
@@ -284,7 +286,10 @@ struct window_server_snapshot *window_server_snapshot_create(int connection,
     int advanced_count = 0;
     while (backend->iterator_advance(iterator)) {
         if (advanced_count >= expected_count) goto fail_records;
-        window_server_snapshot_copy_record(backend, iterator, records + advanced_count);
+        struct window_server_window_record *record = &records[advanced_count];
+        window_server_snapshot_copy_record(backend, iterator, record);
+        if (record->valid_fields & WINDOW_SERVER_WINDOW_FIELD_CONSTRAINTS)
+            record->constraints_observed_at = observed_at;
         ++advanced_count;
     }
     if (advanced_count != expected_count) goto fail_records;

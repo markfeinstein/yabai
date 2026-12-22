@@ -2,7 +2,6 @@
 
 #include <math.h>
 #include <string.h>
-#include <time.h>
 
 #define WINDOW_CONSTRAINT_RANGE_TOLERANCE 0.5
 #define WINDOW_CONSTRAINT_BSP_MAX_AGE_NS UINT64_C(5000000000)
@@ -13,13 +12,6 @@ static bool window_constraint_size_is_valid(CGSize size)
 {
     return isfinite(size.width) && isfinite(size.height) &&
            size.width > 0.0 && size.height > 0.0;
-}
-
-uint64_t window_constraints_now(void)
-{
-    struct timespec value = {0};
-    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
-    return (uint64_t) value.tv_sec * UINT64_C(1000000000) + (uint64_t) value.tv_nsec;
 }
 
 static uint64_t window_constraints_next_generation(void)
@@ -37,7 +29,7 @@ void window_constraints_update(struct window_constraints *constraints,
     if (!constraints) return;
     struct window_constraints next = {
         .generation = window_constraints_next_generation(),
-        .observed_at = observed_at ? observed_at : window_constraints_now(),
+        .observed_at = observed_at,
         .source = (uint8_t) source
     };
     if (observation) {
