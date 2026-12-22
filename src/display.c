@@ -85,8 +85,9 @@ static bool display_names_ambiguous(uint32_t did, CFStringRef uuid, CFStringRef 
                                kCFCompareCaseInsensitive) != kCFCompareEqualTo) {
         struct display_previous_name previous = { .uuid = uuid };
         CFDictionaryApplyFunction(display_names, display_names_find_uuid, &previous);
-        ambiguous = previous.name ? !CFEqual(previous.name, name)
-                                  : CFEqual(CFArrayGetValueAtIndex(old, 1), name);
+        // A different name could still belong to an intervening display whose
+        // configuration was superseded. Only a known UUID/name pair is safe.
+        ambiguous = !previous.name || !CFEqual(previous.name, name);
     }
     pthread_mutex_unlock(&display_names_lock);
     return ambiguous;

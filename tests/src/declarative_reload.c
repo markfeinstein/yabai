@@ -622,6 +622,11 @@ static CFStringRef declarative_topology_test_swapped_uuid(uint32_t did)
     return CFRetain(did == 1 ? CFSTR("display-b") : CFSTR("display-a"));
 }
 
+static CFStringRef declarative_topology_test_replacement_uuid(uint32_t did)
+{
+    return CFRetain(did == 1 ? CFSTR("display-c") : CFSTR("display-a"));
+}
+
 TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_swap,
 {
     struct declarative_reload_fixture fixture = {
@@ -682,6 +687,16 @@ TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_
     b.modernDisplayID = 1;
     revision = display_names_invalidate();
     TEST_CHECK(display_names_sample(stale, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
+    // CG can advance again before the swapped AppKit rows were ever published.
+    // A changed name on DID 1 does not identify the previously unseen C.
+    TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_replacement_uuid), false);
+    CFStringRef replacement_name = NULL;
+    TEST_CHECK(display_copy_localized_name_if_current(1, CFSTR("display-c"), &replacement_name), false);
+    if (replacement_name) CFRelease(replacement_name);
+    TEST_CHECK(declarative_reconcile_run(&ops), false);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, managed);
+    revision = display_names_invalidate();
     TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_swapped_uuid), true);
     TEST_CHECK(complete, true);
     TEST_CHECK(declarative_reconcile_run(&ops), true);
