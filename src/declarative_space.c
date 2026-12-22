@@ -152,6 +152,28 @@ static void declarative_space_set_current_non_user(const struct view *view,
 #undef SET_CURRENT
 }
 
+static bool declarative_display_policy_matches(const struct declarative_display_policy *policy,
+                                               const struct declarative_topology_display *display)
+{
+    if (!display) return false;
+    if (policy->builtin && policy->builtin != display->facts.builtin) return false;
+    if (policy->main && policy->main != display->facts.main) return false;
+    if (policy->uuid && (!display->uuid || strcmp(policy->uuid, display->uuid))) return false;
+    if (policy->name && (!display->name || strcmp(policy->name, display->name))) return false;
+    double width = display->facts.logical_size.width, height = display->facts.logical_size.height;
+    if (policy->min_width || policy->max_width || policy->orientation) {
+        if (!isfinite(width) || width <= 0 || (policy->min_width && width < policy->min_width) ||
+            (policy->max_width && width > policy->max_width)) return false;
+    }
+    if (policy->orientation) {
+        if (!isfinite(height) || height <= 0 || width == height) return false;
+        enum declarative_display_orientation orientation = width > height ? DECLARATIVE_DISPLAY_LANDSCAPE
+                                                                         : DECLARATIVE_DISPLAY_PORTRAIT;
+        if (policy->orientation != orientation) return false;
+    }
+    return true;
+}
+
 static bool declarative_space_policy_matches(const struct declarative_space_policy *policy,
                                              const struct declarative_space_target *target)
 {
@@ -200,6 +222,12 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
 
     if (native) {
         declarative_space_set_native(out, native->config, DECLARATIVE_SETTING_NATIVE_GLOBAL);
+        for (size_t i = 0; i < native->display_count; ++i) {
+            const struct declarative_display_policy *policy = &native->displays[i];
+            if (declarative_display_policy_matches(policy, target->display)) {
+                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_DISPLAY);
+            }
+        }
         for (size_t i = 0; i < policy_count; ++i) {
             const struct declarative_space_policy *policy = &policies[i];
             if (declarative_space_policy_matches(policy, target)) {

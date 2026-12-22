@@ -513,6 +513,105 @@ static void declarative_reload_set_ownership(void)
     };
 }
 
+TEST_FUNC(declarative_display_policies_recompute_after_space_moves_and_reload,
+{
+    const char initial[] = "{\"version\":2,\"config\":{\"layout\":\"bsp\",\"window_gap\":5},"
+        "\"displays\":[{\"match\":{\"uuid\":\"display-a\"},\"settings\":{\"layout\":\"stack\",\"window_gap\":12,\"top_padding\":22}},"
+        "{\"match\":{\"uuid\":\"display-b\",\"name\":\"Desk Display\",\"min_width\":1500,\"orientation\":\"landscape\"},"
+        "\"settings\":{\"layout\":\"bsp\",\"window_gap\":15}}],"
+        "\"spaces\":[{\"match\":{\"uuid\":\"space-11\"},\"settings\":{\"top_padding\":30}}],"
+        "\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":{\"uuid\":\"space-11\"},\"settings\":{\"top_padding\":40}}]}]}";
+    struct declarative_reload_fixture fixture = {
+        .initial_json = initial, .json = "{\"version\":1,\"config\":{\"window_gap\":6}}",
+        .path = "/tmp/display-policies.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    struct view *moving = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *staying = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    struct view *system = table_find(&g_space_manager.view, &(uint64_t) { 21 });
+    TEST_CHECK(moving->layout, VIEW_STACK);
+    TEST_CHECK(moving->window_gap, 12);
+    TEST_CHECK(moving->top_padding, 30);
+    TEST_CHECK(staying->top_padding, 22);
+    TEST_CHECK(system->layout, VIEW_FLOAT);
+    TEST_CHECK(system->window_gap, 0);
+
+    declarative_reload_test_set_message_ops(&ops);
+    struct declarative_mode_worker_context mode = { .name = "work", .activate = true };
+    TEST_CHECK(declarative_mode_run(&mode), true);
+    TEST_CHECK(mode.result, true);
+    /* Activation queues reconciliation; drain it before changing the fixture. */
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(moving->top_padding, 40);
+    moving->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_SPACE, .value.integer = 50
+    };
+
+    const uint64_t first[] = { 12 }, second[] = { 11, 21 };
+    fixture.topology_ops.display_facts = declarative_topology_test_display_facts;
+    fixture.topology_ops.copy_display_name = declarative_topology_test_display_name;
+    for (size_t i = 0; i < 2; ++i) {
+        CFRelease(fixture.topology.topology[i]);
+        fixture.topology.topology[i] = declarative_topology_test_topology(CFSTR("display-a"), first, 1,
+                                                                          CFSTR("display-b"), second, 2);
+        fixture.topology.active_sid[i] = 12;
+        fixture.topology.display_facts[i][1].logical_size = CGSizeMake(1600, 900);
+        fixture.topology.display_names[i][1] = CFSTR("Desk Display");
+    }
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(moving->layout, VIEW_BSP);
+    TEST_CHECK(moving->window_gap, 15);
+    TEST_CHECK(moving->top_padding, 50);
+    TEST_CHECK(staying->layout, VIEW_STACK);
+    TEST_CHECK(staying->window_gap, 12);
+    TEST_CHECK(system->layout, VIEW_FLOAT);
+    TEST_CHECK(system->window_gap, 0);
+
+    /* Same display UUID and Desktop, but a reconnected display ID and new geometry. */
+    fixture.topology.replacement_display_b_did = 3;
+    for (size_t i = 0; i < 2; ++i) {
+        fixture.topology.active_displays[i][1] = 3;
+        fixture.topology.display_facts[i][1].logical_size = CGSizeMake(900, 1600);
+    }
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(moving->window_gap, 5);
+    TEST_CHECK(moving->top_padding, 50);
+    TEST_CHECK(staying->window_gap, 12);
+
+    for (size_t i = 0; i < 2; ++i) {
+        fixture.topology.display_facts[i][1].logical_size = CGSizeMake(1600, 900);
+        fixture.topology.display_names[i][1] = NULL;
+    }
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(moving->window_gap, 5);
+
+    /* A fresh name snapshot queues a recheck from outside the worker. */
+    for (size_t i = 0; i < 2; ++i) fixture.topology.display_names[i][1] = CFSTR("Desk Display");
+    declarative_configuration_request_display_reconcile();
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(moving->window_gap, 15);
+
+    FILE *response = tmpfile();
+    TEST_CHECK(response != NULL, true);
+    if (response) {
+        TEST_CHECK(declarative_reload_run(&ops, response), true);
+        fclose(response);
+    }
+    TEST_CHECK(moving->layout, VIEW_FLOAT);
+    TEST_CHECK(moving->window_gap, 6);
+    TEST_CHECK(moving->top_padding, 0);
+    TEST_CHECK(moving->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].present, false);
+    TEST_CHECK(staying->window_gap, 6);
+    TEST_CHECK(system->layout, VIEW_FLOAT);
+    TEST_CHECK(system->window_gap, 0);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
 TEST_FUNC(declarative_reconcile_omits_floating_windows_from_published_management,
 {
     static const char candidate_json[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\"},\"rules\":[]}";

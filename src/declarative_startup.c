@@ -168,7 +168,10 @@ struct declarative_space_defaults declarative_startup_view_defaults(const struct
 
 static struct declarative_topology_bounds_config declarative_startup_topology_bounds_config(const struct declarative_config_model *model)
 {
-    struct declarative_topology_bounds_config result = { .external_bar_mode = EXTERNAL_BAR_OFF };
+    struct declarative_topology_bounds_config result = {
+        .external_bar_mode = EXTERNAL_BAR_OFF,
+        .capture_display_facts = model && model->display_count != 0
+    };
     if (model && model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].present) {
         const struct declarative_external_bar *external_bar =
             &model->config[DECLARATIVE_CONFIG_EXTERNAL_BAR].external_bar;
@@ -192,14 +195,14 @@ bool declarative_startup_prepare_runtime(struct declarative_startup_state *state
     struct declarative_topology topology = {0};
     struct declarative_detached_view_table views = {0};
     bool wait_for_topology = declarative_config_needs_live_space_topology(state->model);
-    bool has_slot = declarative_config_has_last_space_selector(state->model);
+    bool confirm_topology = declarative_config_needs_topology_confirmation(state->model);
     for (unsigned attempt = 0; ; ++attempt) {
         enum declarative_topology_result capture = ops ? declarative_topology_capture_result(ops, &topology)
             : declarative_topology_capture_system_result(&bounds_config, &topology);
         if (capture == DECLARATIVE_TOPOLOGY_OK) {
             if (!declarative_detached_view_table_prepare(&topology, defaults, &views)) {
                 capture = DECLARATIVE_TOPOLOGY_RESOURCE;
-            } else if (has_slot) {
+            } else if (confirm_topology) {
                 struct declarative_topology confirmation = {0};
                 capture = ops ? declarative_topology_capture_result(ops, &confirmation)
                     : declarative_topology_capture_system_result(&bounds_config, &confirmation);

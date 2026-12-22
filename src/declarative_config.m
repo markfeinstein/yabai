@@ -111,7 +111,7 @@ static void source_position_bytes(const uint8_t *bytes, size_t length, size_t at
 }
 
 struct numeric_offsets {
-    size_t space_count, mode_count, policy_count, rule_count;
+    size_t display_count, space_count, mode_count, policy_count, rule_count;
     size_t version;
     size_t config[DECLARATIVE_CONFIG_COUNT];
     size_t external_bar[2];
@@ -124,10 +124,14 @@ static size_t *numeric_space_offsets(struct numeric_offsets *offsets, size_t ind
     if (!offsets || index >= offsets->policy_count) return NULL;
     return numeric_policy_slots(offsets) + index * (DECLARATIVE_CONFIG_COUNT + 1);
 }
+static size_t *numeric_display_slots(struct numeric_offsets *offsets)
+{
+    return numeric_policy_slots(offsets) + offsets->policy_count * (DECLARATIVE_CONFIG_COUNT + 1);
+}
 static size_t *numeric_rule_offsets(struct numeric_offsets *offsets, size_t index)
 {
     if (!offsets || index >= offsets->rule_count) return NULL;
-    return numeric_policy_slots(offsets) + offsets->policy_count * (DECLARATIVE_CONFIG_COUNT + 1) + index * 8;
+    return numeric_display_slots(offsets) + offsets->display_count * (DECLARATIVE_CONFIG_COUNT + 2) + index * 8;
 }
 
 struct structural_parser
@@ -336,7 +340,8 @@ static bool schema_known_key(const uint8_t *key, size_t length) {
                                   "keyboard", "enabled", "bindings", "capture_unbound", "timeout_ms", "key", "keycode",
                                   "modifiers", "repeat", "cases", "application", "bundle_id", "disposition",
                                   "action", "transition", "type", "direction", "robust", "handle", "dx", "dy",
-                                  "delta", "degrees", "layout", "label", "arguments"};
+                                  "delta", "degrees", "layout", "label", "arguments",
+                                  "displays", "builtin", "main", "min_width", "max_width", "orientation"};
     for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
         if (strlen(fixed[i]) == length && !memcmp(key, fixed[i], length))
             return true;
@@ -457,6 +462,15 @@ static bool parse_array(struct structural_parser *p, const char *path) {
         return structural_fail(p, p->p, path, "expected comma or array end");
     }
 }
+static size_t *numeric_policy_setting_offset(size_t *settings, const char *tail)
+{
+    static const char prefix[] = "settings.";
+    if (strncmp(tail, prefix, sizeof(prefix) - 1)) return NULL;
+    const char *name = tail + sizeof(prefix) - 1;
+    int id = declarative_config_id_for_name(name, strlen(name));
+    return id >= 0 && declarative_config_descriptors[id].kind == DECLARATIVE_VALUE_INT ? &settings[id] : NULL;
+}
+
 static size_t *numeric_offset_for_path(struct numeric_offsets *offsets, const char *path) {
     if (!offsets || !path)
         return NULL;
@@ -479,6 +493,14 @@ static size_t *numeric_offset_for_path(struct numeric_offsets *offsets, const ch
     }
     size_t index = 0;
     int consumed = 0;
+    if (sscanf(path, "$.displays[%zu].%n", &index, &consumed) == 1 && consumed > 0 && index < offsets->display_count) {
+        const char *tail = path + consumed;
+        size_t *display = numeric_display_slots(offsets) + index * (DECLARATIVE_CONFIG_COUNT + 2);
+        if (!strcmp(tail, "match.min_width")) return &display[0];
+        if (!strcmp(tail, "match.max_width")) return &display[1];
+        return numeric_policy_setting_offset(display + 2, tail);
+    }
+    consumed = 0;
     if (sscanf(path, "$.spaces[%zu].%n", &index, &consumed) == 1 && consumed > 0 && index < offsets->space_count) {
         const char *tail = path + consumed;
         size_t *space = numeric_space_offsets(offsets, index);
@@ -486,14 +508,7 @@ static size_t *numeric_offset_for_path(struct numeric_offsets *offsets, const ch
             return NULL;
         if (!strcmp(tail, "match.index"))
             return &space[0];
-        static const char settings_prefix[] = "settings.";
-        if (!strncmp(tail, settings_prefix, sizeof(settings_prefix) - 1)) {
-            const char *name = tail + sizeof(settings_prefix) - 1;
-            int id = declarative_config_id_for_name(name, strlen(name));
-            if (id >= 0 && declarative_config_descriptors[id].kind == DECLARATIVE_VALUE_INT)
-                return &space[1 + id];
-        }
-        return NULL;
+        return numeric_policy_setting_offset(space + 1, tail);
     }
     size_t mode = 0;
     consumed = 0;
@@ -509,14 +524,7 @@ static size_t *numeric_offset_for_path(struct numeric_offsets *offsets, const ch
         const char *tail = path + consumed;
         if (!strcmp(tail, "match.index"))
             return &space[0];
-        static const char settings_prefix[] = "settings.";
-        if (!strncmp(tail, settings_prefix, sizeof(settings_prefix) - 1)) {
-            const char *name = tail + sizeof(settings_prefix) - 1;
-            int id = declarative_config_id_for_name(name, strlen(name));
-            if (id >= 0 && declarative_config_descriptors[id].kind == DECLARATIVE_VALUE_INT)
-                return &space[1 + id];
-        }
-        return NULL;
+        return numeric_policy_setting_offset(space + 1, tail);
     }
     consumed = 0;
     if (sscanf(path, "$.rules[%zu].effects.%n", &index, &consumed) == 1 && consumed > 0 &&
@@ -737,10 +745,13 @@ static bool checked_size_mul(size_t a, size_t b, size_t *out) {
 }
 static struct numeric_offsets *numeric_offsets_create(id root, const uint8_t *source, size_t length,
                                                       struct declarative_error *error) {
-    size_t spaces = 0, modes = 0, policies = 0, rules = 0;
+    size_t displays = 0, spaces = 0, modes = 0, policies = 0, rules = 0;
     NSArray *mode_array = nil;
     if ([root isKindOfClass:[NSDictionary class]]) {
-        id value = root[@"spaces"];
+        id value = root[@"displays"];
+        if ([value isKindOfClass:[NSArray class]] && [value count] <= DECLARATIVE_CONFIG_MAX_DISPLAYS)
+            displays = [value count];
+        value = root[@"spaces"];
         if ([value isKindOfClass:[NSArray class]]) {
             spaces = [value count];
             if (spaces > DECLARATIVE_CONFIG_MAX_SPACES) {
@@ -787,11 +798,13 @@ static struct numeric_offsets *numeric_offsets_create(id root, const uint8_t *so
     size_t policy_slots;
     if (!checked_size_mul(policies, DECLARATIVE_CONFIG_COUNT + 1, &policy_slots))
         goto overflow;
-    size_t rule_slots;
-    if (!checked_size_mul(rules, 8, &rule_slots))
+    size_t display_slots, rule_slots;
+    if (!checked_size_mul(displays, DECLARATIVE_CONFIG_COUNT + 2, &display_slots) ||
+        !checked_size_mul(rules, 8, &rule_slots))
         goto overflow;
     size_t slot_count;
     if (!checked_size_add(prefix_slots, policy_slots, &slot_count) ||
+        !checked_size_add(slot_count, display_slots, &slot_count) ||
         !checked_size_add(slot_count, rule_slots, &slot_count))
         goto overflow;
     size_t slot_bytes, bytes;
@@ -803,6 +816,7 @@ static struct numeric_offsets *numeric_offsets_create(id root, const uint8_t *so
         set_error(error, DECLARATIVE_ERROR_ALLOCATION, 0, 0, "$", "allocation failed");
         return NULL;
     }
+    offsets->display_count = displays;
     offsets->space_count = spaces;
     offsets->mode_count = modes;
     offsets->policy_count = policies;
@@ -2291,6 +2305,88 @@ static bool convert_rules(struct model_builder *b, id object) {
     }
     return true;
 }
+static bool convert_display_match(struct model_builder *b, id object, struct declarative_display_policy *policy,
+                                  const char *base)
+{
+    if (![object isKindOfClass:[NSDictionary class]] || ![object count])
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "display match must be a nonempty object");
+    NSDictionary *match = object;
+    for (NSString *key in match) {
+        char path[192];
+        id value = match[key];
+        if ([key isEqualToString:@"builtin"] || [key isEqualToString:@"main"]) {
+            json_path_format(path, sizeof(path), "%s.%s", base, [key UTF8String]);
+            if (CFGetTypeID((CFTypeRef) value) != CFBooleanGetTypeID())
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "display selector must be boolean");
+            enum declarative_display_boolean *out = [key isEqualToString:@"builtin"] ? &policy->builtin : &policy->main;
+            *out = [value boolValue] ? DECLARATIVE_DISPLAY_YES : DECLARATIVE_DISPLAY_NO;
+        } else if ([key isEqualToString:@"uuid"] || [key isEqualToString:@"name"]) {
+            json_path_format(path, sizeof(path), "%s.%s", base, [key UTF8String]);
+            char **out = [key isEqualToString:@"uuid"] ? &policy->uuid : &policy->name;
+            *out = model_string(b, value, DECLARATIVE_CONFIG_MAX_STRING_BYTES, true);
+            if (!*out)
+                return b->error && b->error->stage == DECLARATIVE_ERROR_ALLOCATION
+                     ? false : builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "display selector must be a nonempty string");
+        } else if ([key isEqualToString:@"min_width"] || [key isEqualToString:@"max_width"]) {
+            json_path_format(path, sizeof(path), "%s.%s", base, [key UTF8String]);
+            int *out = [key isEqualToString:@"min_width"] ? &policy->min_width : &policy->max_width;
+            if (!builder_number_to_int(b, value, path, 1, INT_MAX, out))
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "display width must be a positive integer");
+        } else if ([key isEqualToString:@"orientation"]) {
+            static const struct enum_mapping orientations[] = {
+                { "landscape", DECLARATIVE_DISPLAY_LANDSCAPE }, { "portrait", DECLARATIVE_DISPLAY_PORTRAIT }
+            };
+            int orientation = enum_mapped_value(value, orientations, array_count(orientations));
+            if (orientation < 0) {
+                json_path_format(path, sizeof(path), "%s.orientation", base);
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "display orientation must be landscape or portrait");
+            }
+            policy->orientation = orientation;
+        } else {
+            json_path_format(path, sizeof(path), "%s.<unknown>", base);
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "unknown display matcher field");
+        }
+    }
+    if (policy->max_width && policy->min_width > policy->max_width) {
+        char path[192];
+        json_path_format(path, sizeof(path), "%s.max_width", base);
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "max_width must be at least min_width");
+    }
+    return true;
+}
+
+static bool convert_displays(struct model_builder *b, id list)
+{
+    if (![list isKindOfClass:[NSArray class]])
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.displays", "expected displays array");
+    size_t count = [list count];
+    if (count > DECLARATIVE_CONFIG_MAX_DISPLAYS)
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.displays", "display policy limit exceeded");
+    if (!count) return true;
+    struct declarative_display_policy *policies = model_alloc(b, count * sizeof(*policies));
+    if (!policies) return false;
+    b->model->displays = policies;
+    b->model->display_count = count;
+    for (size_t i = 0; i < count; ++i) {
+        char base[128], path[160];
+        json_path_format(base, sizeof(base), "$.displays[%zu]", i);
+        id item = list[i];
+        if (![item isKindOfClass:[NSDictionary class]])
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "expected display policy object");
+        for (NSString *key in item) {
+            if (![key isEqualToString:@"match"] && ![key isEqualToString:@"settings"]) {
+                json_path_format(path, sizeof(path), "%s.<unknown>", base);
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "unknown display policy field");
+            }
+        }
+        json_path_format(path, sizeof(path), "%s.match", base);
+        if (!convert_display_match(b, item[@"match"], &policies[i], path)) return false;
+        json_path_format(path, sizeof(path), "%s.settings", base);
+        if (!convert_config_object(b, item[@"settings"], policies[i].settings, true, path)) return false;
+    }
+    return true;
+}
+
 static bool convert_spaces(struct model_builder *b, id object, struct declarative_space_policy **out, size_t *out_count,
                            const char *array_path, bool allow_empty_scaffold) {
     if (![object isKindOfClass:[NSArray class]])
@@ -2394,7 +2490,7 @@ static bool convert_root(id root, struct model_builder *b) {
     for (NSString *k in d)
         if (!([k isEqualToString:@"version"] || [k isEqualToString:@"config"] || [k isEqualToString:@"spaces"] ||
               [k isEqualToString:@"modes"] || [k isEqualToString:@"active_mode"] || [k isEqualToString:@"rules"] ||
-              [k isEqualToString:@"keyboard"]))
+              [k isEqualToString:@"keyboard"] || [k isEqualToString:@"displays"]))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.<unknown>", "unknown top-level field");
     int version;
     if (!d[@"version"])
@@ -2409,6 +2505,7 @@ static bool convert_root(id root, struct model_builder *b) {
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.keyboard", "field requires version 3");
     if (d[@"config"] && !convert_config_object(b, d[@"config"], b->model->config, false, "$.config"))
         return false;
+    if (d[@"displays"] && !convert_displays(b, d[@"displays"])) return false;
     size_t total = 0;
     if (d[@"spaces"]) {
         if (![d[@"spaces"] isKindOfClass:[NSArray class]])
@@ -2530,9 +2627,14 @@ bool declarative_config_has_last_space_selector(const struct declarative_config_
     return false;
 }
 
+bool declarative_config_needs_topology_confirmation(const struct declarative_config_model *model)
+{
+    return model && (model->display_count || declarative_config_has_last_space_selector(model));
+}
+
 bool declarative_config_needs_live_space_topology(const struct declarative_config_model *model)
 {
-    if (declarative_config_has_last_space_selector(model)) return true;
+    if (declarative_config_needs_topology_confirmation(model)) return true;
     for (size_t i = 0; model && i < model->rule_count; ++i) {
         if (model->rules[i].space_uuid) return true;
     }
@@ -2543,6 +2645,13 @@ void declarative_config_destroy(struct declarative_config_model *m) {
     if (!m)
         return;
     void (*release)(void *) = m->allocator_free ? m->allocator_free : default_model_free;
+    if (m->displays) {
+        for (size_t i = 0; i < m->display_count; ++i) {
+            release(m->displays[i].uuid);
+            release(m->displays[i].name);
+        }
+        release(m->displays);
+    }
     destroy_spaces(m->spaces, m->space_count, release);
     if (m->modes)
         for (size_t i = 0; i < m->mode_count; ++i) {

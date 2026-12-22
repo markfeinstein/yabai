@@ -13,12 +13,20 @@
 #include "declarative_space_identity.h"
 #include "view.h"
 
+struct declarative_display_facts
+{
+    enum declarative_display_boolean builtin, main;
+    CGSize logical_size; /* full display, not tiling bounds; zero denotes an unknown dimension */
+};
+
 struct declarative_topology_display
 {
     uint32_t did;
     char *uuid;
     CGRect bounds;
     int managed_ordinal;
+    char *name;
+    struct declarative_display_facts facts;
 };
 
 struct declarative_topology_space
@@ -47,6 +55,7 @@ struct declarative_topology_bounds_config
     int external_bar_mode;
     int external_bar_top_padding;
     int external_bar_bottom_padding;
+    bool capture_display_facts;
 };
 
 enum declarative_topology_result
@@ -69,6 +78,8 @@ struct declarative_topology_capture_ops
     CFStringRef (*copy_space_uuid)(uint64_t sid, void *context);
     bool (*space_kind)(uint64_t sid, int *kind, void *context);
     void *context;
+    struct declarative_display_facts (*display_facts)(uint32_t did, void *context);
+    CFStringRef (*copy_display_name)(uint32_t did, CFStringRef uuid, void *context);
 };
 
 struct declarative_detached_view_table

@@ -40,6 +40,46 @@ TEST_FUNC(display_identity_treats_null_and_nonmatching_ids_as_unresolved,
     [screen release];
 });
 
+static CFMutableDictionaryRef display_name_test_snapshot(uint32_t did, CFStringRef uuid, CFStringRef name)
+{
+    CFMutableDictionaryRef snapshot = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    const void *values[] = { uuid, name };
+    CFArrayRef entry = CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks);
+    CFDictionarySetValue(snapshot, (void *)(uintptr_t) did, entry);
+    CFRelease(entry);
+    return snapshot;
+}
+
+TEST_FUNC(display_name_cache_rejects_reused_ids_and_stale_observations,
+{
+    CFMutableDictionaryRef saved = display_names;
+    uint64_t revision = display_names_revision;
+    display_names = NULL;
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), true);
+    CFStringRef name = display_copy_localized_name(42, CFSTR("display-a"));
+    TEST_CHECK(name && CFEqual(name, CFSTR("Panel A")), true);
+    if (name) CFRelease(name);
+    name = display_copy_localized_name(42, CFSTR("DISPLAY-B"));
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    name = display_copy_localized_name(43, CFSTR("DISPLAY-A"));
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+
+    display_names_invalidate(42);
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-A"), CFSTR("Panel A")), revision), false);
+    name = display_copy_localized_name(42, CFSTR("DISPLAY-A"));
+    TEST_CHECK(name == NULL, true);
+    if (name) CFRelease(name);
+    TEST_CHECK(display_names_replace(display_name_test_snapshot(42, CFSTR("DISPLAY-B"), CFSTR("Panel B")), revision + 1), true);
+    name = display_copy_localized_name(42, CFSTR("DISPLAY-B"));
+    TEST_CHECK(name && CFEqual(name, CFSTR("Panel B")), true);
+    if (name) CFRelease(name);
+    if (display_names) CFRelease(display_names);
+    display_names = saved;
+    display_names_revision = revision;
+});
+
 struct display_visible_frame_fixture
 {
     CGRect bounds;

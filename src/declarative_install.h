@@ -43,6 +43,7 @@ bool declarative_configuration_reconcile_event(uint64_t reservation_token);
 void declarative_configuration_reconcile_cancel(uint64_t reservation_token);
 void declarative_configuration_reconcile_shutdown(void);
 void declarative_configuration_request_reconcile(void);
+void declarative_configuration_request_display_reconcile(void);
 
 #ifdef TESTS
 struct declarative_topology_bounds_config;

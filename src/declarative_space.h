@@ -14,6 +14,7 @@
 #include "misc/hashtable.h"
 
 struct bucket;
+struct declarative_topology_display;
 struct table;
 struct view;
 struct window;
@@ -73,6 +74,7 @@ struct declarative_space_target
     struct declarative_space_identity identity;
     bool imperative_layout_target;
     bool is_last_desktop;
+    const struct declarative_topology_display *display; /* borrowed for policy resolution */
 };
 
 /* Immutable Mission Control topology captured for the same event turn. */
@@ -83,6 +85,7 @@ struct declarative_space_topology_entry
     const char *uuid;
     bool is_user_space;
     struct declarative_space_identity identity;
+    const struct declarative_topology_display *display; /* borrowed from the captured topology */
 };
 
 struct declarative_space_table_contract

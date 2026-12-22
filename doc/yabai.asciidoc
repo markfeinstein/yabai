@@ -127,13 +127,14 @@ The reader opens the selected path once with `O_RDONLY | O_CLOEXEC | O_NONBLOCK`
 
 Raw NUL bytes, malformed UTF-8, a BOM away from byte zero, UTF-16 or UTF-32 input, unpaired Unicode surrogates, and decoded U+0000 in any key or string are rejected. Decoded object keys must be unique within their object. Unknown keys and `null` are rejected. Diagnostic JSON paths use known schema names, array indices and fixed placeholders; unknown or duplicate key text is not repeated.
 
-Version 1 remains compatible and accepts exactly `version`, `config`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. `version` is required and must have the mathematical integer value 1, 2 or 3; `modes` and `active_mode` are rejected in version 1, and `keyboard` is rejected before version 3. All other fields shown here are optional:
+Version 1 accepts `version`, `config`, `displays`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. `version` is required and must have the mathematical integer value 1, 2 or 3; `modes` and `active_mode` are rejected in version 1, and `keyboard` is rejected before version 3. All other fields shown here are optional:
 
 [source,json]
 ----
 {
   "version": 3,
   "config": {},
+  "displays": [],
   "spaces": [],
   "modes": [
     { "name": "work", "spaces": [] }
@@ -160,6 +161,7 @@ Parser and copied-model limits are:
 * authored file: 1 MiB, including comments and a BOM;
 * nesting depth: 64 containers;
 * members in one object: 256;
+* display policies: 1,024;
 * base and mode Space policies: 1,024 total;
 * named Space-policy modes: 64;
 * keyboard input modes: 32;
@@ -168,7 +170,7 @@ Parser and copied-model limits are:
 * native actions per binding case: 16;
 * native rules: 1,024;
 * decoded key: 128 UTF-8 bytes;
-* Space UUID, rule label or scratchpad: 1,024 UTF-8 bytes;
+* display UUID or name, Space UUID, rule label or scratchpad: 1,024 UTF-8 bytes;
 * regular expression: 4,096 UTF-8 bytes;
 * path: `PATH_MAX - 1` UTF-8 bytes;
 * copied native model: 8 MiB. This budget does not include Foundation parser overhead;
@@ -226,6 +228,35 @@ Numeric fields are:
 
 The native `window_shadow`, `window_opacity`, `window_opacity_duration`, `active_window_opacity` and `normal_window_opacity` settings use the scripting addition when yabai applies them to windows. The scripting addition requires partial SIP disablement. Other native settings do not gain that requirement merely by being stored in JSONC; `window_animation_duration` has the separate Screen Recording and SIP preflight described above.
 
+Display policy
+~~~~~~~~~~~~~~
+
+The optional top-level `displays` array applies Space settings to ordinary user Desktops on matching displays. Each entry must contain exactly a nonempty `match` object and a nonempty `settings` object. It accepts the same setting names, types and ranges as a Space policy below, but does not accept `scaffold` or global-only settings.
+
+All selectors in an entry must match the display containing the Desktop:
+
+* `builtin`: `true` for a built-in display, `false` for a non-built-in display;
+* `main`: `true` for the primary display in macOS, `false` for another display; this is not the focused display;
+* `uuid`: exact, case-sensitive display UUID, as reported by `yabai -m query --displays`;
+* `name`: exact, case-sensitive localized display name reported by macOS, not a yabai label;
+* `min_width`, `max_width`: inclusive limits on full logical width in display points, before any Dock, menu bar, or padding deductions; each is an integer in `1...INT_MAX`, and `min_width` must not exceed `max_width`;
+* `orientation`: `landscape` if wider than tall, `portrait` if taller than wide; a square display matches neither.
+
+[source,json]
+----
+{
+  "version": 1,
+  "config": { "layout": "bsp", "window_gap": 10 },
+  "displays": [
+    { "match": { "builtin": true }, "settings": { "window_gap": 4 } },
+    { "match": { "builtin": false, "min_width": 1800, "orientation": "landscape" },
+      "settings": { "window_gap": 16, "left_padding": 20, "right_padding": 20 } }
+  ]
+}
+----
+
+Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for `false` selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native-fullscreen Spaces are not affected.
+
 Space policy
 ~~~~~~~~~~~~
 
@@ -238,7 +269,7 @@ Yabai evaluates Space entries in file order and resolves each setting separately
 Effective precedence is:
 
 ----
-built-in < native global < native Space < runtime global < runtime Space
+built-in < native global < native display < native Space < selected mode < runtime global < runtime Space
 ----
 
 A successful imperative `config` command owns the field at its runtime layer. Runtime ownership survives topology reconciliation, Space remapping, mode activation and mode deactivation, then clears only after a successful JSONC reload. When an installed policy has a scaffold, successful imperative global or scoped layout changes request coalesced reconciliation so a BSP scaffold is restored after a stack-to-BSP transition without changing inventory or runtime ownership. `space --layout` uses runtime Space ownership. For `window_focus_fallback`, this means `yabai -m config window_focus_fallback recent` overrides the native value until a successful reload clears runtime ownership and reapplies the native candidate; omitting it from that candidate restores the built-in `off` value. Imperative `space --padding`, `space --gap` and their toggles do not create declarative ownership; a later native reconciliation may overwrite their numeric result.
@@ -741,7 +772,7 @@ Space Settings
     Proportion of usable width assigned when the selected Space contains exactly one managed window. The result is centered horizontally and then limited by `single_window_max_width` when that ceiling is positive. A value of 1 preserves full proportional width.
 
 *split_ratio* ['<SPLIT_RATIO_SEL>']::
-    Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right-side subdivision remains `0.5`. Native and imperative values follow `built-in < native global < native Space < runtime global < runtime Space`, and runtime ownership clears on the next successful native reload like other Space settings.
+    Set the default ratio for new BSP splits on the selected Space. Existing ordinary BSP node ratios are not rewritten. A managed scaffold uses the effective Space ratio for its root split; with three primaries, the right-side subdivision remains `0.5`. Native and imperative values follow the Space policy precedence above, and runtime ownership clears on the next successful native reload like other Space settings.
 
 *auto_balance* ['<BOOL_SEL>|x-axis|y-axis']::
     Balance the window tree upon change, so that all windows occupy an equally sized area. (default: on)

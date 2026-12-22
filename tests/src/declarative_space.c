@@ -52,6 +52,80 @@ TEST_FUNC(declarative_space_resolver_is_fieldwise_and_mode_explicit,
     TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer, 5);
 })
 
+TEST_FUNC(declarative_display_policies_match_all_facts_and_overlay_each_field,
+{
+    const char json[] = "{\"version\":1,\"config\":{\"window_gap\":7},\"displays\":["
+        "{\"match\":{\"builtin\":false},\"settings\":{\"window_gap\":12,\"top_padding\":22}},"
+        "{\"match\":{\"builtin\":false,\"main\":true,\"uuid\":\"DISPLAY-A\",\"name\":\"Wide Panel\","
+        "\"min_width\":1250,\"max_width\":1400,\"orientation\":\"landscape\"},"
+        "\"settings\":{\"window_gap\":14,\"left_padding\":9}},"
+        "{\"match\":{\"builtin\":true},\"settings\":{\"window_gap\":18}},"
+        "{\"match\":{\"main\":false,\"orientation\":\"portrait\"},\"settings\":{\"window_gap\":20}}]}";
+    struct declarative_config_model *model = NULL;
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *) json, strlen(json), "display-policies.jsonc", &model, NULL), true);
+    if (!model) return false;
+    struct view view = { .sid = 91 };
+    struct declarative_space_defaults defaults = declarative_space_test_defaults();
+    struct declarative_topology_display display = { .uuid = "DISPLAY-A", .name = "Wide Panel" };
+    struct declarative_space_target target = {
+        .view = &view, .sid = 91, .index = 1, .uuid = "SPACE-A", .is_user_space = true, .display = &display
+    };
+    struct {
+        enum declarative_display_boolean builtin, main;
+        double width, height;
+        char *uuid, *name;
+        int gap, top, left;
+    } cases[] = {
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 900, "DISPLAY-A", "Wide Panel", 14, 22, 9 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1400, 900, "DISPLAY-A", "Wide Panel", 14, 22, 9 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1249, 900, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1401, 900, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 1250, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 0, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 0, 900, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 900, "DISPLAY-A", NULL, 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 900, "DISPLAY-A", "wide panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_YES, 1250, 900, "display-a", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_UNKNOWN, DECLARATIVE_DISPLAY_YES, 1250, 900, "DISPLAY-A", "Wide Panel", 7, 1, 3 },
+        { DECLARATIVE_DISPLAY_YES, DECLARATIVE_DISPLAY_YES, 1250, 900, "DISPLAY-A", "Wide Panel", 18, 1, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_UNKNOWN, 900, 1250, "DISPLAY-A", "Wide Panel", 12, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_NO, 900, 1250, "DISPLAY-A", "Wide Panel", 20, 22, 3 },
+        { DECLARATIVE_DISPLAY_NO, DECLARATIVE_DISPLAY_NO, 900, 900, "DISPLAY-A", "Wide Panel", 12, 22, 3 }
+    };
+    struct declarative_space_effective effective = {0};
+    for (size_t i = 0; i < array_count(cases); ++i) {
+        display.facts = (struct declarative_display_facts) {
+            .builtin = cases[i].builtin, .main = cases[i].main,
+            .logical_size = CGSizeMake(cases[i].width, cases[i].height)
+        };
+        display.uuid = cases[i].uuid;
+        display.name = cases[i].name;
+        TEST_CHECK(declarative_space_resolve_policy(model, NULL, &defaults, &target,
+                                                    DECLARATIVE_SPACE_PRESERVE_RUNTIME, &effective), true);
+        TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer, cases[i].gap);
+        TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].source,
+                   cases[i].gap == 7 ? DECLARATIVE_SETTING_NATIVE_GLOBAL : DECLARATIVE_SETTING_NATIVE_DISPLAY);
+        TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer, cases[i].top);
+        TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_LEFT_PADDING].value.integer, cases[i].left);
+    }
+    struct declarative_runtime_state runtime = {0};
+    runtime.global[DECLARATIVE_CONFIG_WINDOW_GAP] = (struct declarative_runtime_cell) {
+        .present = true, .source = DECLARATIVE_SETTING_RUNTIME_GLOBAL, .value.integer = 40
+    };
+    TEST_CHECK(declarative_space_resolve_policy(model, &runtime, &defaults, &target,
+                                                DECLARATIVE_SPACE_PRESERVE_RUNTIME, &effective), true);
+    TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer, 40);
+    TEST_CHECK(declarative_space_resolve_policy(model, &runtime, &defaults, &target,
+                                                DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD, &effective), true);
+    TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer, 12);
+
+    target.display = NULL;
+    TEST_CHECK(declarative_space_resolve_policy(model, NULL, &defaults, &target,
+                                                DECLARATIVE_SPACE_PRESERVE_RUNTIME, &effective), true);
+    TEST_CHECK(effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer, 7);
+    declarative_config_destroy(model);
+})
+
 TEST_FUNC(declarative_space_index_policy_is_dormant_until_target_appears,
 {
     struct declarative_space_defaults defaults = declarative_space_test_defaults();

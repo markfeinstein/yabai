@@ -507,7 +507,9 @@ enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)
 
 bool display_manager_observe(void)
 {
-    return CGDisplayRegisterReconfigurationCallback(display_handler, NULL) == kCGErrorSuccess;
+    if (CGDisplayRegisterReconfigurationCallback(display_handler, NULL) != kCGErrorSuccess) return false;
+    display_names_observe();
+    return true;
 }
 
 bool display_manager_begin(struct display_manager *dm)

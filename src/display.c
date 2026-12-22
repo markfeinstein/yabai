@@ -6,10 +6,107 @@ static CGRect display_bounds_platform_visible_frame(uint32_t did);
 
 #include <inttypes.h>
 
+/* NSScreen is sampled only on the main thread. Workers retain CF strings from
+ * the snapshot, checking both the current display ID and UUID for reuse. */
+static pthread_mutex_t display_names_lock = PTHREAD_MUTEX_INITIALIZER;
+static CFMutableDictionaryRef display_names;
+static uint64_t display_names_revision;
+
+CF_RETURNS_RETAINED CFStringRef display_copy_localized_name(uint32_t did, CFStringRef uuid)
+{
+    if (!did || !uuid) return NULL;
+    CFStringRef result = NULL;
+    pthread_mutex_lock(&display_names_lock);
+    CFArrayRef entry = display_names ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
+    if (entry && CFStringCompare(CFArrayGetValueAtIndex(entry, 0), uuid, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+        result = CFRetain(CFArrayGetValueAtIndex(entry, 1));
+    }
+    pthread_mutex_unlock(&display_names_lock);
+    return result;
+}
+
+/* Takes ownership even if a connection change made the snapshot obsolete. */
+static bool display_names_replace(CFMutableDictionaryRef names, uint64_t revision)
+{
+    pthread_mutex_lock(&display_names_lock);
+    bool current = revision == display_names_revision;
+    if (current) {
+        CFMutableDictionaryRef retired = display_names;
+        display_names = names;
+        names = retired;
+    }
+    pthread_mutex_unlock(&display_names_lock);
+    if (names) CFRelease(names);
+    return current;
+}
+
+static void display_names_refresh(void)
+{
+    if (![NSThread isMainThread]) return;
+    pthread_mutex_lock(&display_names_lock);
+    uint64_t revision = display_names_revision;
+    pthread_mutex_unlock(&display_names_lock);
+    CFMutableDictionaryRef names = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    if (names) {
+        for (NSScreen *screen in [NSScreen screens]) {
+            uint32_t did = workspace_screen_display_id(screen);
+            NSString *name = [screen localizedName];
+            if (!did || !name.length) continue;
+            CFStringRef uuid = display_uuid(did);
+            if (!uuid) continue;
+            CFStringRef copy = CFStringCreateCopy(NULL, (CFStringRef) name);
+            const void *values[] = { uuid, copy };
+            CFArrayRef entry = copy ? CFArrayCreate(NULL, values, array_count(values), &kCFTypeArrayCallBacks) : NULL;
+            if (entry) {
+                CFDictionarySetValue(names, (void *)(uintptr_t) did, entry);
+                CFRelease(entry);
+            }
+            if (copy) CFRelease(copy);
+            CFRelease(uuid);
+        }
+    }
+    display_names_replace(names, revision);
+}
+
+void display_names_initialize(void)
+{
+    display_names_refresh();
+}
+
+static void display_names_schedule_refresh(void)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        display_names_refresh();
+        declarative_configuration_request_display_reconcile();
+    });
+}
+
+static void display_names_observe(void)
+{
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                                     object:nil queue:nil
+                                                 usingBlock:^(__unused NSNotification *notification) {
+        display_names_schedule_refresh();
+    }];
+    display_names_schedule_refresh();
+}
+
+static void display_names_invalidate(uint32_t did)
+{
+    pthread_mutex_lock(&display_names_lock);
+    ++display_names_revision;
+    if (display_names) CFDictionaryRemoveValue(display_names, (void *)(uintptr_t) did);
+    pthread_mutex_unlock(&display_names_lock);
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static DISPLAY_EVENT_HANDLER(display_handler)
 {
+    if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag)) {
+        display_names_invalidate(did);
+        display_names_schedule_refresh();
+    }
     if (flags & kCGDisplayAddFlag) {
         event_loop_post(&g_event_loop, DISPLAY_ADDED, (void *)(intptr_t) did, 0);
     } else if (flags & kCGDisplayRemoveFlag) {
@@ -18,6 +115,8 @@ static DISPLAY_EVENT_HANDLER(display_handler)
         event_loop_post(&g_event_loop, DISPLAY_MOVED, (void *)(intptr_t) did, 0);
     } else if (flags & (kCGDisplayDesktopShapeChangedFlag | kCGDisplaySetModeFlag)) {
         event_loop_post(&g_event_loop, DISPLAY_RESIZED, (void *)(intptr_t) did, 0);
+    } else if (flags & kCGDisplaySetMainFlag) {
+        declarative_configuration_request_display_reconcile();
     }
 }
 #pragma clang diagnostic pop

@@ -65,13 +65,15 @@ static void declarative_topology_disown(void *value)
 static char *declarative_topology_copy_cfstring_allow_empty(CFStringRef value, bool allow_empty)
 {
     if (!cf_is_type(value, CFStringGetTypeID()) || (!allow_empty && CFStringGetLength(value) == 0)) return NULL;
-    char bounded[DECLARATIVE_CONFIG_MAX_STRING_BYTES + 1];
-    if (!CFStringGetCString(value, bounded, sizeof(bounded), kCFStringEncodingUTF8) ||
-        (!allow_empty && bounded[0] == '\0')) return NULL;
-    size_t length = strlen(bounded);
+    uint8_t bounded[DECLARATIVE_CONFIG_MAX_STRING_BYTES];
+    CFIndex characters = CFStringGetLength(value), bytes = 0;
+    if (CFStringGetBytes(value, CFRangeMake(0, characters), kCFStringEncodingUTF8, 0, false,
+                         bounded, sizeof(bounded), &bytes) != characters ||
+        (!allow_empty && !bytes) || memchr(bounded, '\0', (size_t) bytes)) return NULL;
+    size_t length = (size_t) bytes;
     char *copy = declarative_topology_calloc(length + 1, 1);
     if (!copy) return NULL;
-    memcpy(copy, bounded, length + 1);
+    memcpy(copy, bounded, length);
     return copy;
 }
 
@@ -121,6 +123,10 @@ static uint64_t declarative_topology_fingerprint(const struct declarative_topolo
         hash = declarative_topology_hash_bytes(hash, display->uuid, strlen(display->uuid) + 1);
         hash = declarative_topology_hash_bytes(hash, &display->bounds, sizeof(display->bounds));
         hash = declarative_topology_hash_bytes(hash, &display->managed_ordinal, sizeof(display->managed_ordinal));
+        if (display->name) hash = declarative_topology_hash_bytes(hash, display->name, strlen(display->name) + 1);
+        hash = declarative_topology_hash_bytes(hash, &display->facts.builtin, sizeof(display->facts.builtin));
+        hash = declarative_topology_hash_bytes(hash, &display->facts.main, sizeof(display->facts.main));
+        hash = declarative_topology_hash_bytes(hash, &display->facts.logical_size, sizeof(display->facts.logical_size));
     }
     for (size_t i = 0; i < topology->space_count; ++i) {
         const struct declarative_topology_space *space = &topology->spaces[i];
@@ -139,7 +145,10 @@ void declarative_topology_destroy(struct declarative_topology *topology)
 {
     if (!topology) return;
     if (topology->displays) {
-        for (size_t i = 0; i < topology->display_count; ++i) declarative_topology_free(topology->displays[i].uuid);
+        for (size_t i = 0; i < topology->display_count; ++i) {
+            declarative_topology_free(topology->displays[i].uuid);
+            declarative_topology_free(topology->displays[i].name);
+        }
     }
     if (topology->spaces) {
         for (size_t i = 0; i < topology->space_count; ++i) declarative_topology_free(topology->spaces[i].uuid);
@@ -215,6 +224,18 @@ static bool declarative_topology_parse_observation(const struct declarative_topo
         display->bounds = ops->display_bounds(display->did, ops->context);
         display->managed_ordinal = (int) i;
         if (!display->uuid || !display->did || !declarative_topology_valid_bounds(display->bounds)) goto out;
+        if (ops->display_facts) {
+            display->facts = ops->display_facts(display->did, ops->context);
+            CGSize *size = &display->facts.logical_size;
+            if (!isfinite(size->width) || size->width <= 0) size->width = 0;
+            if (!isfinite(size->height) || size->height <= 0) size->height = 0;
+        }
+        if (ops->copy_display_name) {
+            CFStringRef name = ops->copy_display_name(display->did, managed_uuid, ops->context);
+            display->name = declarative_topology_copy_cfstring(name);
+            if (name) CFRelease(name);
+            if (declarative_topology_allocation_failed) goto out;
+        }
         for (CFIndex j = 0; j < i; ++j) {
             if (out->displays[j].did == display->did || strcmp(out->displays[j].uuid, display->uuid) == 0) goto out;
         }
@@ -365,7 +386,10 @@ bool declarative_topology_equal(const struct declarative_topology *a,
     for (size_t i = 0; i < a->display_count; ++i) {
         const struct declarative_topology_display *x = &a->displays[i], *y = &b->displays[i];
         if (x->did != y->did || x->managed_ordinal != y->managed_ordinal || strcmp(x->uuid, y->uuid) != 0 ||
-            memcmp(&x->bounds, &y->bounds, sizeof(x->bounds)) != 0) return false;
+            memcmp(&x->bounds, &y->bounds, sizeof(x->bounds)) != 0 ||
+            !!x->name != !!y->name || (x->name && strcmp(x->name, y->name)) ||
+            x->facts.builtin != y->facts.builtin || x->facts.main != y->facts.main ||
+            !CGSizeEqualToSize(x->facts.logical_size, y->facts.logical_size)) return false;
     }
     for (size_t i = 0; i < a->space_count; ++i) {
         const struct declarative_topology_space *x = &a->spaces[i], *y = &b->spaces[i];
@@ -469,6 +493,26 @@ static CGRect declarative_topology_system_bounds(uint32_t did, void *context)
                                                         config->external_bar_top_padding,
                                                         config->external_bar_bottom_padding);
 }
+static struct declarative_display_facts declarative_topology_system_display_facts(uint32_t did, void *context)
+{
+    (void) context;
+    if (!CGDisplayIsActive(did)) return (struct declarative_display_facts) {0};
+    CGDirectDisplayID main = CGMainDisplayID();
+    struct declarative_display_facts facts = {
+        .builtin = CGDisplayIsBuiltin(did) ? DECLARATIVE_DISPLAY_YES : DECLARATIVE_DISPLAY_NO,
+        .main = !main || !CGDisplayIsActive(main) ? DECLARATIVE_DISPLAY_UNKNOWN
+              : main == did ? DECLARATIVE_DISPLAY_YES : DECLARATIVE_DISPLAY_NO,
+        .logical_size = CGDisplayBounds(did).size
+    };
+    return CGDisplayIsActive(did) ? facts : (struct declarative_display_facts) {0};
+}
+
+static CF_RETURNS_RETAINED CFStringRef declarative_topology_system_display_name(uint32_t did, CFStringRef uuid, void *context)
+{
+    (void) context;
+    return display_copy_localized_name(did, uuid);
+}
+
 static CF_RETURNS_RETAINED CFStringRef declarative_topology_system_space_uuid(uint64_t sid, void *context) { (void) context; return SLSSpaceCopyName(g_connection, sid); }
 static bool declarative_topology_system_space_kind(uint64_t sid, int *kind, void *context)
 {
@@ -495,7 +539,9 @@ enum declarative_topology_result declarative_topology_capture_system_result(
         .display_bounds = declarative_topology_system_bounds,
         .copy_space_uuid = declarative_topology_system_space_uuid,
         .space_kind = declarative_topology_system_space_kind,
-        .context = (void *) bounds_config
+        .context = (void *) bounds_config,
+        .display_facts = bounds_config->capture_display_facts ? declarative_topology_system_display_facts : NULL,
+        .copy_display_name = bounds_config->capture_display_facts ? declarative_topology_system_display_name : NULL
     };
     return declarative_topology_capture_result(&ops, out);
 }
@@ -579,7 +625,8 @@ enum declarative_topology_result declarative_topology_space_snapshot_result(
         (*entries)[i] = (struct declarative_space_topology_entry) {
             .sid = topology->spaces[i].sid, .index = topology->spaces[i].mission_control_ordinal + 1,
             .uuid = topology->spaces[i].uuid, .is_user_space = topology->spaces[i].kind == 0,
-            .identity = topology->spaces[i].identity
+            .identity = topology->spaces[i].identity,
+            .display = &topology->displays[topology->spaces[i].parent_display_index]
         };
     }
     *count = topology->space_count;
