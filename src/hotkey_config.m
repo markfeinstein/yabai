@@ -333,8 +333,14 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
         if (!hotkey_dictionary_has_only_keys(b, action, common_keys, 1, base)) return false;
         out->type = HOTKEY_ACTION_FOCUS_RECENT_SPACE;
     } else if ([type isEqualToString:@"focus_space"] || [type isEqualToString:@"move_window_to_space"]) {
-        const char *keys[] = {"type", "index"};
-        if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
+        bool move = [type isEqualToString:@"move_window_to_space"];
+        const char *keys[] = {"type", "index", "follow"};
+        if (!hotkey_dictionary_has_only_keys(b, action, keys, move ? 3 : 2, base)) return false;
+        static const char *policies[] = {"never", "always", "if_visible"};
+        int follow = action[@"follow"] ? enum_value(action[@"follow"], policies, 3) : HOTKEY_FOLLOW_NEVER;
+        json_path_format(path, sizeof(path), "%s.follow", base);
+        if (follow < 0) return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid Space follow policy");
+        out->data.space.follow = (enum hotkey_space_follow) follow;
         int index;
         json_path_format(path, sizeof(path), "%s.index", base);
         if (!declarative_number_to_int(action[@"index"], 1, INT_MAX, &index))

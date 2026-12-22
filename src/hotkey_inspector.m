@@ -158,7 +158,9 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
         return @{@"type": @"focus_occupied_space", @"direction":
                  action->data.occupied_space.direction == HOTKEY_OCCUPIED_SPACE_PREVIOUS ? @"previous" : @"next"};
     case HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE:
-        return @{@"type": @"move_window_to_space", @"index": @(action->data.space.index)};
+        return @{@"type": @"move_window_to_space", @"index": @(action->data.space.index),
+                 @"follow": action->data.space.follow == HOTKEY_FOLLOW_ALWAYS ? @"always" :
+                            action->data.space.follow == HOTKEY_FOLLOW_IF_VISIBLE ? @"if_visible" : @"never"};
     case HOTKEY_ACTION_CLOSE_WINDOW: return @{@"type": @"close_window"};
     case HOTKEY_ACTION_CLOSE_OTHER_WINDOWS: return @{@"type": @"close_other_windows"};
     case HOTKEY_ACTION_CYCLE_SPACE_LAYOUT: return @{@"type": @"cycle_space_layout"};

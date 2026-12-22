@@ -1,3 +1,13 @@
+TEST_FUNC(hotkey_follow_requires_continuous_visibility_unless_always,
+{
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_NEVER, true, true), false);
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_ALWAYS, false, false), true);
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_IF_VISIBLE, true, true), true);
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_IF_VISIBLE, false, true), false);
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_IF_VISIBLE, true, false), false);
+    TEST_CHECK(hotkey_should_follow_move(HOTKEY_FOLLOW_IF_VISIBLE, false, false), false);
+})
+
 TEST_FUNC(hotkey_config_parses_app_cases_modes_sequences_and_raw_keycodes,
 {
     const char json[] =
@@ -10,7 +20,7 @@ TEST_FUNC(hotkey_config_parses_app_cases_modes_sequences_and_raw_keycodes,
             "{\"disposition\":\"consume_only\"}]},"
           "{\"keycode\":\"0x12\",\"modifiers\":[\"ctrl\"],\"repeat\":false,\"cases\":["
             "{\"disposition\":\"consume\",\"action\":["
-              "{\"type\":\"move_window_to_space\",\"index\":1},"
+              "{\"type\":\"move_window_to_space\",\"index\":1,\"follow\":\"if_visible\"},"
               "{\"type\":\"focus_space\",\"index\":1},"
               "{\"type\":\"focus_recent_space\"}]}]},"
           "{\"key\":\"r\",\"modifiers\":[\"alt\",\"ctrl\"],\"cases\":["
@@ -36,6 +46,7 @@ TEST_FUNC(hotkey_config_parses_app_cases_modes_sequences_and_raw_keycodes,
                    HOTKEY_MODIFIER_CONTROL | HOTKEY_MODIFIER_OPTION | HOTKEY_MODIFIER_COMMAND);
         TEST_CHECK(model->keyboard.bindings[1].keystroke.keycode, 0x12);
         TEST_CHECK(model->keyboard.bindings[1].repeat, false);
+        TEST_CHECK([hotkey_inspector_action(&model->keyboard.bindings[1].cases[0].actions[0])[@"follow"] isEqualToString:@"if_visible"], true);
         TEST_CHECK(model->keyboard.bindings[1].cases[0].actions[2].type, HOTKEY_ACTION_FOCUS_RECENT_SPACE);
         TEST_CHECK(model->keyboard.bindings[1].cases[0].action_count, 3U);
         TEST_CHECK(model->keyboard.bindings[1].cases[0].actions[0].type, HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE);

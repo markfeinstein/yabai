@@ -219,7 +219,7 @@ Supported primitives and workflows are:
 | `focus_space` | `index` | Focus a Mission Control Space index. |
 | `focus_recent_space` | — | Return to the last focused Space, like `space --focus recent`; no action without history. |
 | `focus_occupied_space` | `direction` | Previous/next occupied Space on the focused display, with wrapping. |
-| `move_window_to_space` | `index` | Move the focused window; fails quietly when no suitable window exists. |
+| `move_window_to_space` | `index`, optional `follow` | Move the focused window. `never` (default) stays behind; `always` switches to the destination and focuses the window; `if_visible` focuses it only if the destination was already visible and remains visible. A failed focus does not undo the move. |
 | `close_window` | — | Close the focused window. |
 | `close_other_windows` | — | Close every other non-minimized window on the current Space, continuing after failures. |
 | `cycle_space_layout` | — | BSP → stack → horizontal accordion → vertical accordion → BSP. |

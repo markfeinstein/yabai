@@ -362,13 +362,22 @@ static bool hotkey_focus_occupied_space(enum hotkey_occupied_space_direction dir
     return selected && hotkey_focus_space(target_sid);
 }
 
-static bool hotkey_move_window_to_space(int index)
+static bool hotkey_move_window_to_space(int index, enum hotkey_space_follow follow)
 {
     struct window *window = window_manager_focused_window(&g_window_manager);
     uint64_t sid = space_manager_mission_control_space(index);
     if (!window || !sid || space_is_fullscreen(sid)) return false;
-    if (!window_manager_send_window_to_space(&g_space_manager, &g_window_manager, window, sid, false)) return false;
+    bool was_visible = follow == HOTKEY_FOLLOW_IF_VISIBLE && space_is_visible(sid);
+    // Confirm destination membership before raising a window on another display.
+    bool moved = follow == HOTKEY_FOLLOW_ALWAYS || was_visible
+               ? window_manager_summon_window_to_space(&g_space_manager, &g_window_manager, window, sid)
+               : window_manager_send_window_to_space(&g_space_manager, &g_window_manager, window, sid, false);
+    if (!moved) return false;
     menu_bar_manager_mark_dirty(MENU_BAR_DIRTY_WINDOW | MENU_BAR_DIRTY_SPACE);
+    if (hotkey_should_follow_move(follow, was_visible, was_visible && space_is_visible(sid))) {
+        if (follow == HOTKEY_FOLLOW_ALWAYS && !hotkey_focus_space(sid)) return false;
+        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    }
     return true;
 }
 
@@ -485,7 +494,7 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
     case HOTKEY_ACTION_FOCUS_OCCUPIED_SPACE:
         return hotkey_focus_occupied_space(action->data.occupied_space.direction);
     case HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE:
-        return hotkey_move_window_to_space(action->data.space.index);
+        return hotkey_move_window_to_space(action->data.space.index, action->data.space.follow);
     case HOTKEY_ACTION_CLOSE_WINDOW:
         window = window_manager_focused_window(&g_window_manager);
         return window && window_manager_close_window(window);

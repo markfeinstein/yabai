@@ -127,6 +127,19 @@ enum hotkey_space_layout
     HOTKEY_SPACE_LAYOUT_ROWS
 };
 
+enum hotkey_space_follow
+{
+    HOTKEY_FOLLOW_NEVER,
+    HOTKEY_FOLLOW_ALWAYS,
+    HOTKEY_FOLLOW_IF_VISIBLE,
+};
+
+static inline bool hotkey_should_follow_move(enum hotkey_space_follow policy, bool was_visible, bool visible)
+{
+    return policy == HOTKEY_FOLLOW_ALWAYS ||
+           (policy == HOTKEY_FOLLOW_IF_VISIBLE && was_visible && visible);
+}
+
 enum hotkey_occupied_space_direction
 {
     HOTKEY_OCCUPIED_SPACE_PREVIOUS,
@@ -150,7 +163,7 @@ struct hotkey_action
         struct { enum hotkey_adaptive_resize direction; } adaptive_resize;
         struct { int degrees; } rotate_space;
         struct { enum hotkey_space_layout layout; } set_space_layout;
-        struct { int index; } space;
+        struct { int index; enum hotkey_space_follow follow; } space;
         struct { enum hotkey_occupied_space_direction direction; } occupied_space;
         struct { char label[HOTKEY_MAX_SERVICE_LABEL_BYTES + 1]; } restart_service;
         struct { uint16_t length; char bytes[HOTKEY_MAX_COMMAND_BYTES]; } yabai_command;

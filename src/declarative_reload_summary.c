@@ -170,8 +170,9 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
     case HOTKEY_ACTION_SET_SPACE_LAYOUT:
         return a->data.set_space_layout.layout == b->data.set_space_layout.layout;
     case HOTKEY_ACTION_FOCUS_SPACE:
-    case HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE:
         return a->data.space.index == b->data.space.index;
+    case HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE:
+        return a->data.space.index == b->data.space.index && a->data.space.follow == b->data.space.follow;
     case HOTKEY_ACTION_FOCUS_OCCUPIED_SPACE:
         return a->data.occupied_space.direction == b->data.occupied_space.direction;
     case HOTKEY_ACTION_RESTART_SERVICE:
