@@ -624,7 +624,10 @@ TEST_FUNC(hotkey_cheat_sheet_uses_detached_active_bindings_and_expires_on_stale_
     TEST_SAVE(hotkey_manager.mode_generation);
     ++hotkey_manager.mode_generation; // Rearming the input mode's idle timer is not a mode change.
     TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), true);
-    hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+    TEST_SAVE(hotkey_manager.mode_transition_generation);
+    pthread_mutex_lock(&hotkey_manager.lock);
+    hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
+    pthread_mutex_unlock(&hotkey_manager.lock);
     TEST_CHECK(hotkey_cheat_sheet_stays_open(stamp, 20.0, 19.5), false);
     hotkey_manager.active_mode = 0;
     hotkey_manager.lifecycle_started = false;
@@ -646,6 +649,136 @@ TEST_FUNC(hotkey_cheat_sheet_uses_detached_active_bindings_and_expires_on_stale_
         @[@"Esc (0x35)", @"mode default"]
     ])], true);
     [bindings release];
+})
+
+static void hotkey_cheat_sheet_test_press(uint16_t keycode)
+{
+    CGEventRef event = CGEventCreateKeyboardEvent(NULL, keycode, true);
+    if (!event) return;
+    CGEventSetFlags(event, 0);
+    (void)hotkey_event_callback(NULL, kCGEventKeyDown, event, NULL);
+    (void)hotkey_event_callback(NULL, kCGEventKeyUp, event, NULL);
+    CFRelease(event);
+}
+
+TEST_FUNC(hotkey_cheat_sheet_invalidates_mode_round_trips_but_not_idle_rearms,
+{
+    struct hotkey_binding_case to_a = { .disposition = HOTKEY_DISPOSITION_CONSUME, .transition_mode = 0 };
+    struct hotkey_binding_case to_b = { .disposition = HOTKEY_DISPOSITION_CONSUME, .transition_mode = 1 };
+    struct hotkey_binding a = { .keystroke.keycode = kVK_ANSI_A, .cases = &to_a, .case_count = 1 };
+    struct hotkey_binding b = { .keystroke.keycode = kVK_ANSI_B, .cases = &to_b, .case_count = 1 };
+    struct hotkey_input_mode modes[] = {
+        { .name = "a", .capture_unbound = true, .timeout_ms = 500, .bindings = &b, .binding_count = 1 },
+        { .name = "b", .bindings = &a, .binding_count = 1 }
+    };
+    struct hotkey_config_model config = { .present = true, .enabled = true, .bindings = &a, .binding_count = 1,
+                                          .modes = modes, .mode_count = array_count(modes) };
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    TEST_SAVE(hotkey_manager.delivery);
+    TEST_OVERRIDE(hotkey_test_mode_timeout_scheduler, hotkey_timeout_test_schedule);
+    TEST_OVERRIDE(hotkey_timeout_test_count, 0);
+    TEST_SAVE(hotkey_timeout_test_generations);
+    TEST_SAVE(hotkey_timeout_test_durations);
+    hotkey_manager_install_config(&config);
+    hotkey_manager.lifecycle_started = true;
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    struct hotkey_keymap_stamp stamp;
+    [hotkey_inspector_copy_list(&stamp) release];
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), true);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_C);
+    TEST_CHECK(hotkey_timeout_test_count, 2);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), true);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_B);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), false);
+    [hotkey_inspector_copy_list(&stamp) release];
+    hotkey_manager_fire_mode_timeout(hotkey_manager.mode_generation);
+    TEST_CHECK(hotkey_test_active_mode(), HOTKEY_TRANSITION_DEFAULT);
+    hotkey_cheat_sheet_test_press(kVK_ANSI_A);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    TEST_CHECK(hotkey_cheat_sheet_keymap_is_current(stamp), false);
+    hotkey_manager.lifecycle_started = false;
+    hotkey_manager_install_config(NULL);
+})
+
+static struct {
+    NSScreen *current_screen;
+    NSString *current_label;
+    NSScreen *presented_screen;
+    NSString *presented_chord;
+    unsigned builds, presents, dismissals;
+} hotkey_cheat_sheet_test;
+
+@interface HotkeyTestCheatSheet : NSObject
+@end
+
+@implementation HotkeyTestCheatSheet
+- (void)present { ++hotkey_cheat_sheet_test.presents; }
+- (void)dismiss:(id)sender {
+    ++hotkey_cheat_sheet_test.dismissals;
+    hotkey_cheat_sheet_panel = nil;
+    [self autorelease];
+}
+@end
+
+static NSScreen *hotkey_cheat_sheet_test_screen(void) { return hotkey_cheat_sheet_test.current_screen; }
+
+static NSArray *hotkey_cheat_sheet_test_rows(NSDictionary *model)
+{
+    return hotkey_cheat_sheet_rows(model, ^NSString *(uint16_t keycode) { return hotkey_cheat_sheet_test.current_label; });
+}
+
+static YBHotkeyCheatSheet *hotkey_cheat_sheet_test_new_panel(NSScreen *screen, NSArray *rows, NSString *heading,
+                                                           struct hotkey_keymap_stamp stamp)
+{
+    ++hotkey_cheat_sheet_test.builds;
+    hotkey_cheat_sheet_test.presented_screen = screen;
+    [hotkey_cheat_sheet_test.presented_chord release];
+    hotkey_cheat_sheet_test.presented_chord = [rows[0][0] copy];
+    return (YBHotkeyCheatSheet *)[[HotkeyTestCheatSheet alloc] init];
+}
+
+static void hotkey_cheat_sheet_test_submit(dispatch_function_t callback) { callback(NULL); }
+
+TEST_FUNC(hotkey_cheat_sheet_explicit_show_rebuilds_on_current_display_and_layout,
+{
+    TEST_SAVE(hotkey_cheat_sheet_test);
+    memset(&hotkey_cheat_sheet_test, 0, sizeof(hotkey_cheat_sheet_test));
+    TEST_OVERRIDE(hotkey_manager.lifecycle_started, false);
+    TEST_OVERRIDE(hotkey_cheat_sheet_pending, false);
+    TEST_OVERRIDE(hotkey_cheat_sheet_panel, nil);
+    TEST_OVERRIDE(hotkey_cheat_sheet_submit, hotkey_cheat_sheet_test_submit);
+    TEST_OVERRIDE(hotkey_cheat_sheet_target_screen, hotkey_cheat_sheet_test_screen);
+    TEST_OVERRIDE(hotkey_cheat_sheet_layout_rows, hotkey_cheat_sheet_test_rows);
+    TEST_OVERRIDE(hotkey_cheat_sheet_new_panel, hotkey_cheat_sheet_test_new_panel);
+
+    struct hotkey_binding_case item = { .disposition = HOTKEY_DISPOSITION_CONSUME_ONLY, .transition_mode = HOTKEY_TRANSITION_NONE };
+    struct hotkey_binding binding = { .keystroke.keycode = kVK_ANSI_H, .cases = &item, .case_count = 1 };
+    struct hotkey_config_model config = { .present = true, .enabled = true, .bindings = &binding, .binding_count = 1 };
+    hotkey_manager_install_config(&config);
+    hotkey_manager.lifecycle_started = true;
+    NSScreen *first = (NSScreen *)[[[NSObject alloc] init] autorelease];
+    NSScreen *second = (NSScreen *)[[[NSObject alloc] init] autorelease];
+    hotkey_cheat_sheet_test.current_screen = first;
+    hotkey_cheat_sheet_test.current_label = @"H";
+    TEST_CHECK(hotkey_manager_show(), true);
+    TEST_CHECK(hotkey_cheat_sheet_test.presented_screen, first);
+    TEST_CHECK([hotkey_cheat_sheet_test.presented_chord isEqual:@"H (0x04)"], true);
+    hotkey_cheat_sheet_test.current_screen = second;
+    hotkey_cheat_sheet_test.current_label = @"J";
+    TEST_CHECK(hotkey_manager_show(), true);
+    TEST_CHECK(hotkey_cheat_sheet_test.presented_screen, second);
+    TEST_CHECK([hotkey_cheat_sheet_test.presented_chord isEqual:@"J (0x04)"], true);
+    TEST_CHECK(hotkey_cheat_sheet_test.builds, 2U);
+    TEST_CHECK(hotkey_cheat_sheet_test.presents, 2U);
+    TEST_CHECK(hotkey_cheat_sheet_test.dismissals, 1U);
+
+    [hotkey_cheat_sheet_panel dismiss:nil];
+    [hotkey_cheat_sheet_test.presented_chord release];
+    hotkey_manager.lifecycle_started = false;
+    hotkey_manager_install_config(NULL);
 })
 
 struct hotkey_job_test_execution

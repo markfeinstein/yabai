@@ -123,7 +123,7 @@ static bool hotkey_cheat_sheet_keymap_is_current(struct hotkey_keymap_stamp stam
 {
     pthread_mutex_lock(&hotkey_manager.lock);
     bool current = hotkey_manager.lifecycle_started && hotkey_manager.config_generation == stamp.config_generation &&
-                   hotkey_manager.active_mode == stamp.active_mode;
+                   hotkey_manager.mode_transition_generation == stamp.mode_transition_generation;
     pthread_mutex_unlock(&hotkey_manager.lock);
     return current;
 }
@@ -148,7 +148,6 @@ static bool hotkey_cheat_sheet_stays_open(struct hotkey_keymap_stamp stamp, NSTi
 }
 - (instancetype)initOnScreen:(NSScreen *)screen rows:(NSArray *)rows heading:(NSString *)heading
                        stamp:(struct hotkey_keymap_stamp)stamp;
-- (BOOL)hasCurrentKeymap;
 - (void)present;
 - (void)dismiss:(id)sender;
 @end
@@ -246,8 +245,6 @@ static bool hotkey_cheat_sheet_pending;
 
 - (BOOL)selectionShouldChangeInTableView:(NSTableView *)tableView { (void)tableView; return NO; }
 
-- (BOOL)hasCurrentKeymap { return hotkey_cheat_sheet_keymap_is_current(_stamp); }
-
 - (void)present
 {
     _deadline = [[NSProcessInfo processInfo] systemUptime] + HOTKEY_CHEAT_SHEET_SECONDS;
@@ -294,31 +291,50 @@ static NSScreen *hotkey_cheat_sheet_screen(void)
     return [NSScreen mainScreen];
 }
 
+static NSArray *hotkey_cheat_sheet_build_layout_rows(NSDictionary *model)
+{
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    CFDataRef data = source ? TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    const UCKeyboardLayout *layout = cf_is_type(data, CFDataGetTypeID()) ? (const UCKeyboardLayout *)CFDataGetBytePtr(data) : NULL;
+    UInt32 keyboard_type = LMGetKbdType();
+    NSArray *rows = hotkey_cheat_sheet_rows(model, ^NSString *(uint16_t keycode) {
+        return hotkey_cheat_sheet_key_label(keycode, layout, keyboard_type);
+    });
+    if (source) CFRelease(source);
+    return rows;
+}
+
+static YBHotkeyCheatSheet *hotkey_cheat_sheet_create_panel(NSScreen *screen, NSArray *rows, NSString *heading,
+                                                         struct hotkey_keymap_stamp stamp)
+{
+    return [[YBHotkeyCheatSheet alloc] initOnScreen:screen rows:rows heading:heading stamp:stamp];
+}
+
+#ifdef TESTS
+static NSScreen *(*hotkey_cheat_sheet_target_screen)(void) = hotkey_cheat_sheet_screen;
+static NSArray *(*hotkey_cheat_sheet_layout_rows)(NSDictionary *) = hotkey_cheat_sheet_build_layout_rows;
+static YBHotkeyCheatSheet *(*hotkey_cheat_sheet_new_panel)(NSScreen *, NSArray *, NSString *, struct hotkey_keymap_stamp) =
+    hotkey_cheat_sheet_create_panel;
+#else
+#define hotkey_cheat_sheet_target_screen hotkey_cheat_sheet_screen
+#define hotkey_cheat_sheet_layout_rows hotkey_cheat_sheet_build_layout_rows
+#define hotkey_cheat_sheet_new_panel hotkey_cheat_sheet_create_panel
+#endif
+
 static void hotkey_cheat_sheet_show_main(void *context)
 {
     (void)context;
     __atomic_store_n(&hotkey_cheat_sheet_pending, false, __ATOMIC_RELEASE);
     @autoreleasepool {
-        if ([hotkey_cheat_sheet_panel hasCurrentKeymap]) {
-            [hotkey_cheat_sheet_panel present];
-            return;
-        }
+        // Each explicit show uses the current pointer display and input source.
         [hotkey_cheat_sheet_panel dismiss:nil];
         struct hotkey_keymap_stamp stamp;
         NSDictionary *model = hotkey_inspector_copy_list(&stamp);
         if (hotkey_cheat_sheet_keymap_is_current(stamp)) {
-            TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
-            CFDataRef data = source ? TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : NULL;
-            const UCKeyboardLayout *layout = cf_is_type(data, CFDataGetTypeID()) ? (const UCKeyboardLayout *)CFDataGetBytePtr(data) : NULL;
-            UInt32 keyboard_type = LMGetKbdType();
-            NSArray *rows = hotkey_cheat_sheet_rows(model, ^NSString *(uint16_t keycode) {
-                return hotkey_cheat_sheet_key_label(keycode, layout, keyboard_type);
-            });
-            if (source) CFRelease(source);
-            NSScreen *screen = hotkey_cheat_sheet_screen();
+            NSArray *rows = hotkey_cheat_sheet_layout_rows(model);
+            NSScreen *screen = hotkey_cheat_sheet_target_screen();
             if (screen && hotkey_cheat_sheet_keymap_is_current(stamp)) {
-                hotkey_cheat_sheet_panel = [[YBHotkeyCheatSheet alloc] initOnScreen:screen rows:rows
-                                                                             heading:hotkey_cheat_sheet_heading(model) stamp:stamp];
+                hotkey_cheat_sheet_panel = hotkey_cheat_sheet_new_panel(screen, rows, hotkey_cheat_sheet_heading(model), stamp);
                 [hotkey_cheat_sheet_panel present];
             }
         }

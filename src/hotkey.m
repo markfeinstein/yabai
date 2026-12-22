@@ -54,6 +54,7 @@ struct hotkey_manager_state
     struct hotkey_manager_resources resources;
     uint64_t config_generation;
     uint64_t mode_generation;
+    uint64_t mode_transition_generation;
     uint8_t delivery[UINT16_MAX + 1u];
     bool lifecycle_started;
 };
@@ -331,12 +332,21 @@ static void hotkey_manager_post_mode_changed(void)
     (void)event_loop_try_post(&g_event_loop, HOTKEY_MODE_CHANGED, name, 0);
 }
 
+static bool hotkey_manager_set_mode_locked(int mode)
+{
+    if (hotkey_manager.active_mode == mode) return false;
+    hotkey_manager.active_mode = mode;
+    // Unlike the idle timer's generation, this changes only when the mode changes.
+    ++hotkey_manager.mode_transition_generation;
+    return true;
+}
+
 static void hotkey_manager_fire_mode_timeout(uint64_t generation)
 {
     bool changed = false;
     pthread_mutex_lock(&hotkey_manager.lock);
     if (hotkey_manager.mode_generation == generation && hotkey_manager.active_mode >= 0) {
-        hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+        hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
         ++hotkey_manager.mode_generation;
         changed = true;
         debug("keyboard input mode timed out; returning to default\n");
@@ -447,16 +457,12 @@ static CGEventRef hotkey_event_callback(CGEventTapProxy proxy, CGEventType type,
                                 hotkey_manager.front_name[0] ? hotkey_manager.front_name : NULL,
                                 hotkey_manager.front_window_title[0] ? hotkey_manager.front_window_title : NULL,
                                 &match, NULL);
-    if (matched) {
-        if (key_down && !repeat && match.transition_mode != HOTKEY_TRANSITION_NONE &&
-            hotkey_manager.active_mode != match.transition_mode) {
-            hotkey_manager.active_mode = match.transition_mode;
-            timeout_generation = ++hotkey_manager.mode_generation;
-            mode_changed = true;
-            if (match.transition_mode >= 0 &&
-                (size_t)match.transition_mode < config->mode_count) {
-                timeout_ms = config->modes[match.transition_mode].timeout_ms;
-            }
+    if (matched && key_down && !repeat && match.transition_mode != HOTKEY_TRANSITION_NONE &&
+        hotkey_manager_set_mode_locked(match.transition_mode)) {
+        timeout_generation = ++hotkey_manager.mode_generation;
+        mode_changed = true;
+        if (match.transition_mode >= 0 && (size_t)match.transition_mode < config->mode_count) {
+            timeout_ms = config->modes[match.transition_mode].timeout_ms;
         }
     }
     if (key_down && !repeat && !mode_changed && config && hotkey_manager.active_mode >= 0 &&
@@ -641,10 +647,9 @@ void hotkey_manager_install_config(const struct hotkey_config_model *config)
 {
     pthread_mutex_lock(&hotkey_manager.inspection_lock);
     pthread_mutex_lock(&hotkey_manager.lock);
-    bool mode_changed = hotkey_manager.active_mode != HOTKEY_TRANSITION_DEFAULT;
     hotkey_manager.config = config;
     ++hotkey_manager.config_generation;
-    hotkey_manager.active_mode = HOTKEY_TRANSITION_DEFAULT;
+    bool mode_changed = hotkey_manager_set_mode_locked(HOTKEY_TRANSITION_DEFAULT);
     ++hotkey_manager.mode_generation;
     bool started = hotkey_manager.lifecycle_started;
     pthread_mutex_unlock(&hotkey_manager.lock);

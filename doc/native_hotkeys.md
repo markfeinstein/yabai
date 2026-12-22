@@ -170,8 +170,9 @@ pointer. It shows the active mode's `--list` bindings, with readable key labels
 from the current layout where available, physical keycodes, and each binding's
 cases in priority order. The panel does not activate yabai or take keyboard
 focus. Use its **Close** button to dismiss it, or let it close after 20 seconds
-or when the mode or keymap changes. Running `--show` again refreshes the display
-or extends the timeout. No dismissal key is intercepted.
+or when the mode or keymap changes. Running `--show` again rebuilds the panel
+on the display currently under the pointer, reads the current keyboard layout,
+and starts a fresh timeout. No dismissal key is intercepted.
 
 To bind the panel, add a binding like this to the mode where you want it (choose
 an unused chord):
@@ -439,6 +440,8 @@ Scroll a long list, then click **Close**; verify that typing still goes to the
 same window and that normal shortcuts continue to work while the panel is
 visible. Reopen in a capture mode and verify that the displayed mode and cases
 change, and that exiting the mode, reloading the keymap, or waiting 20 seconds
-closes the panel. Repeat on a second display, on a fullscreen Space, and after
-an input-source change; hardware keycodes should stay stable. Automated tests
-exercise the model and lifecycle decisions without opening a panel.
+closes the panel. With the panel already open, repeat `--show` after moving the
+pointer to a second display or changing the input source; placement and labels
+should update while hardware keycodes stay stable. Also check a fullscreen
+Space. Automated tests exercise the model and lifecycle decisions without
+opening a panel.

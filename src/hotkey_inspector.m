@@ -222,7 +222,7 @@ static NSMutableDictionary *hotkey_inspector_mode(const struct hotkey_config_mod
 struct hotkey_keymap_stamp
 {
     uint64_t config_generation;
-    int active_mode;
+    uint64_t mode_transition_generation;
 };
 
 // Build a detached model before publication can retire the inspected keymap.
@@ -233,7 +233,7 @@ static NSDictionary *hotkey_inspector_copy_list(struct hotkey_keymap_stamp *stam
     const struct hotkey_config_model *config = hotkey_manager.config;
     const struct hotkey_input_mode *mode = hotkey_mode_at(config, hotkey_manager.active_mode);
     if (stamp) {
-        *stamp = (struct hotkey_keymap_stamp) { hotkey_manager.config_generation, hotkey_manager.active_mode };
+        *stamp = (struct hotkey_keymap_stamp) { hotkey_manager.config_generation, hotkey_manager.mode_transition_generation };
     }
     pthread_mutex_unlock(&hotkey_manager.lock);
 
