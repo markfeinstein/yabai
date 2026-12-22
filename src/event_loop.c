@@ -2777,9 +2777,22 @@ static struct window *(*event_loop_space_focused_window)(struct window_manager *
 #define event_loop_space_focused_window window_manager_focused_window
 #endif
 
+static bool event_loop_inventory_deferred(void)
+{
+    return __atomic_load_n(&g_event_loop.topology_resync_pending, __ATOMIC_ACQUIRE) != 0;
+}
+
 static void event_loop_reconcile_active_space(uint64_t sid)
 {
     space_manager_complete_gesture(sid);
+
+    /* Inventory can transfer windows out of the original tree. Recovery runs
+     * after this event batch and validates the active Space after rekeying. */
+    if (event_loop_inventory_deferred()) return;
+    if (event_loop_space_creation_needs_remap(sid)) {
+        event_loop_topology_lifecycle_failed();
+        return;
+    }
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(sid) ? 1.0f : g_window_manager.menubar_opacity;
@@ -2881,8 +2894,9 @@ static EVENT_HANDLER(DISPLAY_ADDED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    if (!space_manager_handle_display_add(&g_space_manager, did) ||
-        !window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did)) {
+    if (!event_loop_inventory_deferred() &&
+        (!space_manager_handle_display_add(&g_space_manager, did) ||
+         !window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did))) {
         event_loop_topology_lifecycle_failed();
         return;
     }
@@ -2895,8 +2909,14 @@ static EVENT_HANDLER(DISPLAY_ADDED)
 
 static bool event_loop_refresh_after_display_removal(void)
 {
-    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager,
-                                                        display_manager_main_display_id());
+    uint32_t did = display_manager_main_display_id();
+    int count = 0;
+    uint64_t *spaces = display_space_list(did, &count);
+    if (!spaces || count < 0) return false;
+    for (int i = 0; i < count; ++i) {
+        if (event_loop_space_creation_needs_remap(spaces[i])) return false;
+    }
+    return window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did);
 }
 
 #ifdef TESTS
@@ -2909,7 +2929,7 @@ static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
-    if (!event_loop_display_removal_inventory()) {
+    if (!event_loop_inventory_deferred() && !event_loop_display_removal_inventory()) {
         event_loop_topology_lifecycle_failed();
         return;
     }

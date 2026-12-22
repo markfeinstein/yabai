@@ -1408,6 +1408,18 @@ TEST_FUNC(event_loop_reconfiguration_repairs_surviving_display_label_after_renum
 
 static void topology_fixture_skip_view_update(struct view *view, void *context) {}
 
+static int topology_early_inventories;
+static bool topology_fixture_early_inventory(struct space_manager *sm)
+{
+    ++topology_early_inventories;
+    return false;
+}
+
+static bool topology_fixture_early_removal(void)
+{
+    return topology_fixture_early_inventory(&g_space_manager);
+}
+
 TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_lifecycle_view, {
     TEST_SAVE(g_space_manager);
     TEST_SAVE(g_window_manager);
@@ -1449,6 +1461,27 @@ TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_li
     EVENT_HANDLER_SLS_SPACE_CREATED((void *)(uintptr_t) 20, 0);
     TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
     TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+
+    /* Both notifications can be queued ahead of the reserved repair. Don't
+     * create a second view or give either inventory a chance to fill it. */
+    TEST_OVERRIDE(space_manager_test_active_space_id, 20);
+    TEST_OVERRIDE(event_loop_refresh_space_inventory, topology_fixture_early_inventory);
+    TEST_OVERRIDE(event_loop_display_removal_inventory, topology_fixture_early_removal);
+    TEST_OVERRIDE(topology_early_inventories, 0);
+    TEST_OVERRIDE(g_window_manager.menubar_opacity, 1.0f);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_SHOW);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_SPACE_CHANGED], NULL);
+    TEST_OVERRIDE(g_signal_event[SIGNAL_DISPLAY_REMOVED], NULL);
+    TEST_SAVE(g_pending_space_gesture);
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    EVENT_HANDLER_DISPLAY_REMOVED((void *)(uintptr_t) 9, 0);
+    /* The Space change can also be the first notification received. */
+    g_event_loop.topology_resync_pending = 0;
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(topology_early_inventories, 0);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), original);
 
     /* A different inventory path may already have created a placeholder. */
     struct view *provisional = space_manager_find_view(&g_space_manager, 20);
