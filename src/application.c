@@ -202,16 +202,26 @@ void application_unobserve(struct application *application)
     }
 }
 
-uint32_t application_focused_window(struct application *application)
+static uint32_t application_window_id_for_attribute(struct application *application, CFStringRef attribute)
 {
     CFTypeRef window_ref = NULL;
-    AXUIElementCopyAttributeValue(application->ref, kAXFocusedWindowAttribute, &window_ref);
+    AXUIElementCopyAttributeValue(application->ref, attribute, &window_ref);
     if (!window_ref) return 0;
 
-    uint32_t window_id = ax_window_id(window_ref);
+    uint32_t window_id = CFGetTypeID(window_ref) == AXUIElementGetTypeID() ? ax_window_id(window_ref) : 0;
     CFRelease(window_ref);
 
     return window_id;
+}
+
+uint32_t application_focused_window(struct application *application)
+{
+    return application_window_id_for_attribute(application, kAXFocusedWindowAttribute);
+}
+
+uint32_t application_main_window(struct application *application)
+{
+    return application_window_id_for_attribute(application, kAXMainWindowAttribute);
 }
 
 bool application_is_frontmost(struct application *application)

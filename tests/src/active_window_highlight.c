@@ -366,6 +366,75 @@ static bool inactive_window_dim_test_show(struct window *window, uint64_t sid, u
     return true;
 }
 
+static uint32_t inactive_window_dim_test_main_window(struct application *app)
+{
+    return 2;
+}
+
+TEST_FUNC(inactive_window_dim_keeps_dialog_owner_bright,
+{
+    TEST_OVERRIDE(window_manager_test_show_dim, inactive_window_dim_test_show);
+    TEST_OVERRIDE(window_manager_dim_main_window, inactive_window_dim_test_main_window);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, inactive_window_dim_test_spaces);
+    TEST_OVERRIDE(g_process_manager.front_pid, 123);
+    TEST_OVERRIDE(g_mission_control_mode, MISSION_CONTROL_MODE_INACTIVE);
+    TEST_OVERRIDE(window_manager_test_highlight_space_is_visible, active_window_highlight_test_space_visible);
+    TEST_OVERRIDE(active_window_highlight_space_visible_result, true);
+
+    struct application app = { .pid = 123 };
+    struct window owner = { .id = 2, .application = &app };
+    struct window peer = { .id = 3, .application = &app };
+    struct window palette = { .id = 4, .application = &app, .role = kAXWindowRole,
+                              .subrole = kAXSystemDialogSubrole, .is_root = true, .flags = WINDOW_FLOAT };
+    struct window sheet = { .id = 5, .application = &app, .role = kAXSheetRole };
+    struct view view = { .sid = 42, .layout = VIEW_BSP };
+    struct window_manager wm = { .inactive_window_dim = 0.4f, .last_window_id = peer.id };
+    pthread_mutex_init(&wm.window_animations_lock, NULL);
+    table_init(&wm.window, 8, hash_wm, compare_wm);
+    table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+    table_add(&wm.window, &owner.id, &owner);
+    table_add(&wm.window, &peer.id, &peer);
+    table_add(&wm.window, &palette.id, &palette);
+    table_add(&wm.window, &sheet.id, &sheet);
+    table_add(&wm.managed_window, &owner.id, &view);
+    table_add(&wm.managed_window, &peer.id, &view);
+
+    // Rex's root system dialog and SolidCraft's sheet both leave AXMainWindow
+    // on the document. Only that tile should be exempt, not every app window.
+    uint32_t dialogs[] = { palette.id, sheet.id };
+    for (int i = 0; i < array_count(dialogs); ++i) {
+        wm.focused_window_id = dialogs[i];
+        owner.dim.color = peer.dim.color = 0;
+        window_manager_refresh_window_dim(&wm, &owner, NULL);
+        window_manager_refresh_window_dim(&wm, &peer, NULL);
+        TEST_CHECK(owner.dim.color, 0U);
+        TEST_CHECK(peer.dim.color, 0x66000000U);
+        TEST_CHECK(wm.focused_window_id, dialogs[i]);
+    }
+
+    // A rule-managed dialog is itself the active tile, not a transient.
+    table_add(&wm.managed_window, &sheet.id, &view);
+    owner.dim.color = 0;
+    window_manager_refresh_window_dim(&wm, &owner, NULL);
+    TEST_CHECK(owner.dim.color, 0x66000000U);
+    table_remove(&wm.managed_window, &sheet.id);
+
+    owner.dim.color = 0;
+    g_process_manager.front_pid = 456;
+    window_manager_refresh_window_dim(&wm, &owner, NULL);
+    TEST_CHECK(owner.dim.color, 0x66000000U);
+    g_process_manager.front_pid = app.pid;
+    owner.dim.color = 0;
+    palette.subrole = kAXStandardWindowSubrole;
+    wm.focused_window_id = palette.id;
+    window_manager_refresh_window_dim(&wm, &owner, NULL);
+    TEST_CHECK(owner.dim.color, 0x66000000U);
+
+    table_free(&wm.window);
+    table_free(&wm.managed_window);
+    pthread_mutex_destroy(&wm.window_animations_lock);
+});
+
 TEST_FUNC(inactive_window_dim_tracks_focus_visibility_and_management,
 {
     TEST_SAVE(window_manager_test_show_dim);

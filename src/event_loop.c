@@ -968,6 +968,8 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
         wm->last_window_id = wm->focused_window_id;
     }
 
+    // A reused palette can belong to a different document each time it opens.
+    window->dim_main_window_id = 0;
     wm->focused_window_id = window->id;
     wm->focused_window_psn = window->application->psn;
     event_loop_update_hotkey_focused_window(window);

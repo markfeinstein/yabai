@@ -1055,6 +1055,9 @@ static bool window_manager_window_is_animating(struct window_manager *wm, uint32
 
 #ifdef TESTS
 static bool (*window_manager_test_show_dim)(struct window *, uint64_t, uint32_t);
+static uint32_t (*window_manager_dim_main_window)(struct application *) = application_main_window;
+#else
+#define window_manager_dim_main_window application_main_window
 #endif
 
 static bool window_manager_show_dim(struct window *window, uint64_t sid, uint32_t color, float radius)
@@ -1072,6 +1075,27 @@ static bool window_manager_show_dim(struct window *window, uint64_t sid, uint32_
                                window_sub_level(window->id), sid, false, color, 0.0f, radius);
 }
 
+static bool window_manager_dim_is_active_tile(struct window_manager *wm, struct window *window)
+{
+    // Activation of an untracked window can leave the previous focused ID cached.
+    if (!wm->focused_window_id || window->application->pid != g_process_manager.front_pid) return false;
+    if (window->id == wm->focused_window_id) return true;
+
+    struct window *focus = window_manager_find_window(wm, wm->focused_window_id);
+    if (!focus || focus->application != window->application || window_manager_find_managed_window(wm, focus)) return false;
+
+    // Sheets and palettes can take keyboard focus without becoming AXMainWindow.
+    // Root palettes have no window parent. Resolve their document once per focus.
+    bool sheet = focus->role && CFEqual(focus->role, kAXSheetRole);
+    bool dialog = focus->subrole && (CFEqual(focus->subrole, kAXSystemDialogSubrole) ||
+                                     CFEqual(focus->subrole, kAXDialogSubrole));
+    if (!sheet && !dialog) return false;
+    if (!focus->dim_main_window_id) {
+        focus->dim_main_window_id = window_manager_dim_main_window(focus->application);
+    }
+    return window->id == focus->dim_main_window_id;
+}
+
 void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology)
 {
     struct view *view = window_manager_find_managed_window(wm, window);
@@ -1080,12 +1104,9 @@ void window_manager_refresh_window_dim(struct window_manager *wm, struct window 
         return;
     }
 
-    // Activation of an untracked window can leave the previous focused ID cached.
-    bool focused = window->id == wm->focused_window_id && window->application &&
-                   window->application->pid == g_process_manager.front_pid;
-    if (focused || mission_control_is_active() || !window->application || window->application->is_hidden ||
+    if (mission_control_is_active() || !window->application || window->application->is_hidden ||
         (window->flags & (WINDOW_FLOAT | WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_ORDERED_OUT)) ||
-        window_manager_window_is_animating(wm, window->id)) {
+        window_manager_dim_is_active_tile(wm, window) || window_manager_window_is_animating(wm, window->id)) {
         window_manager_active_window_highlight_clear_pending_frame(&window->dim);
         active_window_highlight_hide(&window->dim);
         return;
