@@ -1605,7 +1605,7 @@ Multiply the opacity of the same inactive tiles targeted by \f(CRinactive_window
 .br
 The multiplier uses the opacity yabai last set on the window, or 1 if yabai has not set one. The window\(cqs base opacity is restored when it is focused or otherwise stops qualifying. Before stopping yabai, run \f(CRyabai \-m config inactive_window_opacity 1\fP to restore any tiles that are still translucent. If the command reports that restoration is incomplete, retry it before stopping.
 .br
-Uses \f(CRwindow_opacity_duration\fP and requires the scripting addition, but does not require \f(CRwindow_opacity\fP to be enabled. Can be used with or without the dimming overlay.
+The adjustment is immediate. It requires this version\(cqs scripting addition, but does not require \f(CRwindow_opacity\fP to be enabled. Can be used with or without the dimming overlay.
 .br
 Example: \f(CRyabai \-m config inactive_window_opacity 0.85\fP
 .RE

@@ -723,7 +723,7 @@ Global Settings
 *inactive_window_opacity* ['<POSITIVE_UNIT_SEL>']::
     Multiply the opacity of the same inactive tiles targeted by `inactive_window_dim`. Set to 1 to leave window opacity unchanged (default). For example, 0.85 reduces a fully opaque tile to 85% opacity. +
     The multiplier uses the opacity yabai last set on the window, or 1 if yabai has not set one. The window's base opacity is restored when it is focused or otherwise stops qualifying. Before stopping yabai, run `yabai -m config inactive_window_opacity 1` to restore any tiles that are still translucent. If the command reports that restoration is incomplete, retry it before stopping. +
-    Uses `window_opacity_duration` and requires the scripting addition, but does not require `window_opacity` to be enabled. Can be used with or without the dimming overlay. +
+    The adjustment is immediate. It requires this version's scripting addition, but does not require `window_opacity` to be enabled. Can be used with or without the dimming overlay. +
     Example: `yabai -m config inactive_window_opacity 0.85`
 
 *active_window_highlight* ['<BOOL_SEL>']::

@@ -182,6 +182,7 @@ TEST_FUNC(sa_message_fixed_sender_layouts_are_strict,
         { SA_OPCODE_SPACE_MOVE, 26 },
         { SA_OPCODE_WINDOW_MOVE, 13 },
         { SA_OPCODE_WINDOW_OPACITY, 13 },
+        { SA_OPCODE_WINDOW_OPACITY_NOW, 13 },
         { SA_OPCODE_WINDOW_OPACITY_FADE, 13 },
         { SA_OPCODE_WINDOW_LAYER, 9 },
         { SA_OPCODE_WINDOW_STICKY, 6 },
@@ -199,7 +200,8 @@ TEST_FUNC(sa_message_fixed_sender_layouts_are_strict,
         memcpy(message + 1, &nonzero, layouts[i].length >= 9 ? sizeof(nonzero) : sizeof(uint32_t));
         if (layouts[i].op == SA_OPCODE_SPACE_MOVE) {
             memcpy(message + 9, &nonzero, sizeof(nonzero));
-        } else if (layouts[i].op == SA_OPCODE_WINDOW_OPACITY || layouts[i].op == SA_OPCODE_WINDOW_OPACITY_FADE) {
+        } else if (layouts[i].op == SA_OPCODE_WINDOW_OPACITY || layouts[i].op == SA_OPCODE_WINDOW_OPACITY_NOW ||
+                   layouts[i].op == SA_OPCODE_WINDOW_OPACITY_FADE) {
             float opacity = 0.5f;
             float duration = layouts[i].op == SA_OPCODE_WINDOW_OPACITY_FADE ? 1.0f : 0.0f;
             memcpy(message + 5, &opacity, sizeof(opacity));

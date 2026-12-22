@@ -240,6 +240,7 @@ enum { WINDOW_DIM_OPACITY_CONTINUE = 1 }; // The last pass exhausted its time bu
 bool window_manager_inactive_opacity_enabled(struct window_manager *wm);
 bool window_manager_window_dimming_enabled(struct window_manager *wm);
 bool window_manager_dim_opacity_retry_due(struct window_manager *wm);
+bool window_manager_dim_opacity_has_restore_state(struct window_manager *wm);
 bool window_manager_restore_dim_opacity(struct window_manager *wm);
 void window_manager_refresh_window_dims(struct window_manager *wm);
 void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology);

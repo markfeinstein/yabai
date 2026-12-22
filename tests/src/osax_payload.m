@@ -518,6 +518,35 @@ static void test_retarget_after_final_frame_restarts(void)
     finish_fade_test();
 }
 
+static void test_opacity_now_acknowledges_applied_alpha_and_cancels_old_fade(void)
+{
+    prepare_fade_test();
+    alpha_control.block_get[1] = true;
+    alpha_control.release_get[1] = false;
+
+    uint32_t wid = 104;
+    pthread_t thread;
+    CHECK(start_context(wid, 0.4f, &thread) != NULL);
+    CHECK(wait_for_get(1));
+    float alpha = 0.8f, duration = 0.0f;
+    char message[sizeof(wid) + 2 * sizeof(float)];
+    memcpy(message, &wid, sizeof(wid));
+    memcpy(message + sizeof(wid), &alpha, sizeof(alpha));
+    memcpy(message + sizeof(wid) + sizeof(alpha), &duration, sizeof(duration));
+
+    CHECK(do_window_opacity_now(message));
+    CHECK(alpha_control.set_calls == 1);
+    CHECK(alpha_control.set_alpha[1] == alpha);
+    release_get(1);
+    pthread_join(thread, NULL);
+    CHECK(alpha_control.set_calls == 1);
+    CHECK(table_find(&window_fade_table, &wid) == NULL);
+
+    alpha_control.fail_set_call = 2;
+    CHECK(!do_window_opacity_now(message));
+    finish_fade_test();
+}
+
 static int space_move_dispatch_count;
 
 static bool record_space_move(enum sa_opcode op, char *message)
@@ -1050,6 +1079,7 @@ static int osax_payload_test_main(void)
     test_retarget_during_blocked_getter_failure();
     test_retarget_during_blocked_setter_failure();
     test_retarget_after_final_frame_restarts();
+    test_opacity_now_acknowledges_applied_alpha_and_cancels_old_fade();
     test_space_move_dispatch_capabilities();
     test_handle_message_fresh_status_deadline();
     if (failures) {

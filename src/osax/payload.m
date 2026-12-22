@@ -79,9 +79,11 @@ struct window_fade_context
     float alpha;
     float duration;
     uint64_t generation;
+    bool cancelled;
 };
 
 pthread_mutex_t window_fade_lock;
+static pthread_mutex_t window_fade_write_lock = PTHREAD_MUTEX_INITIALIZER;
 struct table window_fade_table;
 
 #ifdef TESTS
@@ -1431,6 +1433,7 @@ static bool do_window_opacity(char *message)
     if (context) {
         context->alpha = alpha;
         context->duration = 0.0f;
+        context->cancelled = false;
         context->generation = sa_fade_next_generation(context->generation);
         pthread_mutex_unlock(&window_fade_lock);
         return true;
@@ -1438,6 +1441,32 @@ static bool do_window_opacity(char *message)
     pthread_mutex_unlock(&window_fade_lock);
     return window_fade_set_alpha &&
            window_fade_set_alpha(SLSMainConnectionID(), wid, alpha) == kCGErrorSuccess;
+}
+
+static bool do_window_opacity_now(char *message)
+{
+    uint32_t wid;
+    float alpha, duration;
+    unpack(wid);
+    unpack(alpha);
+    unpack(duration);
+    if (!wid || !sa_opacity_is_safe(alpha) || duration != 0.0f) return false;
+
+    // Serialize the alpha write and cancellation with the fade worker's
+    // generation check and write. An older frame cannot follow this ACK.
+    pthread_mutex_lock(&window_fade_write_lock);
+    bool applied = window_fade_set_alpha && window_fade_set_alpha(SLSMainConnectionID(), wid, alpha) == kCGErrorSuccess;
+    if (applied) {
+        pthread_mutex_lock(&window_fade_lock);
+        struct window_fade_context *context = table_find(&window_fade_table, &wid);
+        if (context) {
+            context->cancelled = true;
+            context->generation = sa_fade_next_generation(context->generation);
+        }
+        pthread_mutex_unlock(&window_fade_lock);
+    }
+    pthread_mutex_unlock(&window_fade_write_lock);
+    return applied;
 }
 
 static void window_fade_destroy_locked(struct window_fade_context *context)
@@ -1461,6 +1490,11 @@ static void *window_fade_thread_proc(void *data)
     struct window_fade_context *context = data;
 entry:
     pthread_mutex_lock(&window_fade_lock);
+    if (context->cancelled) {
+        window_fade_destroy_locked(context);
+        pthread_mutex_unlock(&window_fade_lock);
+        return NULL;
+    }
     uint64_t work_generation = context->generation;
     float end_alpha = context->alpha;
     float duration = context->duration;
@@ -1481,16 +1515,21 @@ entry:
     int total_duration = (int) ((double) duration * 1000.0);
     int frame_count = total_duration / frame_duration + 1;
     for (int frame_index = 1; frame_index <= frame_count; ++frame_index) {
+        pthread_mutex_lock(&window_fade_write_lock);
         pthread_mutex_lock(&window_fade_lock);
         bool retargeted = context->generation != work_generation;
         pthread_mutex_unlock(&window_fade_lock);
-        if (retargeted) goto entry;
+        if (retargeted) {
+            pthread_mutex_unlock(&window_fade_write_lock);
+            goto entry;
+        }
 
         float t = (float) frame_index / (float) frame_count;
         float alpha = lerp(start_alpha, t, end_alpha);
-        if (!sa_opacity_is_safe(alpha) ||
-            (!window_fade_set_alpha ||
-             window_fade_set_alpha(SLSMainConnectionID(), context->wid, alpha) != kCGErrorSuccess)) {
+        bool applied = sa_opacity_is_safe(alpha) && window_fade_set_alpha &&
+                       window_fade_set_alpha(SLSMainConnectionID(), context->wid, alpha) == kCGErrorSuccess;
+        pthread_mutex_unlock(&window_fade_write_lock);
+        if (!applied) {
             pthread_mutex_lock(&window_fade_lock);
             bool retry = window_fade_failure_should_retry_locked(context, work_generation);
             pthread_mutex_unlock(&window_fade_lock);
@@ -1529,6 +1568,7 @@ static bool do_window_opacity_fade(char *message)
     if (context) {
         context->alpha = alpha;
         context->duration = duration;
+        context->cancelled = false;
         context->generation = sa_fade_next_generation(context->generation);
         pthread_mutex_unlock(&window_fade_lock);
         return true;
@@ -1818,6 +1858,9 @@ static bool handle_message(int sockfd, char *message, size_t length)
     } break;
     case SA_OPCODE_WINDOW_OPACITY: {
         status = do_window_opacity(message);
+    } break;
+    case SA_OPCODE_WINDOW_OPACITY_NOW: {
+        status = do_window_opacity_now(message);
     } break;
     case SA_OPCODE_WINDOW_OPACITY_FADE: {
         status = do_window_opacity_fade(message);

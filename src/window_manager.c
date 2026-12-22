@@ -1222,9 +1222,9 @@ bool window_manager_set_opacity(struct window_manager *wm, struct window *window
     float factor = window_manager_inactive_opacity_enabled(wm) ? window->dim_opacity_factor : 0.0f;
     float alpha = factor ? opacity * factor : opacity;
     if (!scripting_addition_set_opacity(window->id, alpha, wm->window_opacity_duration)) return false;
+    // A legacy opacity request can queue a fade. Only an immediate confirmed
+    // write in the dimming pass may clear the restore obligation.
     window->opacity_target = opacity;
-    window->dim_opacity_factor = factor;
-    window->dim_opacity_uncertain = false;
     return true;
 }
 
@@ -1361,13 +1361,20 @@ enum { WINDOW_DIM_OPACITY_BUDGET_MS = 30, WINDOW_DIM_OPACITY_BACKOFF_MS = 250 };
 struct window_dim_opacity_pass
 {
     uint64_t deadline;
-    bool immediate;
     bool rejected;
 };
 
 bool window_manager_dim_opacity_retry_due(struct window_manager *wm)
 {
     return wm->dim_opacity_retry_after && wm->dim_opacity_retry_after <= socket_io_monotonic_ns();
+}
+
+bool window_manager_dim_opacity_has_restore_state(struct window_manager *wm)
+{
+    table_for (struct window *window, wm->window, {
+        if (window->dim_opacity_factor || window->dim_opacity_uncertain) return true;
+    })
+    return false;
 }
 
 static void window_manager_set_dim_opacity(struct window_manager *wm, struct window *window, float factor,
@@ -1388,8 +1395,7 @@ static void window_manager_set_dim_opacity(struct window_manager *wm, struct win
     // Use yabai's base opacity, not an alpha that may already be dimmed or fading.
     float base = window->opacity_target ? window->opacity_target : 1.0f;
     float alpha = factor ? base * factor : base;
-    float duration = pass->immediate ? 0.0f : wm->window_opacity_duration;
-    switch (scripting_addition_set_opacity_until(window->id, alpha, duration, pass->deadline)) {
+    switch (scripting_addition_set_opacity_now_until(window->id, alpha, pass->deadline)) {
     case SA_OPACITY_ACKNOWLEDGED:
         window->dim_opacity_factor = factor;
         window->dim_opacity_uncertain = false;
@@ -1418,7 +1424,7 @@ bool window_manager_restore_dim_opacity(struct window_manager *wm)
 {
     // A repeated explicit disable is allowed to retry without the automatic backoff.
     wm->dim_opacity_retry_after = 0;
-    struct window_dim_opacity_pass pass = { .immediate = true };
+    struct window_dim_opacity_pass pass = {0};
     table_for (struct window *window, wm->window, {
         window_manager_set_dim_opacity(wm, window, 0.0f, &pass);
     })
@@ -1481,7 +1487,7 @@ void window_manager_refresh_window_dims(struct window_manager *wm)
 {
     if (!wm->window.count || window_manager_dim_opacity_retry_due(wm)) wm->dim_opacity_retry_after = 0;
     if (!wm->window.count) return;
-    struct window_dim_opacity_pass pass = { .immediate = !window_manager_inactive_opacity_enabled(wm) };
+    struct window_dim_opacity_pass pass = {0};
     CFArrayRef topology = window_manager_window_dimming_enabled(wm) ? SLSCopyManagedDisplaySpaces(g_connection) : NULL;
     table_for (struct window *window, wm->window, {
         window_manager_refresh_window_effects(wm, window, topology, &pass);

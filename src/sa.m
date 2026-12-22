@@ -575,9 +575,8 @@ bool scripting_addition_move_window(uint32_t wid, int x, int y)
 }
 
 static bool scripting_addition_build_opacity(struct sa_payload_builder *builder, uint8_t *bytes,
-                                             uint32_t wid, float opacity, float duration)
+                                             uint8_t op, uint32_t wid, float opacity, float duration)
 {
-    uint8_t op = duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY;
     return wid && sa_opacity_is_safe(opacity) && sa_opacity_duration_is_safe(duration) &&
            sa_payload_builder_init(builder, bytes, SA_SOCKET_BUFF_LEN, op) &&
            sa_payload_builder_append(builder, &wid, sizeof(wid)) &&
@@ -589,7 +588,8 @@ bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration)
 {
     uint8_t bytes[SA_SOCKET_BUFF_LEN];
     struct sa_payload_builder builder;
-    return scripting_addition_build_opacity(&builder, bytes, wid, opacity, duration) &&
+    uint8_t op = duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY;
+    return scripting_addition_build_opacity(&builder, bytes, op, wid, opacity, duration) &&
            scripting_addition_send_payload(&builder);
 }
 
@@ -624,13 +624,12 @@ static enum sa_opacity_result (*scripting_addition_opacity_transport)(const uint
 #define scripting_addition_opacity_transport scripting_addition_send_opacity_until
 #endif
 
-enum sa_opacity_result scripting_addition_set_opacity_until(uint32_t wid, float opacity, float duration,
-                                                          uint64_t deadline)
+enum sa_opacity_result scripting_addition_set_opacity_now_until(uint32_t wid, float opacity, uint64_t deadline)
 {
     uint8_t bytes[SA_SOCKET_BUFF_LEN];
     struct sa_payload_builder builder;
     size_t length;
-    if (!scripting_addition_build_opacity(&builder, bytes, wid, opacity, duration) ||
+    if (!scripting_addition_build_opacity(&builder, bytes, SA_OPCODE_WINDOW_OPACITY_NOW, wid, opacity, 0.0f) ||
         !sa_payload_builder_finish(&builder, &length)) return SA_OPACITY_FAILED;
     return scripting_addition_opacity_transport(bytes, length, deadline);
 }

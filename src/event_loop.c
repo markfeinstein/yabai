@@ -4532,10 +4532,36 @@ static bool event_loop_refresh_window_dim(struct window_manager *wm, struct even
     case MOUSE_DRAGGED:
     case WINDOW_TITLE_CHANGED:
     case MENU_BAR_REFRESH:
+    case WINDOW_DIM_OPACITY_RESUME:
         return false;
     default:
         return true;
     }
+}
+
+static void event_loop_fire_dim_opacity_retry(uint64_t generation)
+{
+    uint64_t token = generation;
+    if (!__atomic_compare_exchange_n(&g_event_loop.dim_opacity_retry_scheduled, &token, 0, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    (void) event_loop_try_post_generation(&g_event_loop, generation, WINDOW_DIM_OPACITY_RESUME, NULL, 0);
+}
+
+static void event_loop_schedule_dim_opacity_retry(struct event_loop *event_loop, struct window_manager *wm)
+{
+    if (__atomic_load_n(&event_loop->dim_opacity_retry_scheduled, __ATOMIC_ACQUIRE) ||
+        !window_manager_dim_opacity_has_restore_state(wm)) return;
+
+    uint64_t generation = event_loop_generation_snapshot(event_loop);
+    if (!generation) return;
+    uint64_t token = 0;
+    if (!__atomic_compare_exchange_n(&event_loop->dim_opacity_retry_scheduled, &token, generation, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    uint64_t now = socket_io_monotonic_ns();
+    uint64_t remaining = wm->dim_opacity_retry_after > now ? wm->dim_opacity_retry_after - now : 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) remaining), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        event_loop_fire_dim_opacity_retry(generation);
+    });
 }
 
 static void event_loop_finish_window_dimming(struct event_loop *event_loop, struct window_manager *wm,
@@ -4548,6 +4574,8 @@ static void event_loop_finish_window_dimming(struct event_loop *event_loop, stru
     }
     if (wm->dim_opacity_retry_after == WINDOW_DIM_OPACITY_CONTINUE) {
         event_loop_post(event_loop, WINDOW_DIM_OPACITY_RESUME, NULL, 0);
+    } else if (wm->dim_opacity_retry_after) {
+        event_loop_schedule_dim_opacity_retry(event_loop, wm);
     }
 }
 
@@ -4891,6 +4919,7 @@ static void event_loop_cleanup(struct event_loop *event_loop)
     __atomic_store_n(&event_loop->managed_window_correction_pending, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&event_loop->managed_window_correction_hint_pending, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&event_loop->managed_window_correction_scheduled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&event_loop->dim_opacity_retry_scheduled, 0, __ATOMIC_RELEASE);
     event_loop_close_producer_admission(event_loop);
 
     if (event_loop->queue.events) {
@@ -4929,6 +4958,7 @@ bool event_loop_begin_bootstrap(struct event_loop *event_loop, event_loop_bootst
     __atomic_store_n(&event_loop->producer_admission, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&event_loop->shutdown_owner, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&event_loop->is_running, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&event_loop->dim_opacity_retry_scheduled, 0, __ATOMIC_RELEASE);
     event_loop->producer_sync_initialized = false;
     event_loop->semaphore = NULL;
     event_loop->queue = (struct event_queue) {0};

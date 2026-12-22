@@ -143,6 +143,7 @@ struct event_loop
     struct event_queue queue;
     volatile uint32_t topology_resync_pending;
     volatile uint64_t topology_resync_retry_scheduled;
+    volatile uint64_t dim_opacity_retry_scheduled;
     volatile uint32_t managed_window_correction_pending;
     volatile uint32_t managed_window_correction_hint_pending;
     volatile uint64_t managed_window_correction_scheduled;

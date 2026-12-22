@@ -52,6 +52,7 @@ static inline bool sa_message_fixed_length(uint8_t op, size_t length)
     case SA_OPCODE_SPACE_DESTROY:         return length == 9;
     case SA_OPCODE_SPACE_MOVE:            return length == 26;
     case SA_OPCODE_WINDOW_MOVE:
+    case SA_OPCODE_WINDOW_OPACITY_NOW:
     case SA_OPCODE_WINDOW_OPACITY:
     case SA_OPCODE_WINDOW_OPACITY_FADE:   return length == 13;
     case SA_OPCODE_WINDOW_LAYER:           return length == 9;
@@ -129,6 +130,7 @@ static inline bool sa_message_is_valid(const void *message, size_t length)
         return sa_message_read(&cursor, &wid, sizeof(wid)) && wid &&
                sa_message_read(&cursor, &integer, sizeof(integer)) &&
                sa_message_read(&cursor, &integer, sizeof(integer)) && cursor.at == cursor.end;
+    case SA_OPCODE_WINDOW_OPACITY_NOW:
     case SA_OPCODE_WINDOW_OPACITY:
         return sa_message_read(&cursor, &wid, sizeof(wid)) && wid &&
                sa_message_read(&cursor, &opacity, sizeof(opacity)) && sa_opacity_is_safe(opacity) &&
