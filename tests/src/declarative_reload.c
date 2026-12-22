@@ -522,12 +522,15 @@ TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_me
     TEST_CHECK(declarative_reload_run(&ops, NULL), true);
     TEST_CHECK(view->root->window_area[0].w, 594.0f);
     TEST_CHECK(view->root->window_area[2].w, 198.0f);
+    TEST_CHECK(window_node_make_window_order_head(view->root, 2), true);
     TEST_CHECK(window_node_make_window_order_head(view->root, 1), true);
+    TEST_CHECK(view_track_top_window(view, 1), 2U);
 
     declarative_reload_set_inventory(&fixture, 4);
     TEST_CHECK(declarative_reload_run(&ops, NULL), true);
     struct window_node *root = view->root;
     TEST_CHECK(root->window_count, 4);
+    TEST_CHECK(view_track_top_window(view, 1), 2U);
     TEST_CHECK(memcmp(root->window_list, fixture.wids, sizeof(fixture.wids)), 0);
     TEST_CHECK(memcmp(&root->window_area[1], &root->window_area[3], sizeof(struct area)), 0);
     TEST_CHECK(g_window_manager.managed_window.count, 4);

@@ -367,6 +367,8 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
     struct view view = { .root = &root, .layout = VIEW_COLUMNS };
     struct window add = { .id = 14 }, remove = { .id = 12 };
     struct view_track_settings tracks = { .limit = 3 };
+    TEST_OVERRIDE(g_space_manager.tracks, tracks);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 12);
     TEST_CHECK(window_node_make_window_order_head(&root, 12), true);
     TEST_CHECK(view_add_window_node_with_insertion_point(&view, &add, 11), &root);
     TEST_CHECK(root.window_count, 4);
@@ -374,6 +376,8 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
     TEST_CHECK(root.window_list[1], 12U);
     TEST_CHECK(root.window_list[2], 13U);
     TEST_CHECK(root.window_list[3], 14U);
+    TEST_CHECK(root.window_order[0], 12U);
+    TEST_CHECK(view_track_top_window(&view, 2), 13U);
     view_update_tracks(&view, &tracks);
     TEST_CHECK(root.window_area[2].x, 533.0f);
     TEST_CHECK(root.window_area[3].x, 533.0f);
@@ -385,6 +389,9 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
     TEST_CHECK(root.window_list[2], 14U);
     TEST_CHECK(root.window_area[1].x, 267.0f);
     TEST_CHECK(root.window_area[2].x, 533.0f);
+    g_window_manager.focused_window_id = remove.id;
+    TEST_CHECK(view_add_window_node_with_insertion_point(&view, &remove, 0), &root);
+    TEST_CHECK(view_track_top_window(&view, 2), 12U);
 })
 
 TEST_FUNC(weighted_tracks_query_reports_type_and_first_and_last_track,

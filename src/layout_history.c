@@ -472,7 +472,8 @@ static enum layout_history_result layout_history_verify_live(struct view *view,
 
 static enum layout_history_result layout_history_apply(struct view *view,
                                                        const struct layout_history_image *current,
-                                                       const struct layout_history_image *target)
+                                                       const struct layout_history_image *target,
+                                                       const uint32_t *order)
 {
     if (current->sid != target->sid || strcmp(current->uuid, target->uuid) ||
         !layout_history_same_inventory(current, target) || !layout_history_same_scaffold(current, target)) {
@@ -504,7 +505,7 @@ static enum layout_history_result layout_history_apply(struct view *view,
         node->window_count = saved->window_count;
         size_t length = saved->window_count * sizeof(uint32_t);
         memcpy(node->window_list, target->window_list + saved->first_window, length);
-        memcpy(node->window_order, target->window_order + saved->first_window, length);
+        memcpy(node->window_order, order + saved->first_window, length);
         if (saved->left) {
             node->left = nodes[saved->left - 1];
             node->right = nodes[saved->right - 1];
@@ -571,7 +572,11 @@ static enum layout_history_result layout_history_step(uint64_t sid, bool redo)
     }
     const struct layout_history_entry *entry = journal->entries[redo ? journal->cursor : journal->cursor - 1];
     const struct layout_history_image *target = redo ? &entry->after : &entry->before;
-    enum layout_history_result result = layout_history_apply(view, &current, target);
+    /* Undo a track edit, not the focus changes made since it was recorded.
+     * Track layouts always use one flat root. Named restores remain explicit. */
+    bool keep_focus = view_layout_is_tracks(current.layout) && view_layout_is_tracks(target->layout);
+    enum layout_history_result result = layout_history_apply(view, &current, target,
+        keep_focus ? current.window_order : target->window_order);
     if (result == LAYOUT_HISTORY_OK) {
         if (redo) ++journal->cursor;
         else --journal->cursor;
@@ -667,7 +672,7 @@ static enum layout_history_result layout_history_restore_snapshot(uint64_t sid, 
         entry->before = current;
         entry->after = target;
     }
-    enum layout_history_result result = layout_history_apply(view, &current, &target);
+    enum layout_history_result result = layout_history_apply(view, &current, &target, target.window_order);
     if (entry) {
         if (result == LAYOUT_HISTORY_OK) layout_history_append(entry);
         else legacy_allocation_free(entry);

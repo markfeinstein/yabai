@@ -1231,6 +1231,18 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
     return view->root;
 }
 
+/* In a track layout slot order and focus history are independent. Arrival
+ * through inventory is not evidence of focus. */
+static void window_node_insert_recency(struct window_node *node, uint32_t wid, bool tracks, uint32_t focused)
+{
+    if (tracks && wid != focused) {
+        node->window_order[node->window_count] = wid;
+    } else {
+        memmove(node->window_order + 1, node->window_order, sizeof(uint32_t) * node->window_count);
+        node->window_order[0] = wid;
+    }
+}
+
 static bool view_stack_window_node_at(struct window_node *node, struct window *window, bool append)
 {
     if (node->window_count >= NODE_MAX_WINDOW_COUNT) return false;
@@ -1250,8 +1262,7 @@ static bool view_stack_window_node_at(struct window_node *node, struct window *w
     }
 
     node->window_list[insert_index] = window->id;
-    memmove(node->window_order + 1, node->window_order, sizeof(uint32_t) * node->window_count);
-    node->window_order[0] = window->id;
+    window_node_insert_recency(node, window->id, append, g_window_manager.focused_window_id);
     ++node->window_count;
     insert_feedback_rekey(node, prev_order_head);
 

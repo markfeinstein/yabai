@@ -508,6 +508,32 @@ TEST_FUNC(weighted_tracks_mouse_swap_keeps_focus_recency_and_records_slots,
     TEST_CHECK(view->root->window_list[2], last->id);
 })
 
+TEST_FUNC(weighted_tracks_slot_edits_and_undo_preserve_overflow_focus,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    if (!message_test_layout_set_stack(&g_space_manager, view, VIEW_STACK)) return false;
+    view->layout = VIEW_COLUMNS;
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    struct window *a = &fixture.windows[0], *b = &fixture.windows[1], *c = &fixture.windows[2];
+    g_window_manager.focused_window_id = a->id;
+    TEST_CHECK(window_node_make_window_order_head(view->root, b->id), true);
+    TEST_CHECK(window_node_make_window_order_head(view->root, a->id), true);
+    TEST_CHECK(window_manager_swap_window(&g_space_manager, &g_window_manager, b, c), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(view->root->window_list[1], c->id);
+    TEST_CHECK(view_track_top_window(view, 1), b->id);
+    g_window_manager.focused_window_id = c->id;
+    TEST_CHECK(window_node_make_window_order_head(view->root, c->id), true);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view->root->window_list[1], b->id);
+    TEST_CHECK(view_track_top_window(view, 1), c->id);
+    TEST_CHECK(window_node_make_window_order_head(view->root, b->id), true);
+    g_window_manager.focused_window_id = b->id;
+    TEST_CHECK(layout_history_step(view->sid, true), LAYOUT_HISTORY_OK);
+    TEST_CHECK(view->root->window_list[1], c->id);
+    TEST_CHECK(view_track_top_window(view, 1), b->id);
+})
+
 TEST_FUNC(weighted_tracks_reject_explicit_cross_space_stack_without_mutation,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;
@@ -588,6 +614,9 @@ TEST_FUNC(weighted_tracks_cli_native_actions_focus_and_history_use_live_settings
     unsigned updates = fixture.updates, flushes = fixture.flushes;
     TEST_OVERRIDE(g_mouse_state.ffm_window_id, last->id);
     window_did_receive_focus(&g_window_manager, &g_mouse_state, last);
+    // Exercise the inventory pass queued by focus, not only the callback.
+    uint32_t present[] = { first->id, second->id, last->id };
+    TEST_CHECK(window_manager_reconcile_windows_on_space(&g_window_manager, view, present, 3, true), true);
     TEST_CHECK(fixture.updates, updates);
     TEST_CHECK(fixture.flushes, flushes);
     TEST_CHECK(memcmp(view->root->window_list, membership, sizeof(membership)), 0);

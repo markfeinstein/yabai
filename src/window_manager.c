@@ -3305,13 +3305,14 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
     struct layout_history_image before;
     layout_history_begin(wm, a_view == b_view ? a_view : NULL, &before);
     if (a_node == b_node) {
-        window_node_swap_window_slots(a_node, a->id, b->id, true);
+        bool tracks = view_layout_is_tracks(a_view->layout);
+        window_node_swap_window_slots(a_node, a->id, b->id, !tracks);
 
         bool defer_accordion_flush = window_manager_defer_accordion_swap_flush(a_view,
             wm->focused_window_id, a->id, b->id);
-        if (a->id == wm->focused_window_id) {
+        if (!tracks && a->id == wm->focused_window_id) {
             window_manager_focus_window_with_raise(&b->application->psn, b->id, b->ref);
-        } else if (b->id == wm->focused_window_id) {
+        } else if (!tracks && b->id == wm->focused_window_id) {
             window_manager_focus_window_with_raise(&a->application->psn, a->id, a->ref);
         }
 
@@ -4104,6 +4105,7 @@ static bool window_manager_check_for_windows_on_space(struct window_manager *wm,
                 return false;
             }
             view_set_flag(existing_view, VIEW_IS_DIRTY);
+            view_set_flag(view, VIEW_IS_DIRTY);
             window_manager_record_mutated_view(mutated_views, mutated_count, mutated_capacity, existing_view);
         }
 
@@ -4133,6 +4135,8 @@ static void window_manager_finalize_mutated_views(struct view **mutated_views, i
 {
     for (int i = 0; i < mutated_count; ++i) {
         struct view *mutated_view = mutated_views[i];
+        if (view_layout_is_tracks(mutated_view->layout) && !view_is_invalid(mutated_view) &&
+            !view_is_dirty(mutated_view)) continue;
         if (view_layout_has_window_areas(mutated_view->layout)) view_update(mutated_view);
         if (view_is_dirty(mutated_view)) view_flush(mutated_view);
     }

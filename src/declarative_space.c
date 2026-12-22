@@ -1222,7 +1222,7 @@ static bool declarative_space_prune_empty_leaf(struct declarative_space_prepared
     return true;
 }
 
-static bool declarative_space_stack_add(struct window_node *node, uint32_t wid, bool append)
+static bool declarative_space_stack_add(struct window_node *node, uint32_t wid, bool append, uint32_t focused)
 {
     if (node->window_count >= NODE_MAX_WINDOW_COUNT) return false;
     int index = node->window_count;
@@ -1232,11 +1232,9 @@ static bool declarative_space_stack_add(struct window_node *node, uint32_t wid, 
         }
         memmove(node->window_list + index + 1, node->window_list + index,
                 (size_t) (node->window_count - index) * sizeof(uint32_t));
-        memmove(node->window_order + 1, node->window_order,
-                (size_t) node->window_count * sizeof(uint32_t));
     }
     node->window_list[index] = wid;
-    node->window_order[0] = wid;
+    window_node_insert_recency(node, wid, append, focused);
     ++node->window_count;
     return true;
 }
@@ -1462,7 +1460,7 @@ static bool declarative_space_bsp_add_indexed(struct window_node *root,
         choice = view_bsp_fit_choose(root, leaf, window, fit);
         if (choice.leaf) leaf = choice.leaf;
         if (choice.stack) {
-            if (!declarative_space_stack_add(leaf, wid, false)) return false;
+            if (!declarative_space_stack_add(leaf, wid, false, 0)) return false;
             added_entry->node = leaf;
             if (view_bsp_fit_has_area(fit->root_area)) {
                 root->area = fit->root_area;
@@ -1814,7 +1812,7 @@ static bool declarative_space_make_converted_root(struct declarative_space_prepa
             uint32_t wid = target->final_wids[i];
             struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
             if (!entry || entry->node) continue;
-            if (!declarative_space_stack_add(root, wid, view_layout_is_tracks(layout))) return false;
+            if (!declarative_space_stack_add(root, wid, view_layout_is_tracks(layout), defaults->focused_window_id)) return false;
             entry->node = root;
         }
         return true;
@@ -1960,7 +1958,8 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
         uint32_t wid = target->final_wids[i];
         struct declarative_space_tree_index_entry *entry = declarative_space_tree_find(target, wid);
         if (!entry || entry->node) continue;
-        bool added = view_layout_is_single_root(layout) ? declarative_space_stack_add(root, wid, view_layout_is_tracks(layout)) :
+        bool added = view_layout_is_single_root(layout) ?
+                     declarative_space_stack_add(root, wid, view_layout_is_tracks(layout), defaults->focused_window_id) :
                      declarative_space_bsp_add_indexed(root, target, &context, wid, target->final_insertion_point,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE].value.integer,
                          target->effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32,
