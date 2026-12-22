@@ -462,6 +462,9 @@ static enum declarative_apply_result declarative_apply_runtime_setting_to_view(e
         break;
     case DECLARATIVE_CONFIG_LAYOUT:
         if (!declarative_runtime_operation_ops.set_layout_for_all_spaces(&g_space_manager, value->enumeration)) return DECLARATIVE_APPLY_LAYOUT_FAILED;
+        table_for (struct view *space, g_space_manager.view, {
+            layout_history_check_inheritance(space->sid, value->enumeration);
+        })
         break;
     case DECLARATIVE_CONFIG_SPLIT_RATIO:
         if (view) {

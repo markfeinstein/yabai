@@ -236,7 +236,11 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
         }
     }
 
+    out->inherited_layout = out->fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer;
     if (mode == DECLARATIVE_SPACE_PRESERVE_RUNTIME && runtime) {
+        if (runtime->global[DECLARATIVE_CONFIG_LAYOUT].present) {
+            out->inherited_layout = runtime->global[DECLARATIVE_CONFIG_LAYOUT].value.integer;
+        }
         for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
             int field = declarative_space_field_for_id(id);
             if (field < 0) continue;
@@ -2714,6 +2718,15 @@ static bool declarative_space_transition_postcommit_impl(struct declarative_spac
     struct declarative_space_postcommit_ops ops = declarative_space_ops(provided);
     struct declarative_space_preparation *p = &transition->preparation;
     declarative_space_postcommit_active = true;
+    /* The managed table is already published. Invalidate history before
+     * running any callbacks, never while the transition can still abort. */
+    for (size_t i = 0; i < p->target_count; ++i) {
+        const struct declarative_space_prepared_target *target = &p->targets[i];
+        if (target->membership_changed) layout_history_clear_space(target->target.sid);
+        else if (!p->imperative_layout && target->target.is_user_space) {
+            layout_history_check_inheritance(target->target.sid, target->effective.inherited_layout);
+        }
+    }
     for (size_t i = 0; i < p->removal_count; ++i) {
         struct window *window = p->removal_windows[i];
         if (!window) continue;

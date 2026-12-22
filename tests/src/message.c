@@ -403,6 +403,64 @@ static bool message_test_weighted_tracks_transport(char *message, size_t length)
     return true;
 }
 
+static uint32_t *message_test_layout_single_inventory(uint64_t *sids, int sid_count, int cid,
+                                                      int *count, bool mode, bool *succeeded)
+{
+    static uint32_t wid = 12300;
+    *succeeded = sid_count == 1 && message_test_layout_is_user(*sids);
+    *count = *succeeded ? 1 : 0;
+    return &wid;
+}
+
+TEST_FUNC(message_layout_history_does_not_cross_layout_policy_or_inventory_changes,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    TEST_OVERRIDE(declarative_runtime_operation_ops.space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_space_is_user, message_test_layout_is_user);
+    TEST_OVERRIDE(space_manager_test_layout_window_list, message_test_layout_single_inventory);
+    TEST_OVERRIDE(space_manager_test_active_space_id, view->sid);
+    TEST_OVERRIDE(scripting_addition_transport, message_test_weighted_tracks_transport);
+    TEST_OVERRIDE(test_space_platform.copy_window_spaces, message_test_weighted_tracks_not_sticky);
+    TEST_OVERRIDE(g_space_manager.layout, VIEW_BSP);
+    TEST_SAVE(g_declarative_runtime_state);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(g_window_manager.disable_window_sublayer_auto, true);
+    fixture.windows[0].is_root = true;
+    window_set_rule_flag(&fixture.windows[0], WINDOW_RULE_MANAGED);
+    for (unsigned i = 1; i < array_count(fixture.windows); ++i) {
+        table_remove(&g_window_manager.managed_window, &fixture.windows[i].id);
+    }
+    layout_history_release_tree(view->root->left);
+    layout_history_release_tree(view->root->right);
+    *view->root = (struct window_node) { .window_count = 1, .window_list = {12300}, .window_order = {12300} };
+
+    struct declarative_value floating = { .present = true, .enumeration = VIEW_FLOAT };
+    struct declarative_value stack = { .present = true, .enumeration = VIEW_STACK };
+    char command[] = "--layout\0stack\0";
+    TEST_CHECK(message_test_layout_history_response(command, NULL), true);
+    TEST_CHECK(layout_history_find_journal(view->sid) != NULL, true);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &floating, 0), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(view->layout, VIEW_STACK);
+    struct window_node *root = view->root;
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(view->layout, VIEW_STACK);
+    TEST_CHECK(view_check_flag(view, VIEW_LAYOUT), VIEW_LAYOUT);
+
+    TEST_CHECK(layout_history_set_space_layout(view->sid, VIEW_BSP), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(layout_history_set_space_layout(view->sid, VIEW_STACK), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(layout_history_find_journal(view->sid) != NULL, true);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &floating, view->sid), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(g_window_manager.managed_window.count, 0);
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_LAYOUT, &stack, view->sid), DECLARATIVE_APPLY_OK);
+    TEST_CHECK(g_window_manager.managed_window.count, 1);
+    root = view->root;
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_EMPTY);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(view->layout, VIEW_STACK);
+});
+
 TEST_FUNC(weighted_tracks_window_query_stack_index_is_local_to_overflow,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;

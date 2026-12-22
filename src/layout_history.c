@@ -58,6 +58,22 @@ static void layout_history_clear_space(uint64_t sid)
     if (journal) layout_history_clear_journal(journal);
 }
 
+/* A runtime layout can hide a policy change. Never let undo remove that
+ * override and publish a layout that the Space no longer inherits. */
+static void layout_history_check_inheritance(uint64_t sid, enum view_type inherited)
+{
+    struct layout_history_journal *journal = layout_history_find_journal(sid);
+    if (!journal) return;
+    for (unsigned i = 0; i < journal->count; ++i) {
+        const struct layout_history_entry *entry = journal->entries[i];
+        if ((!entry->before.explicit_layout && entry->before.layout != inherited) ||
+            (!entry->after.explicit_layout && entry->after.layout != inherited)) {
+            layout_history_clear_journal(journal);
+            return;
+        }
+    }
+}
+
 static struct layout_history_journal *layout_history_new_journal(uint64_t sid)
 {
     for (unsigned i = 0; i < LAYOUT_HISTORY_SPACE_LIMIT; ++i) {

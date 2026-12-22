@@ -64,6 +64,7 @@ struct declarative_space_defaults
 
 struct declarative_space_effective
 {
+    enum view_type inherited_layout; /* before the runtime Space override */
     struct declarative_runtime_cell fields[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
 };
 
