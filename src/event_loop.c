@@ -2705,7 +2705,13 @@ static bool event_loop_space_creation_needs_remap(uint64_t sid)
 #else
     CFStringRef uuid = SLSSpaceCopyName(g_connection, sid);
 #endif
-    bool needs_remap = event_loop_space_uuid_exists_at_another_sid(sid, uuid);
+    struct view *known = space_manager_lookup_view(&g_space_manager, sid);
+    bool identified = uuid && CFStringGetLength(uuid);
+    /* A newly observed SID with no UUID is not proof of a new Space.
+     * Let the two-sample repair establish it, including UUID-less Spaces. */
+    bool needs_remap = !identified ? !known :
+        event_loop_space_uuid_exists_at_another_sid(sid, uuid) ||
+        (known && known->uuid && CFStringGetLength(known->uuid) && !CFEqual(known->uuid, uuid));
     if (uuid) CFRelease(uuid);
     return needs_remap;
 }

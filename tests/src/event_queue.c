@@ -1408,6 +1408,8 @@ TEST_FUNC(event_loop_reconfiguration_repairs_surviving_display_label_after_renum
 
 static void topology_fixture_skip_view_update(struct view *view, void *context) {}
 
+static CFStringRef topology_fixture_unresolved_uuid(uint64_t sid) { return NULL; }
+
 static int topology_early_inventories;
 static bool topology_fixture_early_inventory(struct space_manager *sm)
 {
@@ -1482,6 +1484,15 @@ TEST_FUNC(event_loop_topology_reparent_prefers_existing_space_uuid_over_empty_li
     TEST_CHECK(topology_early_inventories, 0);
     TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
     TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), original);
+
+    /* WindowServer may not yet have a UUID when this event arrives. */
+    g_event_loop.topology_resync_pending = 0;
+    event_loop_test_copy_space_uuid = topology_fixture_unresolved_uuid;
+    EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
+    event_loop_test_copy_space_uuid = topology_fixture_uuid;
+    TEST_CHECK(g_event_loop.topology_resync_pending, 1U);
+    TEST_CHECK(topology_early_inventories, 0);
+    TEST_CHECK(space_manager_lookup_view(&g_space_manager, 20), NULL);
 
     /* A different inventory path may already have created a placeholder. */
     struct view *provisional = space_manager_find_view(&g_space_manager, 20);

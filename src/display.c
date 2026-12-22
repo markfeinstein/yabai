@@ -80,15 +80,11 @@ static bool display_names_ambiguous(uint32_t did, CFStringRef uuid, CFStringRef 
 {
     pthread_mutex_lock(&display_names_lock);
     CFArrayRef old = display_names ? CFDictionaryGetValue(display_names, (void *)(uintptr_t) did) : NULL;
-    bool ambiguous = false;
-    if (old && CFStringCompare(CFArrayGetValueAtIndex(old, 0), uuid,
-                               kCFCompareCaseInsensitive) != kCFCompareEqualTo) {
-        struct display_previous_name previous = { .uuid = uuid };
-        CFDictionaryApplyFunction(display_names, display_names_find_uuid, &previous);
-        // A different name could still belong to an intervening display whose
-        // configuration was superseded. Only a known UUID/name pair is safe.
-        ambiguous = !previous.name || !CFEqual(previous.name, name);
-    }
+    struct display_previous_name previous = { .uuid = uuid };
+    if (display_names) CFDictionaryApplyFunction(display_names, display_names_find_uuid, &previous);
+    /* Even a return to the original DID can race an intervening AppKit
+     * snapshot. Validate known names by UUID, not by the current DID. */
+    bool ambiguous = previous.name ? !CFEqual(previous.name, name) : old != NULL;
     pthread_mutex_unlock(&display_names_lock);
     return ambiguous;
 }

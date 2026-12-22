@@ -693,6 +693,11 @@ static CFStringRef declarative_topology_test_swapped_uuid(uint32_t did)
     return CFRetain(did == 1 ? CFSTR("display-b") : CFSTR("display-a"));
 }
 
+static CFStringRef declarative_topology_test_original_uuid(uint32_t did)
+{
+    return CFRetain(did == 1 ? CFSTR("display-a") : CFSTR("display-b"));
+}
+
 static CFStringRef declarative_topology_test_replacement_uuid(uint32_t did)
 {
     return CFRetain(did == 1 ? CFSTR("display-c") : CFSTR("display-a"));
@@ -759,6 +764,10 @@ TEST_FUNC(declarative_reconcile_display_name_waits_for_appkit_after_display_ids_
     revision = display_names_invalidate();
     TEST_CHECK(display_names_sample(stale, &complete, screens, 2, declarative_topology_test_swapped_uuid), false);
     // CG can advance again before the swapped AppKit rows were ever published.
+    // It can even return to the original UUIDs before AppKit catches up.
+    TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_original_uuid), false);
+    TEST_CHECK(complete, false);
+    revision = display_names_invalidate();
     // A changed name on DID 1 does not identify the previously unseen C.
     TEST_CHECK(display_names_sample(revision, &complete, screens, 2, declarative_topology_test_replacement_uuid), false);
     CFStringRef replacement_name = NULL;
