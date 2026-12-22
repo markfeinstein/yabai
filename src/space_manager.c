@@ -1052,18 +1052,27 @@ static bool space_manager_wait_for_window_list_space(uint64_t sid, uint32_t *win
     return false;
 }
 
-static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
-                                                    const struct space_manager_window_move_ops *ops,
-                                                    uint64_t (*observe_space)(uint32_t))
+static bool space_manager_move_window_list_with_retry_policy(uint64_t sid, uint32_t *window_list, int window_count,
+                                                             const struct space_manager_window_move_ops *ops,
+                                                             uint64_t (*observe_space)(uint32_t), bool retry_on_timeout)
 {
     if (!sid || window_count < 0 || (window_count && !window_list) || !ops) return false;
     if (!window_count) return true;
     bool (*transports[])(uint64_t, uint32_t *, int) = { ops->scripting_addition, ops->bridged, ops->fallback };
     for (size_t i = 0; i < array_count(transports); ++i) {
-        if (transports[i] && transports[i](sid, window_list, window_count) &&
-            space_manager_wait_for_window_list_space(sid, window_list, window_count, observe_space)) return true;
+        if (!transports[i] || !transports[i](sid, window_list, window_count)) continue;
+        bool verified = space_manager_wait_for_window_list_space(sid, window_list, window_count, observe_space);
+        // An accepted move may still take effect after a readback timeout.
+        if (verified || !retry_on_timeout) return verified;
     }
     return false;
+}
+
+static bool space_manager_move_window_list_with_ops(uint64_t sid, uint32_t *window_list, int window_count,
+                                                    const struct space_manager_window_move_ops *ops,
+                                                    uint64_t (*observe_space)(uint32_t))
+{
+    return space_manager_move_window_list_with_retry_policy(sid, window_list, window_count, ops, observe_space, true);
 }
 
 static bool space_manager_dispatch_window_list_using_bridge(uint64_t sid, uint32_t *window_list, int window_count)
@@ -1098,7 +1107,7 @@ static const struct space_manager_window_move_ops *space_manager_test_window_mov
 #endif
 
 static bool space_manager_move_window_list_to_space_internal(uint64_t sid, uint32_t *window_list, int window_count,
-                                                              uint64_t (*observe_space)(uint32_t))
+                                                             bool verify_membership)
 {
     const struct space_manager_window_move_ops default_move_ops = {
         .scripting_addition = scripting_addition_move_window_list_to_space,
@@ -1109,7 +1118,11 @@ static bool space_manager_move_window_list_to_space_internal(uint64_t sid, uint3
 #ifdef TESTS
     if (space_manager_test_window_move_ops) ops = space_manager_test_window_move_ops;
 #endif
-    bool moved = space_manager_move_window_list_with_ops(sid, window_list, window_count, ops, observe_space);
+    bool moved = verify_membership
+               ? space_manager_move_window_list_with_retry_policy(sid, window_list, window_count, ops,
+                                                                  space_manager_observe_window_single_space, false)
+               : space_manager_move_window_list_with_ops(sid, window_list, window_count, ops,
+                                                         space_manager_observe_window_space);
     if (!moved) {
         warn("%s: could not move %d window%s to Space %llu\n", __FUNCTION__, window_count,
              window_count == 1 ? "" : "s", (unsigned long long) sid);
@@ -1131,7 +1144,7 @@ bool space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
         return space_manager_test_move_window_list_to_space(sid, window_list, window_count);
     }
 #endif
-    return space_manager_move_window_list_to_space_internal(sid, window_list, window_count, space_manager_observe_window_space);
+    return space_manager_move_window_list_to_space_internal(sid, window_list, window_count, false);
 }
 
 bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
@@ -1145,8 +1158,7 @@ bool space_manager_move_window_to_space(uint64_t sid, struct window *window)
 
 bool space_manager_move_window_to_space_verified(uint64_t sid, struct window *window)
 {
-    return window && space_manager_move_window_list_to_space_internal(sid, &window->id, 1,
-                                                                       space_manager_observe_window_single_space);
+    return window && space_manager_move_window_list_to_space_internal(sid, &window->id, 1, true);
 }
 
 static inline uint64_t space_manager_find_first_user_space_for_display(uint32_t did)

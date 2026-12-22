@@ -1375,28 +1375,40 @@ enum hotkey_summon_membership_case
     HOTKEY_SUMMON_MEMBERSHIP_MISSING,
     HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE,
     HOTKEY_SUMMON_MEMBERSHIP_DELAYED,
+    HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED,
     HOTKEY_SUMMON_LEGACY_MOVE
 };
 
 static struct hotkey_summon_move_fixture
 {
     enum hotkey_summon_membership_case membership_case;
-    int transports, post_transport_reads, display_fallback_reads, waits, front_updates;
+    int scripting_addition_calls, bridge_calls, post_transport_reads, display_fallback_reads, waits, front_updates;
 } hotkey_summon_move_fixture;
 
-static bool hotkey_summon_test_transport(uint64_t sid, uint32_t *windows, int count)
+static bool hotkey_summon_test_scripting_addition(uint64_t sid, uint32_t *windows, int count)
 {
-    ++hotkey_summon_move_fixture.transports;
+    ++hotkey_summon_move_fixture.scripting_addition_calls;
     if (count != 1 || windows[0] != 1 || sid != 10) return false;
+    if (hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED) return false;
     hotkey_app_test.window_spaces[1] = hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE ? 10 : 0;
+    return true;
+}
+
+static bool hotkey_summon_test_bridge(uint64_t sid, uint32_t *windows, int count)
+{
+    ++hotkey_summon_move_fixture.bridge_calls;
+    if (count != 1 || windows[0] != 1 || sid != 10 || !hotkey_summon_move_fixture.scripting_addition_calls) return false;
+    hotkey_app_test.window_spaces[1] = 10;
     return true;
 }
 
 static uint64_t hotkey_summon_test_space_with_display_fallback(uint32_t wid)
 {
     if (wid != 1) return 0;
-    if (!hotkey_summon_move_fixture.transports) return 20;
+    if (!hotkey_summon_move_fixture.scripting_addition_calls) return 20;
     ++hotkey_summon_move_fixture.display_fallback_reads;
+    if (hotkey_summon_move_fixture.membership_case == HOTKEY_SUMMON_LEGACY_MOVE &&
+        !hotkey_summon_move_fixture.bridge_calls) return 20;
     return 10;
 }
 
@@ -1406,8 +1418,9 @@ static CFArrayRef hotkey_summon_test_copy_membership(int cid, int mask, CFArrayR
     (void) mask;
     (void) windows;
     uint64_t spaces[] = {20, 10};
-    if (!hotkey_summon_move_fixture.transports) return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 1, kCFNumberSInt64Type);
+    if (!hotkey_summon_move_fixture.scripting_addition_calls) return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 1, kCFNumberSInt64Type);
     ++hotkey_summon_move_fixture.post_transport_reads;
+    if (hotkey_summon_move_fixture.bridge_calls) return cfarray_of_cfnumbers(spaces + 1, sizeof(uint64_t), 1, kCFNumberSInt64Type);
     switch (hotkey_summon_move_fixture.membership_case) {
     case HOTKEY_SUMMON_MEMBERSHIP_MULTIPLE:
         return cfarray_of_cfnumbers(spaces, sizeof(uint64_t), 2, kCFNumberSInt64Type);
@@ -1457,8 +1470,10 @@ TEST_FUNC(hotkey_application_summon_real_move_defers_ownership_and_focus_until_m
     TEST_OVERRIDE(window_test_membership_copy_spaces, hotkey_summon_test_copy_membership);
     TEST_OVERRIDE(space_manager_test_move_wait, hotkey_summon_test_wait);
     TEST_OVERRIDE(window_manager_set_space_front_psn, hotkey_summon_test_set_front);
-    const struct space_manager_window_move_ops transport = { .scripting_addition = hotkey_summon_test_transport };
-    TEST_OVERRIDE(space_manager_test_window_move_ops, &transport);
+    const struct space_manager_window_move_ops transports = {
+        .scripting_addition = hotkey_summon_test_scripting_addition, .bridged = hotkey_summon_test_bridge
+    };
+    TEST_OVERRIDE(space_manager_test_window_move_ops, &transports);
     TEST_OVERRIDE(g_space_manager.split_overflow, SPLIT_OVERFLOW_SPLIT);
     TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
     TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
@@ -1495,13 +1510,15 @@ TEST_FUNC(hotkey_application_summon_real_move_defers_ownership_and_focus_until_m
         TEST_CHECK(table_replace(&g_window_manager.managed_window, &window.id, &src), true);
 
         bool legacy = scenario == HOTKEY_SUMMON_LEGACY_MOVE;
-        bool should_move = legacy || scenario == HOTKEY_SUMMON_MEMBERSHIP_DELAYED;
-        bool accepted = legacy
-                      ? window_manager_send_window_to_space(&g_space_manager, &g_window_manager, &window, dst.sid, false)
-                      : hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, "com.example.Target");
-        TEST_CHECK(accepted, should_move);
-        TEST_CHECK(hotkey_summon_move_fixture.transports, 1);
-        TEST_CHECK(hotkey_summon_move_fixture.display_fallback_reads, legacy ? 1 : 0);
+        bool rejected = scenario == HOTKEY_SUMMON_SCRIPTING_ADDITION_REJECTED;
+        bool should_move = legacy || rejected || scenario == HOTKEY_SUMMON_MEMBERSHIP_DELAYED;
+        bool moved = legacy
+                   ? window_manager_send_window_to_space(&g_space_manager, &g_window_manager, &window, dst.sid, false)
+                   : hotkey_app_test_execute(HOTKEY_APPLICATION_SUMMON, "com.example.Target");
+        TEST_CHECK(moved, should_move);
+        TEST_CHECK(hotkey_summon_move_fixture.scripting_addition_calls, 1);
+        TEST_CHECK(hotkey_summon_move_fixture.bridge_calls, legacy || rejected ? 1 : 0);
+        TEST_CHECK(hotkey_summon_move_fixture.display_fallback_reads, legacy ? WINDOW_SPACE_MOVE_WAIT_ATTEMPTS + 1 : 0);
         TEST_CHECK(hotkey_summon_move_fixture.front_updates, should_move ? 1 : 0);
         TEST_CHECK(hotkey_app_test.raised, should_move && !legacy ? 1U : 0U);
         TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &window), should_move ? &dst : &src);
@@ -1511,9 +1528,12 @@ TEST_FUNC(hotkey_application_summon_real_move_defers_ownership_and_focus_until_m
             TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
             TEST_CHECK(hotkey_summon_move_fixture.waits, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
             TEST_CHECK(view_is_dirty(&src) || view_is_dirty(&dst), false);
-        } else if (!legacy) {
-            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, 3);
-            TEST_CHECK(hotkey_summon_move_fixture.waits, 2);
+        } else if (legacy) {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, 0);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, WINDOW_SPACE_MOVE_WAIT_ATTEMPTS);
+        } else {
+            TEST_CHECK(hotkey_summon_move_fixture.post_transport_reads, rejected ? 1 : 3);
+            TEST_CHECK(hotkey_summon_move_fixture.waits, rejected ? 0 : 2);
         }
     }
     table_free(&g_window_manager.managed_window);
