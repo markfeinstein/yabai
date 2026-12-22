@@ -537,7 +537,7 @@ Enum fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRlayout\fP: \f(CRbsp\fP, \f(CRstack\fP, \f(CRfloat\fP, \f(CRaccordion_horizontal\fP, \f(CRaccordion_vertical\fP;
+\f(CRlayout\fP: \f(CRbsp\fP, \f(CRstack\fP, \f(CRfloat\fP, \f(CRaccordion_horizontal\fP, \f(CRaccordion_vertical\fP, \f(CRcolumns\fP, \f(CRrows\fP;
 .RE
 .sp
 .RS 4
@@ -759,6 +759,17 @@ Numeric fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
+\f(CRtrack_limit\fP: global mathematical integer \f(CR0...INT_MAX\fP, default 0 (no additional cap);
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
 \f(CRsingle_window_max_width\fP: mathematical integer \f(CR0...INT_MAX\fP, default 0 (no ceiling);
 .RE
 .sp
@@ -805,6 +816,8 @@ Numeric fields are:
 .\}
 \f(CRsplit_ratio\fP: \f(CR0.1...0.9\fP.
 .RE
+.sp
+\f(CRtrack_weights\fP is a global string: use \f(CR"default"\fP for equal weights or a comma\-separated list of up to 32 positive integers through \f(CRUINT32_MAX\fP, such as \f(CR"3,2,1"\fP.
 .sp
 \f(CRexternal_bar\fP is an exact object. All three fields are required: \f(CRmode\fP is \f(CRoff\fP, \f(CRmain\fP or \f(CRall\fP, while \f(CRtop_padding\fP and \f(CRbottom_padding\fP are mathematical integers in \f(CRINT_MIN...INT_MAX\fP.
 .sp
@@ -898,6 +911,8 @@ All selectors in an entry must match the display containing the Desktop:
 .if n .RE
 .sp
 Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for \f(CRfalse\fP selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native\-fullscreen Spaces are not affected.
+.sp
+Name\-based policy reconciliation can stay pending after a display change if macOS reports an unverified or changed localized name. Yabai does not use a stale name to match another display. To target a specific display, prefer a display UUID to its localized name.
 .SS "Space policy"
 .sp
 Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
@@ -940,7 +955,7 @@ A case may contain an exact \f(CRapplication\fP object with \f(CRbundle_id\fP, \
 .sp
 An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are \f(CRfocus_window\fP, \f(CRwarp_window\fP, \f(CRresize_window\fP, \f(CRchange_window_ratio\fP, \f(CRadaptive_resize\fP, \f(CRtoggle_floating\fP, \f(CRtoggle_zoom_fullscreen\fP, \f(CRrotate_space\fP, \f(CRset_space_layout\fP, \f(CRbalance_space\fP, \f(CRfocus_space\fP, \f(CRfocus_occupied_space\fP, \f(CRmove_window_to_space\fP, \f(CRclose_window\fP, \f(CRclose_other_windows\fP, \f(CRcycle_space_layout\fP, \f(CRreload_configuration\fP, \f(CRrestart_service\fP, \f(CRfocus_or_launch\fP, \f(CRfocus_or_hide\fP, \f(CRcycle\fP, \f(CRsummon\fP, \f(CRnew_window\fP, \f(CRyabai_command\fP and \f(CRsynthesize_key\fP. \f(CRyabai_command.arguments\fP executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd\-parity configuration are in \f(CRdoc/native_hotkeys.md\fP and \f(CRexamples/native\-hotkeys.jsonc\fP.
 .sp
-Application actions take only \f(CRtype\fP and an exact, case\-sensitive \f(CRbundle_id\fP, for example \f(CR{ "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }\fP. Focus prefers the current Space, then another visible Space, then other Spaces. \f(CRfocus_or_launch\fP queues a launch only if the app is not running; later actions do not wait for it. \f(CRfocus_or_hide\fP hides the frontmost matching app and otherwise focuses it. \f(CRcycle\fP visits eligible windows in window\-ID order with wraparound. \f(CRsummon\fP brings an eligible window to the active user Desktop and verifies the move before focusing. \f(CRnew_window\fP asks the running app to create a window; it requires app support and existing macOS Automation permission. Only \f(CRfocus_or_launch\fP can launch a missing app.
+Application actions take only \f(CRtype\fP and an exact, case\-sensitive \f(CRbundle_id\fP, for example \f(CR{ "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }\fP. Focus prefers the current Space, then another visible Space, then other Spaces. \f(CRfocus_or_launch\fP queues a launch only if the app is not running; later actions do not wait for it. \f(CRfocus_or_hide\fP hides the frontmost matching app and otherwise focuses it. \f(CRcycle\fP visits eligible windows in window\-ID order with wraparound. \f(CRsummon\fP brings an eligible window to the active user Desktop and verifies the move before focusing. \f(CRnew_window\fP asks the running app to create a window; it requires app support and an existing macOS Automation grant separate from Accessibility. Without confirmed permission, it fails without prompting or retrying. Only \f(CRfocus_or_launch\fP can launch a missing app.
 .sp
 Inspect the loaded shortcuts with these messages:
 .sp
@@ -974,7 +989,7 @@ Inspect the loaded shortcuts with these messages:
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRyabai \-m keyboard \-\-show\fP opens a scrollable shortcut panel on the display under the pointer without taking keyboard focus. The panel closes on a mode or keymap change, after 20 seconds, or when you click Close. Bind it with \f(CR{ "type": "yabai_command", "arguments": ["keyboard", "\-\-show"] }\fP.
+\f(CRyabai \-m keyboard \-\-show\fP opens a scrollable shortcut panel on the display under the pointer without taking keyboard focus. The panel closes on a mode or keymap change, after 20 seconds, or when you click Close. Repeating the command rebuilds the panel on the display now under the pointer and starts a fresh timeout. Bind it with \f(CR{ "type": "yabai_command", "arguments": ["keyboard", "\-\-show"] }\fP.
 .RE
 .sp
 Each keyboard mode is an exact object with unique nonempty \f(CRname\fP, optional boolean \f(CRcapture_unbound\fP, optional \f(CRtimeout_ms\fP from 1 through 3,600,000, and \f(CRbindings\fP. \f(CRdefault\fP is reserved. A consume case changes modes with \f(CRtransition\fP; \f(CRdefault\fP exits a mode. The timeout returns an idle mode to default. Transitions and event disposition are decided synchronously in the event\-tap callback, while typed actions are copied into a bounded job and executed on yabai\(cqs event\-loop worker. \f(CRyabai \-m query \-\-keyboard\-mode\fP returns the active mode as JSON; changes update the menu\-bar tooltip and emit \f(CRkeyboard_mode_changed\fP with \f(CRYABAI_KEYBOARD_MODE\fP. A successful JSONC reload installs the complete keymap atomically and resets the keyboard mode to default. A failed reload retains the prior keymap and active mode.
@@ -1046,6 +1061,29 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
       }
     }
   ]
+}
+.fam
+.fi
+.if n .RE
+.SS "Weighted columns and rows"
+.sp
+\f(CRcolumns\fP tiles left to right; \f(CRrows\fP tiles top to bottom. Both use the selected Space\(cqs padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. Dropping a managed window on another in the same Space swaps their slots.
+.sp
+By default, each managed window gets an equal track. Set global \f(CRtrack_limit\fP to a positive integer to stack overflow windows on the final track. A limit of \f(CR1\fP stacks all managed windows; \f(CR0\fP applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. \f(CRstack.*\fP window selectors address only members of that stack.
+.sp
+Set global \f(CRtrack_weights\fP to assign relative sizes. For \f(CR"3,2,1"\fP, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight \f(CR1\fP; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+.sp
+Select either layout with \f(CRyabai \-m space \-\-layout columns\fP, a declarative \f(CRlayout\fP setting, or a native \f(CRset_space_layout\fP action such as \f(CR{ "type": "set_space_layout", "layout": "rows" }\fP. The existing native \f(CRcycle_space_layout\fP sequence does not include \f(CRcolumns\fP or \f(CRrows\fP.
+.sp
+For example, to use two weighted columns on Mission Control Space 9, with later windows stacked in the second column:
+.sp
+.if n .RS 4
+.nf
+.fam C
+{
+  "version": 1,
+  "config": { "track_limit": 2, "track_weights": "3,2" },
+  "spaces": [{ "match": { "index": 9 }, "settings": { "layout": "columns" } }]
 }
 .fam
 .fi
@@ -1609,6 +1647,16 @@ Stroke width in display points for insert feedback. Must be finite and greater t
 Rendering clamps the width to half the shorter feedback\-frame dimension. (default: 2)
 .RE
 .sp
+\fBtrack_limit\fP [\fI<nonnegative integer number>\fP]
+.RS 4
+Set the maximum number of tracks on every \f(CRcolumns\fP and \f(CRrows\fP Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
+.RE
+.sp
+\fBtrack_weights\fP [\fIdefault|<weight>[,<weight>.\|.\|.]\fP]
+.RS 4
+Set relative sizes for \f(CRcolumns\fP and \f(CRrows\fP tracks. Each weight must be a positive integer through \f(CRUINT32_MAX\fP; at most 32 weights can be given. Missing weights are \f(CR1\fP. Use \f(CRdefault\fP to reset to equal weights. (default: default)
+.RE
+.sp
 \fBsplit_ratio\fP [\fI<SPLIT_RATIO_SEL>\fP]
 .RS 4
 Set the default size distribution for new BSP splits on Spaces without a higher\-precedence scoped value.
@@ -1660,9 +1708,9 @@ Action performed when a bsp\-managed window is dropped in the center of some oth
 .RE
 .SS "Space Settings"
 .sp
-\fBlayout\fP [\fIbsp|stack|float|accordion_horizontal|accordion_vertical\fP]
+\fBlayout\fP [\fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows\fP]
 .RS 4
-Set the layout of the selected space. \f(CRaccordion_horizontal\fP arranges the strips along the x\-axis; \f(CRaccordion_vertical\fP arranges them along the y\-axis.
+Set the layout of the selected space. \f(CRaccordion_horizontal\fP arranges strips along the x\-axis; \f(CRaccordion_vertical\fP arranges them along the y\-axis. \f(CRcolumns\fP tiles side by side; \f(CRrows\fP tiles top to bottom.
 .RE
 .sp
 \fBsplit_type\fP [\fIvertical|horizontal|auto\fP]
@@ -1703,7 +1751,7 @@ Size of the gap that separates windows for the selected space.
 .sp
 \fBaccordion_padding\fP [\fI<nonnegative integer number>\fP]
 .RS 4
-Requested exposed strip size for accordion layouts. The default is 30 display points. This setting has no effect on \f(CRbsp\fP, \f(CRstack\fP or \f(CRfloat\fP geometry.
+Requested exposed strip size for accordion layouts. The default is 30 display points. Other layouts are unaffected.
 .RE
 .sp
 \fBsingle_window_max_width\fP [\fI<nonnegative integer number>\fP]
@@ -1827,26 +1875,26 @@ System Integrity Protection must be partially disabled.
 .sp
 \fB\-\-equalize\fP [\fIx\-axis|y\-axis\fP]
 .RS 4
-Reset the split ratios on the selected space to the default value along the given axis.
+Reset the BSP split ratios on the selected space to the default value along the given axis.
 .br
 If no axis is specified, use both.
 .RE
 .sp
 \fB\-\-balance\fP [\fIx\-axis|y\-axis\fP]
 .RS 4
-Adjust the split ratios on the selected space so that all windows along the given axis occupy the same area.
+Adjust the BSP split ratios on the selected space so that all windows along the given axis occupy the same area.
 .br
 If no axis is specified, use both.
 .RE
 .sp
 \fB\-\-mirror\fP \fIx\-axis|y\-axis\fP
 .RS 4
-Flip the tree of the selected space along the given axis.
+Flip the BSP tree of the selected space along the given axis.
 .RE
 .sp
 \fB\-\-rotate\fP \fI90|180|270\fP
 .RS 4
-Rotate the tree of the selected space.
+Rotate the BSP tree of the selected space.
 .RE
 .sp
 \fB\-\-padding\fP \fIabs|rel:<top>:<bottom>:<left>:<right>\fP
@@ -1864,7 +1912,7 @@ Size of the gap that separates windows on the selected space.
 Toggle space setting on or off for the selected space.
 .RE
 .sp
-\fB\-\-layout\fP \fIbsp|stack|float|accordion_horizontal|accordion_vertical\fP
+\fB\-\-layout\fP \fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows\fP
 .RS 4
 Set the layout of the selected space.
 .RE
@@ -1937,12 +1985,14 @@ Swap position of the selected window and the given window.
 .sp
 \fB\-\-warp\fP \fI<WINDOW_SEL>\fP
 .RS 4
-Re\-insert the selected window, splitting the given window.
+Re\-insert the selected window, splitting the given window. Only available in BSP layouts.
 .RE
 .sp
 \fB\-\-stack\fP \fI<WINDOW_SEL>\fP
 .RS 4
 Stack the given window on top of the selected window.
+.br
+\f(CRcolumns\fP and \f(CRrows\fP stack overflow automatically and do not accept this command as a destination.
 .br
 Any kind of warp operation performed on a stacked window will unstack it.
 .RE
