@@ -22,9 +22,11 @@ struct declarative_reload_fixture
     size_t highlight_refresh_calls;
     size_t refresh_calls;
     struct declarative_space_postcommit_ops postcommit_ops;
-    uint32_t wids[4];
-    struct window windows[4];
+    uint32_t wids[NODE_MAX_WINDOW_COUNT + 2];
+    struct window windows[NODE_MAX_WINDOW_COUNT + 2];
     size_t window_count;
+    struct window second_space_window;
+    bool second_space_has_window;
     uint32_t missing_wid;
     bool query_fail;
     bool postcommit_fail;
@@ -109,13 +111,15 @@ static bool declarative_reload_test_capture_topology(const struct declarative_to
 static bool declarative_reload_test_query_sid(uint64_t sid, const uint32_t **wids,
                                               size_t *count, void *context)
 {
-    (void) sid;
     struct declarative_reload_fixture *fixture = context;
     ++fixture->query_calls;
     if (fixture->query_fail) return false;
     if (sid == 11 && fixture->window_count) {
         *wids = fixture->wids;
         *count = fixture->window_count;
+    } else if (sid == 12 && fixture->second_space_has_window) {
+        *wids = &fixture->second_space_window.id;
+        *count = 1;
     } else {
         *wids = NULL;
         *count = 0;
@@ -134,8 +138,9 @@ static struct window *declarative_reload_test_find_window(uint32_t wid, void *co
 {
     struct declarative_reload_fixture *fixture = context;
     if (wid == fixture->missing_wid) return NULL;
-    for (size_t i = 0; i < fixture->window_count; ++i) {
-        if (fixture->wids[i] == wid) return &fixture->windows[i];
+    if (wid == fixture->second_space_window.id) return &fixture->second_space_window;
+    for (size_t i = 0; i < array_count(fixture->windows); ++i) {
+        if (fixture->windows[i].id == wid) return &fixture->windows[i];
     }
     return NULL;
 }
@@ -531,7 +536,7 @@ TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_me
     struct window_node *root = view->root;
     TEST_CHECK(root->window_count, 4);
     TEST_CHECK(view_track_top_window(view, 1), 2U);
-    TEST_CHECK(memcmp(root->window_list, fixture.wids, sizeof(fixture.wids)), 0);
+    TEST_CHECK(memcmp(root->window_list, fixture.wids, fixture.window_count * sizeof(*fixture.wids)), 0);
     TEST_CHECK(memcmp(&root->window_area[1], &root->window_area[3], sizeof(struct area)), 0);
     TEST_CHECK(g_window_manager.managed_window.count, 4);
 
@@ -547,7 +552,7 @@ TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_me
     TEST_CHECK(g_space_manager.tracks.weights.values[0], 1U);
     TEST_CHECK(view->root->window_area[0].w, 198.0f);
     TEST_CHECK(view->root->window_area[3].w, 594.0f);
-    TEST_CHECK(memcmp(view->root->window_list, fixture.wids, sizeof(fixture.wids)), 0);
+    TEST_CHECK(memcmp(view->root->window_list, fixture.wids, fixture.window_count * sizeof(*fixture.wids)), 0);
     TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[3]), view);
 
     fixture.json = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"window_gap\":8}}";
@@ -558,6 +563,147 @@ TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_me
     TEST_CHECK(view->root->window_area[0].w, 194.0f);
     TEST_CHECK(view->root->window_area[3].w, 194.0f);
     TEST_CHECK(view->root->window_area[3].x, 506.0f);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
+TEST_FUNC(declarative_reload_track_capacity_preserves_owners_and_fills_free_slot,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"3,1\"}}";
+    const char changed[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"1,3\"},"
+        "\"spaces\":[{\"match\":{\"index\":2},\"settings\":{\"window_gap\":17}}]}";
+    struct declarative_reload_fixture fixture = { .initial_json = initial, .json = initial, .path = "/tmp/reload-full-tracks.jsonc" };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+
+    declarative_reload_set_inventory(&fixture, NODE_MAX_WINDOW_COUNT);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct view *columns = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *other = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    struct window_node *root = columns->root;
+    TEST_CHECK(root->window_count, NODE_MAX_WINDOW_COUNT);
+
+    uint32_t first_new = NODE_MAX_WINDOW_COUNT + 1, second_new = NODE_MAX_WINDOW_COUNT + 2;
+    declarative_reload_set_inventory(&fixture, second_new);
+    memmove(fixture.wids + 1, fixture.wids, NODE_MAX_WINDOW_COUNT * sizeof(*fixture.wids));
+    fixture.wids[0] = first_new;
+    fixture.json = changed;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(columns->root, root);
+    TEST_CHECK(g_space_manager.tracks.weights.values[0], 1U);
+    TEST_CHECK(other->window_gap, 17);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT);
+    for (uint32_t wid = 1; wid <= NODE_MAX_WINDOW_COUNT; ++wid) {
+        TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), columns);
+    }
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &first_new), NULL);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &second_new), NULL);
+
+    /* A previously observed owner departs, leaving room for only the first newcomer. */
+    memmove(fixture.wids + 1, fixture.wids + 2, NODE_MAX_WINDOW_COUNT * sizeof(*fixture.wids));
+    --fixture.window_count;
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(columns->root->window_count, NODE_MAX_WINDOW_COUNT);
+    for (uint32_t wid = 2; wid <= NODE_MAX_WINDOW_COUNT; ++wid) {
+        TEST_CHECK(columns->root->window_list[wid - 2], wid);
+    }
+    TEST_CHECK(columns->root->window_list[NODE_MAX_WINDOW_COUNT - 1], first_new);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &(uint32_t) { 1 }), NULL);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &first_new), columns);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &second_new), NULL);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
+TEST_FUNC(declarative_reload_track_capacity_rejects_overfull_conversion_atomically,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\",\"window_gap\":5}}";
+    struct declarative_reload_fixture fixture = { .initial_json = initial, .json = initial, .path = "/tmp/reload-track-conversion.jsonc" };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+
+    declarative_reload_set_inventory(&fixture, NODE_MAX_WINDOW_COUNT + 1);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct view *view = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct window_node *root = view->root;
+    struct bucket **buckets = g_window_manager.managed_window.buckets;
+    uint64_t generation = declarative_installed.generation;
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT + 1);
+
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"rows\",\"window_gap\":17}}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(declarative_installed.generation, generation);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(view->window_gap, 5);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, buckets);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT + 1);
+    for (uint32_t wid = 1; wid <= NODE_MAX_WINDOW_COUNT + 1; ++wid) {
+        TEST_CHECK(table_find(&g_window_manager.managed_window, &wid), view);
+        TEST_CHECK(declarative_reload_find_wid(view->root, wid) != NULL, true);
+    }
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
+TEST_FUNC(declarative_reload_track_capacity_keeps_managed_transfer_atomic_and_prioritized,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\",\"window_gap\":5},"
+        "\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"rows\"}}]}";
+    uint32_t newcomer = NODE_MAX_WINDOW_COUNT + 1, transfer = NODE_MAX_WINDOW_COUNT + 2;
+    struct declarative_reload_fixture fixture = {
+        .initial_json = initial, .json = initial, .path = "/tmp/reload-track-transfer.jsonc",
+        .second_space_window = { .id = transfer }, .second_space_has_window = true
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+
+    declarative_reload_set_inventory(&fixture, NODE_MAX_WINDOW_COUNT);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct view *rows = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *source = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    struct window_node *rows_root = rows->root, *source_root = source->root;
+    struct bucket **buckets = g_window_manager.managed_window.buckets;
+    uint64_t generation = declarative_installed.generation;
+    TEST_CHECK(rows->layout, VIEW_ROWS);
+    TEST_CHECK(rows_root->window_count, NODE_MAX_WINDOW_COUNT);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &transfer), source);
+
+    declarative_reload_set_inventory(&fixture, newcomer);
+    ++fixture.window_count;
+    memmove(fixture.wids + 2, fixture.wids, NODE_MAX_WINDOW_COUNT * sizeof(*fixture.wids));
+    fixture.wids[0] = newcomer;
+    fixture.wids[1] = transfer;
+    fixture.second_space_has_window = false;
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"bsp\",\"window_gap\":17},"
+        "\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"rows\"}}]}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(declarative_installed.generation, generation);
+    TEST_CHECK(source->window_gap, 5);
+    TEST_CHECK(rows->root, rows_root);
+    TEST_CHECK(source->root, source_root);
+    TEST_CHECK(g_window_manager.managed_window.buckets, buckets);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &transfer), source);
+
+    /* The earlier unmanaged candidate must not consume the transfer's only slot. */
+    memmove(fixture.wids + 2, fixture.wids + 3, (NODE_MAX_WINDOW_COUNT - 1) * sizeof(*fixture.wids));
+    --fixture.window_count;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(declarative_installed.generation, generation + 1);
+    TEST_CHECK(source->window_gap, 17);
+    TEST_CHECK(source->root->window_count, 0);
+    TEST_CHECK(rows->root->window_count, NODE_MAX_WINDOW_COUNT);
+    TEST_CHECK(rows->root->window_list[NODE_MAX_WINDOW_COUNT - 1], transfer);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &transfer), rows);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &newcomer), NULL);
     declarative_reload_test_teardown(&fixture, &saved);
 })
 

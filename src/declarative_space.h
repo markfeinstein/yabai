@@ -117,7 +117,7 @@ struct declarative_space_inventory
 {
     struct declarative_space_inventory_entry *entries;
     size_t count;
-    /* Sorted once after capture; entries remain in per-space capture order. */
+    /* Sorted once after capture; entries remain grouped by Space in capture order. */
     struct declarative_space_inventory_index_entry *wid_index;
 };
 

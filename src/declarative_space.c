@@ -1041,12 +1041,6 @@ static enum view_type declarative_space_final_layout(const struct declarative_sp
     return view_layout_is_valid(layout) ? (enum view_type) layout : target->target.view->layout;
 }
 
-static bool declarative_space_target_accepts(const struct declarative_space_prepared_target *target, uint64_t sid)
-{
-    return target->target.sid == sid && target->target.is_user_space &&
-           declarative_space_final_layout(target) != VIEW_FLOAT;
-}
-
 DECLARATIVE_SPACE_INTERNAL void declarative_space_destroy_detached_root(struct window_node *root)
 {
     if (!root) return;
@@ -1971,37 +1965,72 @@ static bool declarative_space_reconcile_same_layout(struct declarative_space_pre
     return true;
 }
 
-static bool declarative_space_build_owner_map(struct declarative_space_preparation *preparation)
+static bool declarative_space_build_target_owners(struct declarative_space_preparation *preparation,
+                                                   struct declarative_space_prepared_target *target,
+                                                   const struct declarative_space_inventory_entry *entries,
+                                                   size_t count, const struct table *managed_window)
 {
-    if (preparation->inventory.count) {
-        preparation->final_owners = declarative_space_allocate(preparation->inventory.count, sizeof(*preparation->final_owners));
-        if (!preparation->final_owners) return false;
+    enum view_type layout = declarative_space_final_layout(target);
+    if (!target->target.is_user_space || layout == VIEW_FLOAT) return true;
+    size_t eligible_count = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!entries[i].eligible) continue;
+        if (!entries[i].window || entries[i].window->id != entries[i].wid) return false;
+        ++eligible_count;
     }
-    for (size_t i = 0; i < preparation->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &preparation->inventory.entries[i];
-        const struct declarative_space_prepared_target *found = declarative_space_prepared_target_find(preparation, entry->sid);
-        if (!found) return false;
-        if (!entry->eligible || !declarative_space_target_accepts(found, entry->sid)) continue;
-        if (!entry->window || entry->window->id != entry->wid) return false;
-        ++preparation->targets[found - preparation->targets].final_count;
-    }
-    for (size_t i = 0; i < preparation->target_count; ++i) {
-        struct declarative_space_prepared_target *target = &preparation->targets[i];
-        if (target->final_count) {
-            target->final_wids = declarative_space_allocate(target->final_count, sizeof(*target->final_wids));
-            if (!target->final_wids) return false;
+    if (!eligible_count) return true;
+
+    bool limit_newcomers = eligible_count > NODE_MAX_WINDOW_COUNT &&
+                           view_layout_is_tracks(target->target.view->layout) && view_layout_is_tracks(layout);
+    size_t newcomer_slots = 0;
+    if (limit_newcomers) {
+        /* Reserve slots for all managed windows, including transfers, before
+         * considering unmanaged windows in capture order. A transfer that
+         * cannot fit must not be detached from its existing Space. */
+        size_t managed_count = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (entries[i].eligible && table_find((struct table *) managed_window, (void *) &entries[i].wid)) {
+                ++managed_count;
+            }
         }
-        target->final_count = 0;
+        if (managed_count > NODE_MAX_WINDOW_COUNT) return false;
+        newcomer_slots = NODE_MAX_WINDOW_COUNT - managed_count;
+        eligible_count = NODE_MAX_WINDOW_COUNT;
     }
-    for (size_t i = 0; i < preparation->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &preparation->inventory.entries[i];
-        struct declarative_space_prepared_target *target = (struct declarative_space_prepared_target *)
-            declarative_space_prepared_target_find(preparation, entry->sid);
-        if (!entry->eligible || !declarative_space_target_accepts(target, entry->sid)) continue;
+
+    target->final_wids = declarative_space_allocate(eligible_count, sizeof(*target->final_wids));
+    if (!target->final_wids) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const struct declarative_space_inventory_entry *entry = &entries[i];
+        if (!entry->eligible) continue;
+        if (limit_newcomers && !table_find((struct table *) managed_window, (void *) &entry->wid)) {
+            if (!newcomer_slots) continue;
+            --newcomer_slots;
+        }
         target->final_wids[target->final_count++] = entry->wid;
         preparation->final_owners[preparation->final_owner_count++] = (struct declarative_space_final_owner) {
             entry->wid, entry->window, target->target.view
         };
+    }
+    return true;
+}
+
+static bool declarative_space_build_owner_map(struct declarative_space_preparation *preparation,
+                                               const struct table *managed_window)
+{
+    const struct declarative_space_inventory *inventory = &preparation->inventory;
+    if (inventory->count) {
+        preparation->final_owners = declarative_space_allocate(inventory->count, sizeof(*preparation->final_owners));
+        if (!preparation->final_owners) return false;
+    }
+    for (size_t begin = 0, end = 0; begin < inventory->count; begin = end) {
+        uint64_t sid = inventory->entries[begin].sid;
+        for (end = begin + 1; end < inventory->count && inventory->entries[end].sid == sid; ++end) {}
+        const struct declarative_space_prepared_target *found = declarative_space_prepared_target_find(preparation, sid);
+        if (!found) return false;
+        struct declarative_space_prepared_target *target = &preparation->targets[found - preparation->targets];
+        if (!declarative_space_build_target_owners(preparation, target, inventory->entries + begin,
+                                                    end - begin, managed_window)) return false;
     }
     if (preparation->final_owner_count > 1) {
         qsort(preparation->final_owners, preparation->final_owner_count,
@@ -2391,13 +2420,7 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
         goto fail;
     }
 
-    for (size_t i = 0; i < out->inventory.count; ++i) {
-        const struct declarative_space_inventory_entry *entry = &out->inventory.entries[i];
-        const struct declarative_space_prepared_target *owner = declarative_space_prepared_target_find(out, entry->sid);
-        if (!owner) goto fail;
-        if (entry->eligible && declarative_space_target_accepts(owner, entry->sid) && !entry->window) goto fail;
-    }
-
+    if (!declarative_space_build_owner_map(out, managed_window)) goto fail;
     if (managed_window->count) {
         out->removal_wids = declarative_space_allocate((size_t) managed_window->count, sizeof(*out->removal_wids));
         out->removal_windows = declarative_space_allocate((size_t) managed_window->count, sizeof(*out->removal_windows));
@@ -2406,21 +2429,14 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
     for (int i = 0; i < managed_window->capacity; ++i) {
         for (struct bucket *bucket = managed_window->buckets[i]; bucket; bucket = bucket->next) {
             uint32_t wid = *(uint32_t *) bucket->key;
+            if (declarative_space_final_owner_find(out, wid)) continue;
             const struct declarative_space_inventory_entry *entry = declarative_space_inventory_find(&out->inventory, wid);
-            bool remains = false;
-            if (entry && entry->eligible && entry->window) {
-                const struct declarative_space_prepared_target *target = declarative_space_prepared_target_find(out, entry->sid);
-                remains = target && declarative_space_target_accepts(target, entry->sid);
-            }
-            if (!remains) {
-                out->removal_wids[out->removal_count] = wid;
-                out->removal_windows[out->removal_count] = entry ? entry->window : capture_ops->find_window(wid, capture_ops->context);
-                ++out->removal_count;
-            }
+            out->removal_wids[out->removal_count] = wid;
+            out->removal_windows[out->removal_count] = entry ? entry->window : capture_ops->find_window(wid, capture_ops->context);
+            ++out->removal_count;
         }
     }
-    if (!declarative_space_build_owner_map(out) ||
-        !declarative_space_prepare_scaffolds(out, policies, policy_count, policy_generation) ||
+    if (!declarative_space_prepare_scaffolds(out, policies, policy_count, policy_generation) ||
         !declarative_space_build_final_roots(out, defaults) ||
         !declarative_space_build_replacement_table(out, managed_table_contract) ||
         !declarative_space_build_node_indexes(out) ||
