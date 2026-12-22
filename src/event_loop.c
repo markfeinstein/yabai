@@ -4086,7 +4086,7 @@ static bool event_loop_topology_space_matches(const struct view *view, const str
 static bool event_loop_topology_can_discard_placeholder(const struct view *view)
 {
     const uint64_t default_flags = VIEW_ENABLE_PADDING | VIEW_ENABLE_GAP;
-    const uint64_t geometry_flags = VIEW_IS_VALID | VIEW_IS_DIRTY;
+    const uint64_t geometry_flags = VIEW_IS_VALID | VIEW_IS_DIRTY | VIEW_BSP_GEOMETRY_PENDING;
     const struct window_node *root = view->root;
     if (declarative_space_identity_valid(&view->declarative_identity) || !root ||
         root->left || root->right || root->window_count || root->feedback_window.id ||
@@ -4311,6 +4311,9 @@ static bool event_loop_recover_topology(struct event_loop *event_loop)
             space->view->sid = space->sid;
         }
         space->view->declarative_identity = space->identity;
+        /* A surviving Desktop can have different bounds even when its UUID
+         * and windows are identical. The next inventory must reflow tracks. */
+        if (view_layout_is_tracks(space->view->layout)) view_clear_flag(space->view, VIEW_IS_VALID);
     }
     for (int i = plan.space_label_count - 1; i >= 0; --i) {
         struct event_loop_topology_space_label *label = &plan.space_labels[i];
