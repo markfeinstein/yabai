@@ -376,6 +376,14 @@ static enum layout_history_result layout_history_verify_space(uint64_t sid, cons
 
 static enum layout_history_result layout_history_verify_window(uint64_t sid, const struct layout_history_window *identity)
 {
+    struct window *window = window_manager_find_window(&g_window_manager, identity->wid);
+    if (!window || !window->ref) return LAYOUT_HISTORY_UNAVAILABLE;
+    uint32_t wid = 0;
+    AXError error = window_manager_ax_window_id_with_status(window->ref, &wid);
+    if (error == kAXErrorInvalidUIElement) return LAYOUT_HISTORY_STALE;
+    if (error != kAXErrorSuccess || !wid) return LAYOUT_HISTORY_UNAVAILABLE;
+    if (wid != identity->wid) return LAYOUT_HISTORY_STALE;
+
     CFArrayRef membership = window_copy_space_membership(identity->wid);
     if (!membership) return LAYOUT_HISTORY_UNAVAILABLE;
     bool belongs = CFArrayGetCount(membership) == 1 && window_space_membership_contains(membership, sid);

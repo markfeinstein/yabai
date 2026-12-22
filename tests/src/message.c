@@ -719,6 +719,33 @@ static enum layout_history_result message_test_layout_window_moved(uint64_t sid,
     return identity->wid == 12301 ? LAYOUT_HISTORY_STALE : LAYOUT_HISTORY_OK;
 }
 
+static AXError message_test_history_invalid_element(AXUIElementRef ref, uint32_t *wid)
+{
+    *wid = 0;
+    return kAXErrorInvalidUIElement;
+}
+
+TEST_FUNC(message_layout_history_validates_ax_identity_before_publishing_root,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    struct view *view = &fixture.view;
+    TEST_CHECK(layout_history_take_snapshot(view->sid, "saved"), LAYOUT_HISTORY_OK);
+    char rotate[] = "--rotate\0" "90\0";
+    TEST_CHECK(message_test_layout_history_response(rotate, NULL), true);
+    struct window_node *root = view->root;
+    TEST_OVERRIDE(layout_history_live_window, layout_history_verify_window);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, message_test_weighted_tracks_not_sticky);
+    fixture.windows[0].ref = (AXUIElementRef) CFSTR("invalid-window");
+    TEST_OVERRIDE(window_manager_test_ax_window_id_status, message_test_history_invalid_element);
+    TEST_CHECK(layout_history_restore_snapshot(view->sid, "saved"), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+    TEST_RESTORE(window_manager_test_ax_window_id_status);
+    TEST_OVERRIDE(window_manager_test_ax_window_id, stale_ref_test_id);
+    TEST_OVERRIDE(stale_ref_test_window_id, fixture.windows[1].id);
+    TEST_CHECK(layout_history_step(view->sid, false), LAYOUT_HISTORY_STALE);
+    TEST_CHECK(view->root, root);
+});
+
 TEST_FUNC(message_layout_history_named_snapshot_requires_matching_live_space_and_windows,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;
