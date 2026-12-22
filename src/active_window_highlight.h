@@ -42,13 +42,23 @@ struct active_window_highlight
     bool space_visible_cached;
 };
 
+// AX changes can precede publication of the new bounds by WindowServer.
+static inline void window_overlay_set_pending_frame(struct active_window_highlight *overlay,
+                                                    uint32_t wid, CGRect frame)
+{
+    overlay->pending_target_frame = frame;
+    overlay->pending_target_wid = wid;
+    overlay->pending_target_frame_valid = true;
+}
+
 struct active_window_highlight_geometry active_window_highlight_geometry_make(CGRect target_frame,
                                                                                 float configured_width,
                                                                                 float configured_radius);
-bool active_window_highlight_show(struct active_window_highlight *highlight,
-                                  uint32_t target_wid, CGRect target_frame,
-                                  int level, int sub_level, uint64_t sid, bool sticky,
-                                  uint32_t color, float width, float radius);
+// A zero-width overlay fills the target; positive widths draw a border.
+bool window_overlay_show(struct active_window_highlight *highlight,
+                         uint32_t target_wid, CGRect target_frame,
+                         int level, int sub_level, uint64_t sid, bool sticky,
+                         uint32_t color, float width, float radius);
 void active_window_highlight_hide(struct active_window_highlight *highlight);
 void active_window_highlight_invalidate_order(struct active_window_highlight *highlight);
 bool active_window_highlight_can_fast_update(const struct active_window_highlight *highlight,

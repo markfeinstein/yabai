@@ -228,6 +228,7 @@ static const struct declarative_command_case declarative_command_cases[DECLARATI
     { DECLARATIVE_CONFIG_MENUBAR_OPACITY, "0.5", "0.5000\n", DECLARATIVE_TEST_EFFECT_MENUBAR_OPACITY },
     { DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY, "0.8", "0.8000\n", DECLARATIVE_TEST_EFFECT_ACTIVE_OPACITY },
     { DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY, "0.7", "0.7000\n", DECLARATIVE_TEST_EFFECT_NORMAL_OPACITY },
+    { DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM, "0.25", "0.25\n", -1 },
     { DECLARATIVE_CONFIG_ACTIVE_WINDOW_HIGHLIGHT, "on", "on\n", DECLARATIVE_TEST_EFFECT_ACTIVE_HIGHLIGHT_REFRESH },
     { DECLARATIVE_CONFIG_ACTIVE_WINDOW_HIGHLIGHT_COLOR, "0xff00ff00", "0xff00ff00\n", DECLARATIVE_TEST_EFFECT_ACTIVE_HIGHLIGHT_REFRESH },
     { DECLARATIVE_CONFIG_ACTIVE_WINDOW_HIGHLIGHT_RADIUS, "11.5", "11.5\n", DECLARATIVE_TEST_EFFECT_ACTIVE_HIGHLIGHT_REFRESH },
@@ -341,6 +342,7 @@ static struct declarative_value declarative_test_value(enum declarative_config_i
     case DECLARATIVE_CONFIG_MENUBAR_INTERFACE: value.enumeration = MENU_BAR_INTERFACE_MENU; break;
     case DECLARATIVE_CONFIG_MENUBAR_STYLE: value.enumeration = MENU_BAR_STYLE_COMPACT; break;
     case DECLARATIVE_CONFIG_MENUBAR_SPACE_FILTER: value.enumeration = MENU_BAR_SPACE_FILTER_OCCUPIED; break;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM:
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: value.real = 0.5f; break;
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY:
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: value.real = 0.9f; break;
@@ -867,7 +869,7 @@ TEST_FUNC(declarative_scoped_missing_view_fails_before_query_preflight_or_batch_
 )
 
 TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 52);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 53);
     bool initialized_application_table = false;
     if (!g_window_manager.application.buckets) {
         table_init(&g_window_manager.application, 23, hash_wm, compare_wm);
@@ -942,6 +944,8 @@ TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
 TEST_FUNC(imperative_numeric_domain_table_matches_documented_contract,
 {
     struct numeric_case { const char *command; const char *value; bool valid; } cases[] = {
+        { "inactive_window_dim", "0", true }, { "inactive_window_dim", "1", true },
+        { "inactive_window_dim", "-0.1", false }, { "inactive_window_dim", "1.01", false },
         { "menubar_opacity", "0", true }, { "menubar_opacity", "1", true },
         { "menubar_opacity", "1.01", false }, { "menubar_opacity", "nan", false },
         { "active_window_opacity", "0", false }, { "active_window_opacity", "1", true },
@@ -968,6 +972,7 @@ TEST_FUNC(imperative_numeric_domain_table_matches_documented_contract,
         { "window_opacity_duration", "nan", false }
     };
     struct declarative_runtime_state saved_state = g_declarative_runtime_state;
+    float saved_dim = g_window_manager.inactive_window_dim;
     float saved_menubar = g_window_manager.menubar_opacity;
     float saved_active = g_window_manager.active_window_opacity;
     float saved_normal = g_window_manager.normal_window_opacity;
@@ -994,6 +999,7 @@ TEST_FUNC(imperative_numeric_domain_table_matches_documented_contract,
         }
     }
     g_declarative_runtime_state = saved_state;
+    g_window_manager.inactive_window_dim = saved_dim;
     g_window_manager.menubar_opacity = saved_menubar;
     g_window_manager.active_window_opacity = saved_active;
     g_window_manager.normal_window_opacity = saved_normal;

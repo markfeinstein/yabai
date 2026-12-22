@@ -784,7 +784,7 @@ TEST_FUNC(declarative_reload_stage_failure_matrix_preserves_installed_state,
 TEST_FUNC(declarative_reload_success_is_synchronous_atomic_and_rearms_rules,
 {
     static const char candidate_json[] =
-        "{\"version\":1,\"config\":{\"layout\":\"accordion_horizontal\",\"accordion_padding\":31,\"window_gap\":17,\"active_window_highlight\":true,\"active_window_highlight_color\":4278255360,\"active_window_highlight_radius\":12,\"active_window_highlight_width\":5,\"insert_feedback_radius\":15,\"insert_feedback_width\":4},"
+        "{\"version\":1,\"config\":{\"layout\":\"accordion_horizontal\",\"accordion_padding\":31,\"window_gap\":17,\"inactive_window_dim\":0.25,\"active_window_highlight\":true,\"active_window_highlight_color\":4278255360,\"active_window_highlight_radius\":12,\"active_window_highlight_width\":5,\"insert_feedback_radius\":15,\"insert_feedback_width\":4},"
         "\"rules\":[{\"label\":\"native-once\",\"one_shot\":true,"
         "\"match\":{\"app\":{\"pattern\":\"^App$\"}},\"effects\":{\"manage\":true}}]}";
     struct declarative_reload_fixture fixture = {
@@ -846,6 +846,7 @@ TEST_FUNC(declarative_reload_success_is_synchronous_atomic_and_rearms_rules,
     TEST_CHECK(g_window_manager.active_window_highlight_color.p, 0xff00ff00U);
     TEST_CHECK(g_window_manager.active_window_highlight_radius, 12.0f);
     TEST_CHECK(g_window_manager.active_window_highlight_width, 5.0f);
+    TEST_CHECK(g_window_manager.inactive_window_dim, 0.25f);
     TEST_CHECK(g_window_manager.insert_feedback_radius, 15.0f);
     TEST_CHECK(g_window_manager.insert_feedback_width, 4.0f);
     TEST_CHECK(declarative_installed.generation, old_generation + 1);

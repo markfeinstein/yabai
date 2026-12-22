@@ -137,21 +137,26 @@ static bool active_window_highlight_draw(struct active_window_highlight *highlig
                                                  geometry->corner_radius_y, NULL);
     if (!path) return false;
     CGContextClearRect(highlight->context, geometry->bounds);
-    CGContextSetLineWidth(highlight->context, geometry->stroke_width);
-    CGContextSetRGBStrokeColor(highlight->context, rgba.r, rgba.g, rgba.b, rgba.a);
     CGContextAddPath(highlight->context, path);
-    CGContextStrokePath(highlight->context);
+    if (geometry->stroke_width == 0.0) {
+        CGContextSetRGBFillColor(highlight->context, rgba.r, rgba.g, rgba.b, rgba.a);
+        CGContextFillPath(highlight->context);
+    } else {
+        CGContextSetLineWidth(highlight->context, geometry->stroke_width);
+        CGContextSetRGBStrokeColor(highlight->context, rgba.r, rgba.g, rgba.b, rgba.a);
+        CGContextStrokePath(highlight->context);
+    }
     CGContextFlush(highlight->context);
     CGPathRelease(path);
     return true;
 }
 
-bool active_window_highlight_show(struct active_window_highlight *highlight,
-                                  uint32_t target_wid, CGRect target_frame,
-                                  int level, int sub_level, uint64_t sid, bool sticky,
-                                  uint32_t color, float width, float radius)
+bool window_overlay_show(struct active_window_highlight *highlight,
+                         uint32_t target_wid, CGRect target_frame,
+                         int level, int sub_level, uint64_t sid, bool sticky,
+                         uint32_t color, float width, float radius)
 {
-    if (!highlight || !target_wid || !color || !isfinite(width) || width <= 0.0f ||
+    if (!highlight || !target_wid || !color || !isfinite(width) || width < 0.0f ||
         !isfinite(radius) || radius < 0.0f || !isfinite(target_frame.origin.x) ||
         !isfinite(target_frame.origin.y) || !isfinite(target_frame.size.width) ||
         !isfinite(target_frame.size.height) || target_frame.size.width <= 0.0f ||
@@ -162,7 +167,7 @@ bool active_window_highlight_show(struct active_window_highlight *highlight,
 
     struct active_window_highlight_geometry geometry =
         active_window_highlight_geometry_make(target_frame, width, radius);
-    if (geometry.stroke_width <= 0.0 || geometry.stroke_rect.size.width <= 0.0 ||
+    if (geometry.stroke_rect.size.width <= 0.0 ||
         geometry.stroke_rect.size.height <= 0.0) {
         active_window_highlight_hide(highlight);
         return false;
@@ -177,7 +182,7 @@ bool active_window_highlight_show(struct active_window_highlight *highlight,
     bool redraw = active_window_highlight_needs_redraw(highlight, &geometry, color, width, radius);
     bool level_changed = highlight->level != level || highlight->sub_level != sub_level;
     bool space_changed = highlight->sticky != sticky || (!sticky && highlight->sid != sid);
-    bool order_changed = highlight->needs_reorder || !highlight->ordered || target_changed || level_changed;
+    bool order_changed = highlight->needs_reorder || !highlight->ordered || target_changed || level_changed || space_changed;
     if (!create && !frame_changed && !style_changed && !level_changed && !space_changed && !order_changed) {
         return true;
     }

@@ -1,6 +1,8 @@
 #ifndef WINDOW_H
 #define WINDOW_H
 
+#include "active_window_highlight.h"
+
 struct window_server_window_record;
 
 const CFStringRef kAXFullscreenAttribute = CFSTR("AXFullScreen");
@@ -173,6 +175,7 @@ struct window
     uint8_t rule_flags;
     uint16_t flags;
     float opacity;
+    struct active_window_highlight dim;
     int layer;
     char *scratchpad;
 };

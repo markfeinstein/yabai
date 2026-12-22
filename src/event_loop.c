@@ -2116,8 +2116,11 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
     event_loop_window_focus_menu_dirty();
 }
 
-static void window_event_refresh_active_window_highlight(struct window *window)
+static void window_event_refresh_overlays(struct window *window)
 {
+    if (g_window_manager.inactive_window_dim > 0.0f) {
+        window_overlay_set_pending_frame(&window->dim, window->id, window->frame);
+    }
     if (window->id != g_window_manager.focused_window_id) return;
     if (native_move_observe(&g_mouse_state, window)) return;
     if (!native_resize_suppress_highlight(window->id)) {
@@ -2153,7 +2156,7 @@ static EVENT_HANDLER(WINDOW_MOVED)
     event_signal_push(SIGNAL_WINDOW_MOVED, window);
     bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
     window->frame.origin = new_origin;
-    window_event_refresh_active_window_highlight(window);
+    window_event_refresh_overlays(window);
 
     if (!windowed_fullscreen) {
         window_clear_flag(window, WINDOW_WINDOWED);
@@ -2241,7 +2244,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
     window->frame = new_frame;
     if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
-    window_event_refresh_active_window_highlight(window);
+    window_event_refresh_overlays(window);
 
     if (was_fullscreen != is_fullscreen) {
         managed_window_correction_clear(window);
@@ -4368,6 +4371,33 @@ static void event_loop_execute_final_sync(struct event_loop *event_loop)
     pthread_mutex_unlock(&event_loop->producer_lock);
 }
 
+// Update only the affected tile on high-frequency geometry and ordering events.
+// Coalesce focus, inventory, Space and configuration changes into one pass after
+// the queue drains, including a final pass to remove overlays when disabled.
+static bool event_loop_refresh_window_dim(struct window_manager *wm, struct event event)
+{
+    switch (event.type) {
+    case WINDOW_MOVED:
+    case WINDOW_RESIZED:
+    case SLS_WINDOW_ORDERED: {
+        uint32_t wid = (uint32_t) (uintptr_t) event.context;
+        struct window *window = window_manager_find_window(wm, wid);
+        if (window) {
+            if (event.type == SLS_WINDOW_ORDERED) active_window_highlight_invalidate_order(&window->dim);
+            window_manager_refresh_window_dim(wm, window, NULL);
+        }
+        return false;
+    }
+    case MOUSE_MOVED:
+    case MOUSE_DRAGGED:
+    case WINDOW_TITLE_CHANGED:
+    case MENU_BAR_REFRESH:
+        return false;
+    default:
+        return true;
+    }
+}
+
 static void *event_loop_run(void *context)
 {
     struct event event;
@@ -4391,11 +4421,17 @@ static void *event_loop_run(void *context)
         if (!__atomic_load_n(&event_loop->is_running, __ATOMIC_ACQUIRE)) break;
 
         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        bool had_dims = g_window_manager.inactive_window_dim > 0.0f;
+        bool refresh_dims = false;
         for (;;) {
             while (event_queue_pop(&event_loop->queue, &event)) {
                 profile_begin();
 
                 event_loop_dispatch_event(event);
+                if (g_window_manager.inactive_window_dim > 0.0f) {
+                    had_dims = true;
+                    refresh_dims |= event_loop_refresh_window_dim(&g_window_manager, event);
+                }
 
                 event_signal_flush();
                 ts_reset();
@@ -4405,7 +4441,12 @@ static void *event_loop_run(void *context)
             bool topology_work = event_loop_consume_topology_resync(event_loop);
             bool correction_work = managed_window_correction_consume(event_loop);
             if (!topology_work && !correction_work) break;
+            refresh_dims = true;
             event_signal_flush();
+            ts_reset();
+        }
+        if (had_dims && (refresh_dims || !g_window_manager.inactive_window_dim)) {
+            window_manager_refresh_window_dims(&g_window_manager);
             ts_reset();
         }
         event_loop_execute_final_sync(event_loop);

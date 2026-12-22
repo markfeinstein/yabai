@@ -1913,6 +1913,7 @@ static void (*window_test_ref_release)(CFTypeRef);
 
 void window_destroy(struct window *window)
 {
+    active_window_highlight_destroy(&window->dim);
     window->id = 0;
     if (window->role) CFRelease(window->role);
     if (window->subrole) CFRelease(window->subrole);

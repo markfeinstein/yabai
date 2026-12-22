@@ -244,6 +244,7 @@ static bool declarative_value_valid(enum declarative_config_id id, const struct 
                value->enumeration == MENU_BAR_STYLE_EXPANDED ||
                value->enumeration == MENU_BAR_STYLE_AUTOMATIC;
     case DECLARATIVE_CONFIG_MENUBAR_SPACE_FILTER: return value->enumeration == MENU_BAR_SPACE_FILTER_OCCUPIED || value->enumeration == MENU_BAR_SPACE_FILTER_ALL;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM:
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: return value->real >= 0.0f && value->real <= 1.0f && isfinite(value->real);
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY:
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: return value->real > 0.0f && value->real <= 1.0f && isfinite(value->real);
@@ -347,6 +348,7 @@ static enum declarative_apply_result declarative_apply_runtime_setting_to_view(e
     case DECLARATIVE_CONFIG_MENUBAR_INTERFACE: declarative_runtime_operation_ops.set_menu_interface(value->enumeration); break;
     case DECLARATIVE_CONFIG_MENUBAR_STYLE: declarative_runtime_operation_ops.set_menu_style(value->enumeration); break;
     case DECLARATIVE_CONFIG_MENUBAR_SPACE_FILTER: declarative_runtime_operation_ops.set_menu_space_filter(value->enumeration); break;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM: g_window_manager.inactive_window_dim = value->real; break;
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: declarative_runtime_operation_ops.set_menubar_opacity(&g_window_manager, value->real); break;
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY: declarative_runtime_operation_ops.set_active_window_opacity(&g_window_manager, value->real); break;
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: declarative_runtime_operation_ops.set_normal_window_opacity(&g_window_manager, value->real); break;

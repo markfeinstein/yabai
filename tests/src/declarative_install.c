@@ -61,6 +61,7 @@ static int declarative_install_test_mutex_destroy_counting(pthread_mutex_t *mute
     X(float, menubar_opacity) \
     X(float, active_window_opacity) \
     X(float, normal_window_opacity) \
+    X(float, inactive_window_dim) \
     X(float, window_opacity_duration) \
     X(float, window_animation_duration) \
     X(int, window_animation_easing) \
@@ -166,6 +167,7 @@ static bool declarative_install_test_candidate_value_applied(
     case DECLARATIVE_CONFIG_MENUBAR_INTERFACE: return (int) bundle->menu_settings.interface == value->enumeration;
     case DECLARATIVE_CONFIG_MENUBAR_STYLE: return (int) bundle->menu_settings.style == value->enumeration;
     case DECLARATIVE_CONFIG_MENUBAR_SPACE_FILTER: return (int) bundle->menu_settings.space_filter == value->enumeration;
+    case DECLARATIVE_CONFIG_INACTIVE_WINDOW_DIM: return bundle->window_manager.inactive_window_dim == value->real;
     case DECLARATIVE_CONFIG_MENUBAR_OPACITY: return bundle->window_manager.menubar_opacity == value->real;
     case DECLARATIVE_CONFIG_ACTIVE_WINDOW_OPACITY: return bundle->window_manager.active_window_opacity == value->real;
     case DECLARATIVE_CONFIG_NORMAL_WINDOW_OPACITY: return bundle->window_manager.normal_window_opacity == value->real;

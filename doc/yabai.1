@@ -637,6 +637,17 @@ Numeric fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
+\f(CRinactive_window_dim\fP: \f(CR0...1\fP, default 0 (off);
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
 \f(CRactive_window_highlight_color\fP: unsigned mathematical integer \f(CR1...UINT32_MAX\fP;
 .RE
 .sp
@@ -1345,6 +1356,15 @@ System Integrity Protection must be partially disabled.
 Opacity of an unfocused window.
 .br
 System Integrity Protection must be partially disabled.
+.RE
+.sp
+\fBinactive_window_dim\fP [\fI<UNIT_SEL>\fP]
+.RS 4
+Darken unfocused tiled windows on visible Spaces with a click\-through black overlay. Set to 0 to disable dimming, 0.25 for a light tint, or 1 for solid black. (default: 0)
+.br
+Floating windows are unaffected. Dimming uses the corner radius from \f(CRactive_window_highlight_radius\fP, but does not require highlighting, window opacity, or the scripting addition.
+.br
+Example: \f(CRyabai \-m config inactive_window_dim 0.25\fP
 .RE
 .sp
 \fBactive_window_highlight\fP [\fI<BOOL_SEL>\fP]

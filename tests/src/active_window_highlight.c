@@ -21,6 +21,25 @@ static void active_window_highlight_test_hide_observer(struct window_manager *wm
     ++active_window_highlight_hide_calls;
 }
 
+TEST_FUNC(inactive_window_dim_fills_tile_without_border_or_outset,
+{
+    uint8_t pixels[20 * 20] = {0};
+    struct active_window_highlight dim = {
+        .context = CGBitmapContextCreate(pixels, 20, 20, 8, 20, NULL, (CGBitmapInfo) kCGImageAlphaOnly)
+    };
+    TEST_CHECK(dim.context != NULL, true);
+    if (!dim.context) return result;
+    struct active_window_highlight_geometry geometry =
+        active_window_highlight_geometry_make(CGRectMake(10, 10, 20, 20), 0, 8);
+    TEST_CHECK(CGRectEqualToRect(geometry.frame, CGRectMake(10, 10, 20, 20)), true);
+    TEST_CHECK(active_window_highlight_draw(&dim, &geometry, 0x40000000), true);
+    TEST_CHECK(pixels[0], 0);
+    TEST_CHECK(pixels[210], 64);
+    TEST_CHECK(active_window_highlight_draw(&dim, &geometry, 0x80000000), true);
+    TEST_CHECK(pixels[210], 128);
+    CGContextRelease(dim.context);
+});
+
 TEST_FUNC(active_window_highlight_geometry_is_bounded_and_outset,
 {
     TEST_CHECK(ACTIVE_WINDOW_HIGHLIGHT_COLOR_DEFAULT, 0xffd75f5fU);
@@ -201,14 +220,14 @@ TEST_FUNC(active_window_highlight_window_events_use_cached_frame,
     active_window_highlight_refresh_target_frame = CGRectZero;
     active_window_highlight_refresh_target_frame_valid = false;
 
-    window_event_refresh_active_window_highlight(&window);
+    window_event_refresh_overlays(&window);
     TEST_CHECK(active_window_highlight_refresh_calls, 1);
     TEST_CHECK(active_window_highlight_refresh_target_wid, window.id);
     TEST_CHECK(active_window_highlight_refresh_target_frame_valid, true);
     TEST_CHECK(CGRectEqualToRect(active_window_highlight_refresh_target_frame, window.frame), true);
 
     g_window_manager.focused_window_id = 99;
-    window_event_refresh_active_window_highlight(&window);
+    window_event_refresh_overlays(&window);
     TEST_CHECK(active_window_highlight_refresh_calls, 1);
 
     TEST_RESTORE(g_mouse_state.native_resize);
@@ -332,6 +351,106 @@ static bool active_window_highlight_test_space_visible(uint64_t sid)
     ++active_window_highlight_space_visible_calls;
     return active_window_highlight_space_visible_result;
 }
+
+static CFArrayRef inactive_window_dim_test_spaces(int cid, int mask, CFArrayRef windows)
+{
+    uint64_t sid = 42;
+    return cfarray_of_cfnumbers(&sid, sizeof(sid), 1, kCFNumberSInt64Type);
+}
+
+static bool inactive_window_dim_test_show(struct window *window, uint64_t sid, uint32_t color)
+{
+    window->dim.target_wid = window->id;
+    window->dim.sid = sid;
+    window->dim.color = color;
+    return true;
+}
+
+TEST_FUNC(inactive_window_dim_tracks_focus_visibility_and_management,
+{
+    TEST_SAVE(window_manager_test_show_dim);
+    TEST_OVERRIDE(window_test_membership_copy_spaces, inactive_window_dim_test_spaces);
+    TEST_OVERRIDE(g_process_manager.front_pid, 123);
+    TEST_OVERRIDE(g_window_manager.inactive_window_dim, 0.25f);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 1U);
+    TEST_SAVE(window_manager_test_highlight_space_is_visible);
+    TEST_SAVE(g_mission_control_mode);
+    window_manager_test_show_dim = inactive_window_dim_test_show;
+    window_manager_test_highlight_space_is_visible = active_window_highlight_test_space_visible;
+    active_window_highlight_space_visible_result = true;
+    g_mission_control_mode = MISSION_CONTROL_MODE_INACTIVE;
+
+    struct window_manager wm = { .focused_window_id = 1, .inactive_window_dim = 0.25f };
+    struct application app = { .pid = 123 };
+    struct window window = { .id = 2, .application = &app };
+    struct view view = { .sid = 42, .layout = VIEW_BSP };
+    pthread_mutex_init(&wm.window_animations_lock, NULL);
+    table_init(&wm.window, 4, hash_wm, compare_wm);
+    table_init(&wm.managed_window, 4, hash_wm, compare_wm);
+    table_add(&wm.window, &window.id, &window);
+
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.target_wid, 0U);
+    table_add(&wm.managed_window, &window.id, &view);
+    window.frame = CGRectMake(20, 40, 200, 150);
+    window_event_refresh_overlays(&window);
+    CGRect selected = window_manager_active_window_highlight_resolve_frame(&window.dim, window.id, CGRectZero);
+    TEST_CHECK(CGRectEqualToRect(selected, window.frame), true);
+    struct event moved = { .type = WINDOW_MOVED, .context = (void *) (uintptr_t) window.id };
+    TEST_CHECK(event_loop_refresh_window_dim(&wm, moved), false);
+    TEST_CHECK(window.dim.target_wid, window.id);
+    TEST_CHECK(window.dim.sid, view.sid);
+    TEST_CHECK(window.dim.color, 0x40000000U);
+    TEST_CHECK(event_loop_refresh_window_dim(&wm, (struct event) { .type = WINDOW_FOCUSED }), true);
+
+    window.dim.color = 0;
+    wm.focused_window_id = window.id;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0U);
+    // A failed adoption leaves the old focused ID cached after an app switch.
+    g_process_manager.front_pid = 456;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0x40000000U);
+    window.dim.color = 0;
+    wm.focused_window_id = 1;
+    view.sid = 99;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0U);
+    view.sid = 42;
+    uint16_t excluded[] = { WINDOW_FLOAT, WINDOW_MINIMIZE, WINDOW_FULLSCREEN, WINDOW_ORDERED_OUT };
+    for (size_t i = 0; i < array_count(excluded); ++i) {
+        window.flags = excluded[i];
+        window_manager_refresh_window_dim(&wm, &window, NULL);
+        TEST_CHECK(window.dim.color, 0U);
+    }
+    window.flags = 0;
+    active_window_highlight_space_visible_result = false;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0U);
+    active_window_highlight_space_visible_result = true;
+    g_mission_control_mode = MISSION_CONTROL_MODE_SHOW;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0U);
+    g_mission_control_mode = MISSION_CONTROL_MODE_INACTIVE;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.color, 0x40000000U);
+    view.layout = VIEW_FLOAT;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.target_wid, 0U);
+    view.layout = VIEW_ACCORDION_HORIZONTAL;
+    window_manager_refresh_window_dim(&wm, &window, NULL);
+    TEST_CHECK(window.dim.target_wid, window.id);
+    wm.inactive_window_dim = 0.0f;
+    window_manager_refresh_window_dims(&wm);
+    TEST_CHECK(window.dim.target_wid, 0U);
+
+    table_free(&wm.window);
+    table_free(&wm.managed_window);
+    pthread_mutex_destroy(&wm.window_animations_lock);
+    TEST_RESTORE(g_mission_control_mode);
+    TEST_RESTORE(window_manager_test_highlight_space_is_visible);
+    TEST_RESTORE(window_manager_test_show_dim);
+});
 
 TEST_FUNC(active_window_highlight_fast_path_reuses_space_visibility_until_topology_event,
 {

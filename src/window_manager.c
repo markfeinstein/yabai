@@ -1045,13 +1045,76 @@ static bool window_manager_highlight_space_is_visible(uint64_t sid)
     return space_is_visible(sid);
 }
 
-static bool window_manager_active_window_highlight_window_is_animating(struct window_manager *wm,
-                                                                        uint32_t window_id)
+static bool window_manager_window_is_animating(struct window_manager *wm, uint32_t window_id)
 {
     pthread_mutex_lock(&wm->window_animations_lock);
     bool animating = table_find(&wm->window_animations_table, &window_id) != NULL;
     pthread_mutex_unlock(&wm->window_animations_lock);
     return animating;
+}
+
+#ifdef TESTS
+static bool (*window_manager_test_show_dim)(struct window *, uint64_t, uint32_t);
+#endif
+
+static bool window_manager_show_dim(struct window *window, uint64_t sid, uint32_t color, float radius)
+{
+#ifdef TESTS
+    if (window_manager_test_show_dim) return window_manager_test_show_dim(window, sid, color);
+#endif
+    uint8_t ordered = 0;
+    CGRect frame;
+    if (SLSWindowIsOrderedIn(g_connection, window->id, &ordered) != kCGErrorSuccess || !ordered ||
+        SLSGetWindowBounds(g_connection, window->id, &frame) != kCGErrorSuccess) return false;
+
+    frame = window_manager_active_window_highlight_resolve_frame(&window->dim, window->id, frame);
+    return window_overlay_show(&window->dim, window->id, frame, window_level(window->id),
+                               window_sub_level(window->id), sid, false, color, 0.0f, radius);
+}
+
+void window_manager_refresh_window_dim(struct window_manager *wm, struct window *window, CFArrayRef topology)
+{
+    struct view *view = window_manager_find_managed_window(wm, window);
+    if (!view || view->layout == VIEW_FLOAT || !wm->inactive_window_dim) {
+        active_window_highlight_destroy(&window->dim);
+        return;
+    }
+
+    // Activation of an untracked window can leave the previous focused ID cached.
+    bool focused = window->id == wm->focused_window_id && window->application &&
+                   window->application->pid == g_process_manager.front_pid;
+    if (focused || mission_control_is_active() || !window->application || window->application->is_hidden ||
+        (window->flags & (WINDOW_FLOAT | WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_ORDERED_OUT)) ||
+        window_manager_window_is_animating(wm, window->id)) {
+        window_manager_active_window_highlight_clear_pending_frame(&window->dim);
+        active_window_highlight_hide(&window->dim);
+        return;
+    }
+
+    bool visible = false;
+    if (!managed_space_is_visible(topology, view->sid, &visible)) {
+        visible = window_manager_highlight_space_is_visible(view->sid);
+    }
+    // The managed view may lag a Space transfer. Never cover an unrelated window.
+    if (!visible || !window_is_on_space(window->id, view->sid)) {
+        active_window_highlight_destroy(&window->dim);
+        return;
+    }
+
+    uint32_t color = (uint32_t) lroundf(wm->inactive_window_dim * 255.0f) << 24;
+    if (!color || !window_manager_show_dim(window, view->sid, color, wm->active_window_highlight_radius)) {
+        active_window_highlight_hide(&window->dim);
+    }
+}
+
+void window_manager_refresh_window_dims(struct window_manager *wm)
+{
+    if (!wm->window.count) return;
+    CFArrayRef topology = wm->inactive_window_dim ? SLSCopyManagedDisplaySpaces(g_connection) : NULL;
+    table_for (struct window *window, wm->window, {
+        window_manager_refresh_window_dim(wm, window, topology);
+    })
+    if (topology) CFRelease(topology);
 }
 
 void window_manager_hide_active_window_highlight(struct window_manager *wm)
@@ -1091,9 +1154,7 @@ static void window_manager_refresh_active_window_highlight_internal(struct windo
     struct active_window_highlight *highlight = &wm->active_window_highlight;
     // AX frame writes can complete before WindowServer publishes matching bounds.
     if (target_frame && target_wid == wm->focused_window_id) {
-        highlight->pending_target_frame = *target_frame;
-        highlight->pending_target_wid = target_wid;
-        highlight->pending_target_frame_valid = true;
+        window_overlay_set_pending_frame(highlight, target_wid, *target_frame);
     } else if (highlight->pending_target_frame_valid &&
                highlight->pending_target_wid != wm->focused_window_id) {
         window_manager_active_window_highlight_clear_pending_frame(highlight);
@@ -1110,7 +1171,7 @@ static void window_manager_refresh_active_window_highlight_internal(struct windo
         window_check_flag(window, WINDOW_MINIMIZE) ||
         window_check_flag(window, WINDOW_FULLSCREEN) ||
         window_check_flag(window, WINDOW_ORDERED_OUT) ||
-        window_manager_active_window_highlight_window_is_animating(wm, window->id)) {
+        window_manager_window_is_animating(wm, window->id)) {
         window_manager_hide_active_window_highlight(wm);
         return;
     }
@@ -1122,12 +1183,12 @@ static void window_manager_refresh_active_window_highlight_internal(struct windo
         active_window_highlight_can_fast_update(highlight, window->id) &&
         (highlight->sticky || (highlight->sid && highlight->space_visible_cached) ||
          (highlight->sid && window_manager_highlight_space_is_visible(highlight->sid)))) {
-        if (!active_window_highlight_show(highlight, window->id, *target_frame,
-                                          highlight->level, highlight->sub_level,
-                                          highlight->sid, highlight->sticky,
-                                          wm->active_window_highlight_color.p,
-                                          wm->active_window_highlight_width,
-                                          wm->active_window_highlight_radius)) {
+        if (!window_overlay_show(highlight, window->id, *target_frame,
+                                 highlight->level, highlight->sub_level,
+                                 highlight->sid, highlight->sticky,
+                                 wm->active_window_highlight_color.p,
+                                 wm->active_window_highlight_width,
+                                 wm->active_window_highlight_radius)) {
             window_manager_hide_active_window_highlight(wm);
         }
         return;
@@ -1149,11 +1210,11 @@ static void window_manager_refresh_active_window_highlight_internal(struct windo
     bool space_visible = sticky || (sid && window_manager_highlight_space_is_visible(sid));
     highlight->space_visible_cached = false;
     if (!space_visible ||
-        !active_window_highlight_show(highlight, window->id, frame,
-                                      window_level(window->id), window_sub_level(window->id),
-                                      sid, sticky, wm->active_window_highlight_color.p,
-                                      wm->active_window_highlight_width,
-                                      wm->active_window_highlight_radius)) {
+        !window_overlay_show(highlight, window->id, frame,
+                             window_level(window->id), window_sub_level(window->id),
+                             sid, sticky, wm->active_window_highlight_color.p,
+                             wm->active_window_highlight_width,
+                             wm->active_window_highlight_radius)) {
         window_manager_hide_active_window_highlight(wm);
         return;
     }
@@ -4104,6 +4165,7 @@ void window_manager_init(struct window_manager *wm)
     wm->menubar_opacity = 1.0f;
     wm->active_window_opacity = 1.0f;
     wm->normal_window_opacity = 1.0f;
+    wm->inactive_window_dim = 0.0f;
     wm->window_opacity_duration = 0.0f;
     wm->window_animation_duration = 0.0f;
     wm->window_animation_easing = ease_out_circ_type;
