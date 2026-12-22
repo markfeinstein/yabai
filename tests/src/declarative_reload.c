@@ -617,6 +617,54 @@ TEST_FUNC(declarative_reload_track_capacity_preserves_owners_and_fills_free_slot
     declarative_reload_test_teardown(&fixture, &saved);
 })
 
+TEST_FUNC(declarative_reload_track_capacity_lower_limit_and_convert_with_excess,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"rows\"}}";
+    struct declarative_reload_fixture fixture = { .initial_json = initial, .json = initial, .path = "/tmp/reload-excess-rows.jsonc" };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    fixture.postcommit_ops.update = declarative_reload_test_weighted_tracks_update;
+    declarative_reload_set_inventory(&fixture, NODE_MAX_WINDOW_COUNT);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct view *view = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct window_node *root = view->root;
+    const int last = NODE_MAX_WINDOW_COUNT - 1;
+    TEST_CHECK(root->window_area[last].y > root->window_area[0].y, true);
+
+    declarative_reload_set_inventory(&fixture, NODE_MAX_WINDOW_COUNT + 1);
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"rows\",\"track_limit\":1}}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_space_manager.tracks.limit, 1);
+    TEST_CHECK(root->window_count, NODE_MAX_WINDOW_COUNT);
+    TEST_CHECK(memcmp(&root->window_area[0], &root->window_area[last], sizeof(struct area)), 0);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[last + 1]), NULL);
+
+    /* Accordion cannot fit all 33; BSP can and must take the unowned window too. */
+    uint64_t generation = declarative_installed.generation;
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"accordion_horizontal\"}}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(declarative_installed.generation, generation);
+    TEST_CHECK(view->layout, VIEW_ROWS);
+    TEST_CHECK(view->root, root);
+    TEST_CHECK(g_space_manager.tracks.limit, 1);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT);
+
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"bsp\"}}";
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view->layout, VIEW_BSP);
+    TEST_CHECK(g_window_manager.managed_window.count, NODE_MAX_WINDOW_COUNT + 1);
+    for (size_t i = 0; i < fixture.window_count; ++i) {
+        TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[i]), view);
+        TEST_CHECK(declarative_reload_find_wid(view->root, fixture.wids[i]) != NULL, true);
+    }
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
 TEST_FUNC(declarative_reload_track_capacity_rejects_overfull_conversion_atomically,
 {
     const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\",\"window_gap\":5}}";

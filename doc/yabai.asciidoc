@@ -396,6 +396,8 @@ Weighted columns and rows
 
 By default, each managed window gets an equal track. Set global `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
 
+Lowering `track_limit` stacks windows without removing them. When a `columns` or `rows` Space is full, additional windows stay untiled. On reload or reconciliation, yabai keeps eligible managed windows and fills any free slots with managed transfers before admitting new windows. If a transfer would displace a managed window, or switching from a non-track layout would exceed the 32-window limit, the change fails without replacing the current layout.
+
 Set global `track_weights` to assign relative sizes. For `"3,2,1"`, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight `1`; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
 
 Select either layout with `yabai -m space --layout columns`, a declarative `layout` setting, or a native `set_space_layout` action such as `{ "type": "set_space_layout", "layout": "rows" }`. The existing native `cycle_space_layout` sequence does not include `columns` or `rows`.
