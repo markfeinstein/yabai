@@ -1445,6 +1445,9 @@ static bool native_tab_replay_same_tile(struct view *before, uint32_t outgoing,
     struct native_tab_replay_handoff handoff = { outgoing, incoming };
     struct declarative_space_view_before_image before_view;
     declarative_space_capture_view_before(before, &before_view);
+    // A flush between observations can change bookkeeping without moving a tile.
+    const uint64_t transient = VIEW_IS_DIRTY | VIEW_IS_VALID;
+    before_view.flags = (before_view.flags & ~transient) | (after->flags & transient);
     before_view.insertion_point = native_tab_replay_project(before_view.insertion_point, handoff);
     for (size_t i = 0; i < array_count(before_view.scaffold_primary); ++i) {
         before_view.scaffold_primary[i] = native_tab_replay_project(before_view.scaffold_primary[i], handoff);
@@ -1493,6 +1496,18 @@ static void native_tab_replay_view_init(struct native_tab_replay_view *state, ui
         }
     };
 }
+
+TEST_FUNC(native_tab_replay_ignores_flush_state_but_preserves_layout_flags,
+{
+    struct native_tab_replay_view a, b;
+    native_tab_replay_view_init(&a, NATIVE_TAB_REPLAY_A);
+    native_tab_replay_view_init(&b, NATIVE_TAB_REPLAY_B);
+    view_set_flag(&a.view, VIEW_IS_DIRTY);
+    view_set_flag(&b.view, VIEW_IS_VALID);
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), true);
+    view_set_flag(&b.view, VIEW_ENABLE_GAP);
+    TEST_CHECK(native_tab_replay_same_tile(&a.view, NATIVE_TAB_REPLAY_A, &b.view, NATIVE_TAB_REPLAY_B), false);
+})
 
 TEST_FUNC(native_tab_replay_open_switch_and_close_preserve_logical_tile,
 {
