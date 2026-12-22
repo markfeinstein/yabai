@@ -470,6 +470,80 @@ TEST_FUNC(hotkey_repeats_cannot_claim_a_key_already_delivered_to_the_application
     CFRelease(key);
 )
 
+static int hotkey_inspector_test_layout(UniChar character)
+{
+    return character == 'h' ? kVK_ANSI_J : -1;
+}
+
+static NSDictionary *hotkey_inspector_test_explain(const char *chord)
+{
+    char *output = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&output, &length);
+    if (!stream) return nil;
+    enum hotkey_explain_result result = hotkey_manager_explain(stream, chord);
+    NSDictionary *json = nil;
+    if (fclose(stream) == 0 && result == HOTKEY_EXPLAIN_OK && length) {
+        json = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:output length:length] options:0 error:NULL];
+    }
+    free(output);
+    return json;
+}
+
+TEST_FUNC(hotkey_inspector_matches_sided_layout_and_navigation_without_delivering_events,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":["
+        "{\"key\":\"h\",\"modifiers\":[\"left_ctrl\"],\"cases\":[{\"disposition\":\"consume\",\"transition\":\"resize\","
+          "\"action\":{\"type\":\"balance_space\"}}]},"
+        "{\"key\":\"right\",\"modifiers\":[\"ctrl\"],\"cases\":[{\"disposition\":\"consume_only\"}]},"
+        "{\"key\":\"left\",\"modifiers\":[\"ctrl\"],\"cases\":[{\"disposition\":\"consume_only\"}]},"
+        "{\"key\":\"left\",\"modifiers\":[\"ctrl\",\"fn\"],\"cases\":[{\"window\":{\"title\":\"Exact\"},"
+          "\"disposition\":\"pass_through\"}]}],"
+        "\"modes\":[{\"name\":\"resize\",\"capture_unbound\":true,\"timeout_ms\":50,\"bindings\":[]}]}}";
+    TEST_OVERRIDE(hotkey_test_layout_keycode_for_character, hotkey_inspector_test_layout);
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "inspector-layout.jsonc", &model, &error), true);
+    if (!model) return false;
+    TEST_SAVE(hotkey_manager.front_window_title);
+    TEST_OVERRIDE(hotkey_manager.delivery[kVK_ANSI_J], HOTKEY_DELIVERY_PASS);
+    TEST_OVERRIDE(hotkey_job_test_pending, NULL);
+    TEST_OVERRIDE(hotkey_test_post_action, hotkey_job_test_capture_action);
+    TEST_OVERRIDE(hotkey_test_mode_timeout_scheduler, hotkey_timeout_test_schedule);
+    TEST_OVERRIDE(hotkey_timeout_test_count, 0);
+    hotkey_manager_install_config(&model->keyboard);
+    hotkey_manager_update_focused_window_title(0, NULL);
+    uint64_t generation = hotkey_manager.mode_generation;
+
+    NSDictionary *explain = hotkey_inspector_test_explain("left_ctrl+h");
+    TEST_CHECK([explain[@"keycode"] unsignedIntValue], kVK_ANSI_J);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume"], true);
+    TEST_CHECK([explain[@"transition"] isEqual:@"resize"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+0x26")[@"matched"] boolValue], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+right_ctrl+h")[@"matched"] boolValue], true);
+    TEST_CHECK([hotkey_inspector_test_explain("right_ctrl+h")[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("ctrl+h")[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([hotkey_inspector_test_explain("left_ctrl+0x04")[@"outcome"] isEqual:@"unbound"], true);
+    explain = hotkey_inspector_test_explain("ctrl+fn+right");
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume_only"], true);
+    TEST_CHECK([explain[@"implicit_fn_fallback"] boolValue], true);
+    explain = hotkey_inspector_test_explain("ctrl+fn+left");
+    TEST_CHECK([explain[@"outcome"] isEqual:@"no_matching_case"], true);
+    TEST_CHECK([explain[@"binding_index"] unsignedIntValue], 3U);
+    TEST_CHECK([explain[@"implicit_fn_fallback"] boolValue], false);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:@[@"window_title_unavailable"]], true);
+
+    TEST_CHECK(hotkey_manager.delivery[kVK_ANSI_J], HOTKEY_DELIVERY_PASS);
+    TEST_CHECK(hotkey_test_active_mode(), HOTKEY_TRANSITION_DEFAULT);
+    TEST_CHECK(hotkey_manager.mode_generation, generation);
+    TEST_CHECK(hotkey_timeout_test_count, 0);
+    TEST_CHECK(hotkey_job_test_pending, NULL);
+    hotkey_action_job_destroy(hotkey_job_test_pending);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+})
+
 struct hotkey_job_test_execution
 {
     const struct hotkey_action *expected;

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #define HOTKEY_MAX_BINDINGS 512u
@@ -199,6 +200,16 @@ bool hotkey_post_synthetic_keystroke(struct hotkey_keystroke keystroke);
 void hotkey_action_job_destroy(void *context);
 bool hotkey_action_execute_sequence(const struct hotkey_action *actions, size_t count);
 bool hotkey_manager_copy_active_mode(char *buffer, size_t capacity);
+
+enum hotkey_explain_result
+{
+    HOTKEY_EXPLAIN_OK,
+    HOTKEY_EXPLAIN_INVALID_CHORD,
+    HOTKEY_EXPLAIN_OUTPUT_ERROR
+};
+
+bool hotkey_manager_list(FILE *response);
+enum hotkey_explain_result hotkey_manager_explain(FILE *response, const char *chord);
 
 #ifdef TESTS
 bool hotkey_test_match(const struct hotkey_config_model *config, int active_mode,

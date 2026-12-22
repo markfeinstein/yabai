@@ -2431,6 +2431,158 @@ TEST_FUNC(message_keyboard_mode_query_is_strict_and_json_safe,
     }
 })
 
+static NSDictionary *message_test_keyboard_json(const char *wire, size_t length)
+{
+    char *message = malloc(length);
+    if (!message) return nil;
+    memcpy(message, wire, length);
+    char *output = NULL;
+    size_t size = 0;
+    FILE *response = open_memstream(&output, &size);
+    if (response) handle_message(response, message, length);
+    free(message);
+    NSDictionary *json = nil;
+    if (response && fclose(response) == 0 && size && output[0] != DAEMON_MESSAGE_FAILURE_MARKER) {
+        id object = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:output length:size] options:0 error:NULL];
+        if ([object isKindOfClass:[NSDictionary class]]) json = object;
+    }
+    free(output);
+    return json;
+}
+
+#define TEST_KEYBOARD_JSON(wire) message_test_keyboard_json(wire, sizeof(wire))
+
+TEST_FUNC(message_keyboard_inspector_explains_overrides_and_lists_loaded_bindings,
+{
+    const char json[] =
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"h\",\"modifiers\":[\"ctrl\"],\"repeat\":false,\"cases\":["
+        "{\"application\":{\"name\":\"Rex Beta\"},\"window\":{\"title_prefix\":\"Settings - \"},"
+        "\"disposition\":\"consume\",\"transition\":\"resize\\\"mode\",\"action\":["
+        "{\"type\":\"focus_window\",\"direction\":\"west\",\"robust\":true},"
+        "{\"type\":\"yabai_command\",\"arguments\":[\"rule\",\"literal=\\\"a\\\\b\\n\"]}]},"
+        "{\"application\":{\"name\":\"Rex Beta\"},\"disposition\":\"pass_through\"},"
+        "{\"disposition\":\"consume_only\"}]}],"
+        "\"modes\":[{\"name\":\"resize\\\"mode\",\"capture_unbound\":true,\"timeout_ms\":400,\"bindings\":["
+        "{\"key\":\"escape\",\"cases\":[{\"disposition\":\"consume\",\"transition\":\"default\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "inspector.jsonc", &model, &error), true);
+    if (!model) return false;
+    hotkey_manager_install_config(&model->keyboard);
+    TEST_SAVE(hotkey_manager.front_pid);
+    TEST_SAVE(hotkey_manager.front_name);
+    TEST_SAVE(hotkey_manager.front_bundle_id);
+    TEST_SAVE(hotkey_manager.front_window_title);
+    hotkey_manager_set_frontmost(123, "com.example.rex", "Rex Beta");
+    hotkey_manager_update_focused_window_title(123, "Settings - PRIVATE-TITLE");
+
+    NSDictionary *list = TEST_KEYBOARD_JSON("keyboard\0--list\0");
+    TEST_CHECK([list[@"mode"] isEqual:@"default"], true);
+    TEST_CHECK([list[@"bindings"] count], 1U);
+    NSDictionary *binding = [list[@"bindings"] firstObject];
+    TEST_CHECK([binding[@"keycode"] unsignedIntValue], kVK_ANSI_H);
+    TEST_CHECK([binding[@"modifiers"] isEqual:@[@"ctrl"]], true);
+    NSArray *cases = binding[@"cases"];
+    TEST_CHECK([cases count], 3U);
+    NSDictionary *first = [cases firstObject];
+    TEST_CHECK([first[@"transition"] isEqual:@"resize\"mode"], true);
+    TEST_CHECK([first[@"window"][@"title_prefix"] isEqual:@"Settings - "], true);
+    NSDictionary *focus = [first[@"actions"] firstObject];
+    TEST_CHECK([focus[@"type"] isEqual:@"focus_window"], true);
+    TEST_CHECK([focus[@"direction"] isEqual:@"west"], true);
+    TEST_CHECK([focus[@"robust"] boolValue], true);
+    NSDictionary *command = [first[@"actions"] lastObject];
+    TEST_CHECK([command[@"arguments"] isEqual:(@[@"rule", @"literal=\"a\\b\n"])], true);
+
+    NSDictionary *explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"matched"] boolValue], true);
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 0U);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"consume"], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"consumed"], true);
+    TEST_CHECK([explain[@"actions"] isEqual:first[@"actions"]], true);
+    TEST_CHECK([explain[@"transition"] isEqual:first[@"transition"]], true);
+    TEST_CHECK([[explain description] containsString:@"PRIVATE-TITLE"], false);
+    TEST_CHECK([[list description] containsString:@"PRIVATE-TITLE"], false);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"matched", @"not_reached", @"not_reached"])], true);
+
+    hotkey_manager_update_focused_window_title(123, "Terminal - ANOTHER-PRIVATE-TITLE");
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 1U);
+    TEST_CHECK([explain[@"disposition"] isEqual:@"pass_through"], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"passed_through"], true);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"title_prefix_mismatch", @"matched", @"not_reached"])], true);
+    TEST_CHECK([[explain description] containsString:@"ANOTHER-PRIVATE-TITLE"], false);
+    hotkey_manager_set_frontmost(124, "com.example.mail", "Mail");
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+0x04\0");
+    TEST_CHECK([explain[@"case_index"] unsignedIntValue], 2U);
+    TEST_CHECK([explain[@"case_reasons"] isEqual:(@[@"application_name_mismatch", @"application_name_mismatch", @"matched"])], true);
+
+    TEST_OVERRIDE(hotkey_manager.active_mode, 0);
+    list = TEST_KEYBOARD_JSON("keyboard\0--list\0");
+    TEST_CHECK([list[@"mode"] isEqual:@"resize\"mode"], true);
+    TEST_CHECK([list[@"capture_unbound"] boolValue], true);
+    TEST_CHECK([list[@"timeout_ms"] unsignedIntValue], 400U);
+    TEST_CHECK([list[@"bindings"] count], 1U);
+    binding = [list[@"bindings"] firstObject];
+    TEST_CHECK([binding[@"keycode"] unsignedIntValue], kVK_Escape);
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0ctrl+h\0");
+    TEST_CHECK([explain[@"outcome"] isEqual:@"unbound"], true);
+    TEST_CHECK([explain[@"matched"] boolValue], false);
+    TEST_CHECK([explain[@"capture_unbound"] boolValue], true);
+    TEST_CHECK([explain[@"delivery"] isEqual:@"consumed"], true);
+    TEST_CHECK([explain[@"disposition"] isEqual:[NSNull null]], true);
+    explain = TEST_KEYBOARD_JSON("keyboard\0--explain\0escape\0");
+    TEST_CHECK([explain[@"transition"] isEqual:@"default"], true);
+    TEST_CHECK(hotkey_test_active_mode(), 0);
+    hotkey_manager_install_config(NULL);
+    declarative_config_destroy(model);
+})
+
+#define BAD_KEYBOARD_WIRE(wire, error) { wire, sizeof(wire), error }
+TEST_FUNC(message_keyboard_inspector_rejects_bad_frames_and_chords,
+{
+    static const struct { const char *wire; size_t length; const char *error; } bad[] = {
+        BAD_KEYBOARD_WIRE("keyboard\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--list\0extra\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--list\0\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0h\0extra\0", "invalid or trailing arguments"),
+        BAD_KEYBOARD_WIRE("keyboard\0--unknown\0", "unknown keyboard command"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl++h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+cmd+ctrl+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0hyper+left_ctrl+h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x10000\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x+1\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+0x 1\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+ h\0", "invalid keyboard chord"),
+        BAD_KEYBOARD_WIRE("keyboard\0--explain\0ctrl+\xff\0", "invalid keyboard chord"),
+    };
+    for (size_t i = 0; i < array_count(bad); ++i) {
+        char wire[128];
+        memcpy(wire, bad[i].wire, bad[i].length);
+        char *output = NULL;
+        size_t length = 0;
+        FILE *response = open_memstream(&output, &length);
+        if (!response) return false;
+        handle_message(response, wire, bad[i].length);
+        TEST_CHECK(fclose(response), 0);
+        TEST_CHECK(length > 0 && output[0] == DAEMON_MESSAGE_FAILURE_MARKER, true);
+        TEST_CHECK(output && strstr(output, bad[i].error) != NULL, true);
+        free(output);
+    }
+    hotkey_manager_install_config(NULL);
+    NSDictionary *disabled = TEST_KEYBOARD_JSON("keyboard\0--explain\0h\0");
+    TEST_CHECK([disabled[@"outcome"] isEqual:@"disabled"], true);
+    TEST_CHECK([disabled[@"delivery"] isEqual:@"passed_through"], true);
+})
+
+#undef BAD_KEYBOARD_WIRE
+#undef TEST_KEYBOARD_JSON
+
 struct message_hotkey_action_capture
 {
     int count;

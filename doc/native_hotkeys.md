@@ -125,6 +125,44 @@ A successful configuration reload installs the complete new keymap atomically
 and resets keyboard mode to `default`. A rejected reload retains both the old
 keymap and its active mode. Process restart also begins in `default`.
 
+### Inspecting shortcuts
+
+- `yabai -m keyboard --list` returns JSON with `enabled`, `mode`,
+  `capture_unbound`, `timeout_ms` (zero when unset), and `bindings` in loaded
+  order for the active mode. Each binding includes its resolved numeric
+  `keycode`, normalized `modifiers`, `repeat`, and ordered `cases`. A case
+  shows its configured application and window conditions, disposition, actions,
+  and transition (a mode name or `null`). Empty conditions are wildcards.
+- `yabai -m keyboard --explain ctrl+h` evaluates a hypothetical fresh key-down
+  against the loaded keymap, current mode, and the same cached application and
+  focused-window context used by the event tap. It returns JSON.
+
+A chord is one argument: zero or more `+`-separated modifiers followed by a
+named key or hexadecimal hardware keycode such as `0x04`. Use the configuration
+modifier names, including `hyper` and `left_`/`right_` variants. Generic
+modifiers do not assume a side; to inspect both sides pressed together use
+both sided names, e.g. `left_ctrl+right_ctrl+h`. Use `space` and `keypad_plus`
+for those keys. Named keys use the same resolver as the config loader and the
+current input source; if it changed since reload, hexadecimal keycodes from
+`--list` still refer to the installed bindings. To model a navigation event
+carrying SecondaryFn, include `fn`; the matcher tries the exact binding first,
+then the ordinary navigation binding if no exact binding owns the chord.
+
+An explanation gives `matched`, `outcome` (`matched`, `no_matching_case`,
+`unbound`, or `disabled`), and `delivery` (`consumed` or `passed_through`).
+A mode with `capture_unbound` can consume a chord even when `matched` is false
+and `disposition` is `null`. `binding_index` and `case_index` are zero-based
+and `null` when no binding or case was selected. `case_reasons` follows the
+binding's case order: each entry is `matched`, `not_reached` (after a match),
+or the first rejecting condition (`bundle_id_mismatch`,
+`application_name_mismatch`, `window_title_unavailable`, `title_mismatch`,
+`title_prefix_mismatch`). `implicit_fn_fallback` indicates that a binding was
+found after removing SecondaryFn. The explanation shows the selected
+`disposition`, ordered `actions`, and `transition` without executing them or
+changing the mode, focus, or key delivery. It does not print the actual
+focused window's title or the running application's identity. `--list` only
+includes predicates and action arguments that were written in the config.
+
 ### Native actions
 
 An `action` is either one typed object or an ordered array of typed objects.

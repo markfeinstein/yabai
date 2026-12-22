@@ -63,6 +63,7 @@ static bool message_assign_string(char **target, char *value)
 #define DOMAIN_RULE    "rule"
 #define DOMAIN_SIGNAL  "signal"
 #define DOMAIN_MODE    "mode"
+#define DOMAIN_KEYBOARD "keyboard"
 
 #define COMMAND_MODE_ACTIVATE   "--activate"
 #define COMMAND_MODE_DEACTIVATE "--deactivate"
@@ -204,6 +205,9 @@ static bool message_assign_string(char **target, char *value)
 #define COMMAND_QUERY_WINDOWS  "--windows"
 #define COMMAND_QUERY_DAEMON_IDENTITY "--daemon-identity"
 #define COMMAND_QUERY_KEYBOARD_MODE "--keyboard-mode"
+
+#define COMMAND_KEYBOARD_EXPLAIN "--explain"
+#define COMMAND_KEYBOARD_LIST "--list"
 
 #define ARGUMENT_QUERY_DISPLAY "--display"
 #define ARGUMENT_QUERY_SPACE   "--space"
@@ -2994,6 +2998,37 @@ static char *mode_json_write_string(char *output, const char *string)
 
 #include "message_mode_handler.c"
 
+static void handle_domain_keyboard(FILE *rsp, char *wire, size_t length, char *message)
+{
+    if (!daemon_message_body_is_valid(wire, length)) {
+        daemon_fail(rsp, "keyboard command has invalid or trailing arguments.\n");
+        return;
+    }
+    struct token command = get_token(&message);
+    struct token chord = get_token(&message);
+    struct token trailing = get_token(&message);
+    bool explain = token_equals(command, COMMAND_KEYBOARD_EXPLAIN);
+    if (!token_is_valid(command) || token_is_valid(trailing) || explain != token_is_valid(chord)) {
+        daemon_fail(rsp, "keyboard command has invalid or trailing arguments.\n");
+        return;
+    }
+    if (explain) {
+        switch (hotkey_manager_explain(rsp, chord.text)) {
+        case HOTKEY_EXPLAIN_OK: break;
+        case HOTKEY_EXPLAIN_INVALID_CHORD:
+            daemon_fail(rsp, "invalid keyboard chord; use a key such as h or ctrl+h, or a hexadecimal keycode.\n");
+            break;
+        case HOTKEY_EXPLAIN_OUTPUT_ERROR:
+            daemon_fail(rsp, "could not prepare keyboard explanation.\n");
+            break;
+        }
+    } else if (token_equals(command, COMMAND_KEYBOARD_LIST)) {
+        if (!hotkey_manager_list(rsp)) daemon_fail(rsp, "could not list keyboard bindings.\n");
+    } else {
+        daemon_fail(rsp, "unknown keyboard command.\n");
+    }
+}
+
 void handle_message(FILE *rsp, char *message, size_t message_length)
 {
     char *wire = message;
@@ -3013,6 +3048,8 @@ void handle_message(FILE *rsp, char *message, size_t message_length)
         handle_domain_rule(rsp, domain, message);
     } else if (token_equals(domain, DOMAIN_SIGNAL)) {
         handle_domain_signal(rsp, domain, message);
+    } else if (token_equals(domain, DOMAIN_KEYBOARD)) {
+        handle_domain_keyboard(rsp, wire, message_length, message);
     } else if (token_equals(domain, DOMAIN_MODE)) {
         if (!mode_wire_is_exact(wire, message_length)) {
             daemon_fail(rsp, "mode command has invalid or trailing arguments.\n");
