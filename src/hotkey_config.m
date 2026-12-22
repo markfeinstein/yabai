@@ -329,6 +329,9 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
     } else if ([type isEqualToString:@"balance_space"]) {
         if (!hotkey_dictionary_has_only_keys(b, action, common_keys, 1, base)) return false;
         out->type = HOTKEY_ACTION_BALANCE_SPACE;
+    } else if ([type isEqualToString:@"focus_recent_space"]) {
+        if (!hotkey_dictionary_has_only_keys(b, action, common_keys, 1, base)) return false;
+        out->type = HOTKEY_ACTION_FOCUS_RECENT_SPACE;
     } else if ([type isEqualToString:@"focus_space"] || [type isEqualToString:@"move_window_to_space"]) {
         const char *keys[] = {"type", "index"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;

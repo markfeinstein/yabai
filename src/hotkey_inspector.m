@@ -150,6 +150,8 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
     case HOTKEY_ACTION_SET_SPACE_LAYOUT:
         return @{@"type": @"set_space_layout", @"layout": layouts[action->data.set_space_layout.layout]};
     case HOTKEY_ACTION_BALANCE_SPACE: return @{@"type": @"balance_space"};
+    case HOTKEY_ACTION_FOCUS_RECENT_SPACE:
+        return @{@"type": @"focus_recent_space"};
     case HOTKEY_ACTION_FOCUS_SPACE:
         return @{@"type": @"focus_space", @"index": @(action->data.space.index)};
     case HOTKEY_ACTION_FOCUS_OCCUPIED_SPACE:

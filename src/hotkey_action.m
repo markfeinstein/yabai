@@ -478,6 +478,8 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
     case HOTKEY_ACTION_BALANCE_SPACE:
         sid = space_manager_active_space();
         return sid && space_manager_balance_space(&g_space_manager, sid, SPLIT_X | SPLIT_Y);
+    case HOTKEY_ACTION_FOCUS_RECENT_SPACE:
+        return hotkey_focus_space(g_space_manager.last_space_id);
     case HOTKEY_ACTION_FOCUS_SPACE:
         return hotkey_focus_space(space_manager_mission_control_space(action->data.space.index));
     case HOTKEY_ACTION_FOCUS_OCCUPIED_SPACE:

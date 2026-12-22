@@ -217,6 +217,7 @@ Supported primitives and workflows are:
 | `set_space_layout` | `layout` | Set BSP, stack, float, or accordion layout. |
 | `balance_space` | — | Balance both axes. |
 | `focus_space` | `index` | Focus a Mission Control Space index. |
+| `focus_recent_space` | — | Return to the last focused Space, like `space --focus recent`; no action without history. |
 | `focus_occupied_space` | `direction` | Previous/next occupied Space on the focused display, with wrapping. |
 | `move_window_to_space` | `index` | Move the focused window; fails quietly when no suitable window exists. |
 | `close_window` | — | Close the focused window. |

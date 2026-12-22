@@ -11,7 +11,8 @@ TEST_FUNC(hotkey_config_parses_app_cases_modes_sequences_and_raw_keycodes,
           "{\"keycode\":\"0x12\",\"modifiers\":[\"ctrl\"],\"repeat\":false,\"cases\":["
             "{\"disposition\":\"consume\",\"action\":["
               "{\"type\":\"move_window_to_space\",\"index\":1},"
-              "{\"type\":\"focus_space\",\"index\":1}]}]},"
+              "{\"type\":\"focus_space\",\"index\":1},"
+              "{\"type\":\"focus_recent_space\"}]}]},"
           "{\"key\":\"r\",\"modifiers\":[\"alt\",\"ctrl\"],\"cases\":["
             "{\"disposition\":\"consume\",\"transition\":\"resize\"}]}],"
         "\"modes\":[{\"name\":\"resize\",\"capture_unbound\":true,\"timeout_ms\":250,\"bindings\":["
@@ -35,7 +36,8 @@ TEST_FUNC(hotkey_config_parses_app_cases_modes_sequences_and_raw_keycodes,
                    HOTKEY_MODIFIER_CONTROL | HOTKEY_MODIFIER_OPTION | HOTKEY_MODIFIER_COMMAND);
         TEST_CHECK(model->keyboard.bindings[1].keystroke.keycode, 0x12);
         TEST_CHECK(model->keyboard.bindings[1].repeat, false);
-        TEST_CHECK(model->keyboard.bindings[1].cases[0].action_count, 2U);
+        TEST_CHECK(model->keyboard.bindings[1].cases[0].actions[2].type, HOTKEY_ACTION_FOCUS_RECENT_SPACE);
+        TEST_CHECK(model->keyboard.bindings[1].cases[0].action_count, 3U);
         TEST_CHECK(model->keyboard.bindings[1].cases[0].actions[0].type, HOTKEY_ACTION_MOVE_WINDOW_TO_SPACE);
         TEST_CHECK(model->keyboard.bindings[2].cases[0].transition_mode, 0);
         TEST_CHECK(model->keyboard.modes[0].capture_unbound, true);
