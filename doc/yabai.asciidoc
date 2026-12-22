@@ -262,7 +262,7 @@ All selectors in an entry must match the display containing the Desktop:
 
 Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for `false` selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native-fullscreen Spaces are not affected.
 
-Name-based policy reconciliation can stay pending after a display change if macOS reports an unverified or changed localized name. Yabai does not use a stale name to match another display. To target a specific display, prefer a display UUID to its localized name.
+If any display policy uses a `name` selector, yabai must verify the localized name of every connected display during topology reconciliation. If any name cannot be verified, the entire reconciliation stays pending, including updates to policies that use `uuid` selectors. The previous policies stay in effect while reconciliation is pending. To avoid this dependency, replace all `name` selectors; use `uuid` to target a specific display.
 
 Space policy
 ~~~~~~~~~~~~
