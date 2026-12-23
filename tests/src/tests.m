@@ -3712,6 +3712,8 @@ static bool mouse_drop_test_defer_frame_flush(uint64_t sid, void *context)
     return false;
 }
 
+#include "drop_preview.c"
+
 static int32_t native_preview_hit(int cid, int filter, int flags, int options,
                                   CGPoint *point, CGPoint *location, uint32_t *wid, int *owner)
 {
@@ -3755,38 +3757,33 @@ TEST_FUNC(mouse_native_drag_previews_only_after_window_moves,
     TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
     f.window.frame.origin.x += 540;
     window_event_refresh_overlays(&f.window);
-    TEST_CHECK(g_mouse_state.feedback_node == &peer, true);
-    TEST_CHECK(insert_feedback_direction(&peer), STACK);
+    TEST_CHECK(drop_overlay.active, true);
+    TEST_CHECK(drop_overlay.current.action, MOUSE_DROP_ACTION_SWAP);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, target.frame), true);
     CGPoint edge = CGPointMake(430, 180);
     EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, edge, 0), 0);
-    TEST_CHECK(insert_feedback_direction(&peer), DIR_WEST);
-    // A same-axis warp swaps the siblings. Across the other axis the old
-    // split disappears, so the new tile spans the full padded root width.
-    int direction = DIR_WEST;
-    CGRect preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, target.frame), true);
-    TEST_CHECK(direction, STACK);
-    direction = DIR_NORTH;
-    preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 30, 800, 147)), true);
-    TEST_CHECK(direction, STACK);
-    direction = DIR_SOUTH;
-    preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 183, 800, 147)), true);
+    TEST_CHECK(g_mouse_state.preview_action, MOUSE_DROP_ACTION_WARP_LEFT);
+    TEST_CHECK(drop_overlay.current.action, MOUSE_DROP_ACTION_SWAP);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, target.frame), true);
+
+    CGPoint top = CGPointMake(620, 40), bottom = CGPointMake(620, 320);
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, top, 0), 0);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, CGRectMake(20, 30, 800, 147)), true);
+    uint32_t tick = drop_overlay.generation;
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, bottom, 0), 0);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, CGRectMake(20, 183, 800, 147)), true);
     f.view.auto_balance = SPLIT_NONE;
-    direction = DIR_SOUTH;
-    preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 212, 800, 117)), true);
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, bottom, 0), 0);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, CGRectMake(20, 212, 800, 117)), true);
     root.split = SPLIT_X;
     f.view.auto_balance = SPLIT_Y;
-    direction = DIR_EAST;
-    preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(423, 30, 397, 300)), true);
+    CGPoint east = CGPointMake(810, 180);
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, east, 0), 0);
+    TEST_CHECK(CGRectEqualToRect(drop_overlay.current.destination, CGRectMake(423, 30, 397, 300)), true);
     event_loop_abort_native_resize(true);
-    direction = DIR_EAST;
-    preview = insert_feedback_frame(&peer, &direction);
-    TEST_CHECK(CGRectEqualToRect(preview, target.frame), true);
-    TEST_CHECK(direction, DIR_EAST);
+    drop_overlay_tick(tick);
+    TEST_CHECK(drop_overlay.active, false);
+    TEST_CHECK(g_mouse_state.preview_target, 0U);
     TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
     TEST_CHECK(peer.insert_dir, 0);
     TEST_CHECK(g_mouse_state.native_move.window_id, 0U);

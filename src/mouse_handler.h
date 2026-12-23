@@ -34,6 +34,28 @@ enum mouse_drop_action
     MOUSE_DROP_ACTION_WARP_LEFT
 };
 
+// Snapshots contain no pointers into the live layout and can survive animation ticks.
+#define DROP_PREVIEW_TILES 64
+struct drop_outline {
+    uint32_t id;
+    CGRect frame;
+};
+struct drop_projection {
+    enum mouse_drop_action action;
+    CGRect destination;
+    struct drop_outline affected[DROP_PREVIEW_TILES];
+    int count;
+};
+
+static bool drop_project(struct view *src, struct view *dst, struct window *drag, uint32_t target,
+                         enum mouse_drop_action action, struct drop_projection *out);
+
+static void drop_overlay_clear(void);
+static void drop_overlay_invalidate(struct view *view);
+static void drop_overlay_tick(uint32_t generation);
+static bool drop_overlay_show(struct view *src, struct view *dst,
+                              const struct drop_projection *plan);
+
 enum mouse_mod
 {
     MOUSE_MOD_NONE  = 0x01,
@@ -133,6 +155,8 @@ struct mouse_state
     bool bsp_live_resize_applied;
     struct window_node *feedback_node;
     int feedback_direction;
+    uint32_t preview_target;
+    enum mouse_drop_action preview_action;
     // Per-drag cache of the display containing the dragged window origin and its
     // constrained top edge; display and Dock geometry are WindowServer and Dock
     // round trips that do not change while a single drag is in progress.

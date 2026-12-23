@@ -284,6 +284,7 @@ static void native_resize_abort(struct mouse_state *mouse_state, bool restore)
 void event_loop_abort_native_resize(bool restore)
 {
     native_move_clear(&g_mouse_state);
+    mouse_drag_clear_feedback(&g_mouse_state);
     native_resize_abort(&g_mouse_state, restore);
 }
 
@@ -1557,6 +1558,8 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
             view_list[view_count++] = view;
         }
 
+        if (g_mouse_state.window == window || g_mouse_state.preview_target == window->id)
+            mouse_drag_clear_feedback(&g_mouse_state);
         if (g_mouse_state.window == window) g_mouse_state.window = NULL;
         if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
         if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
@@ -1855,6 +1858,7 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
     if (native_resize_window && native_resize_window->application == application) {
         native_resize_clear(&g_mouse_state);
     }
+    mouse_drag_clear_feedback(&g_mouse_state);
     application->is_hidden = true;
     window_manager_refresh_active_window_highlight(&g_window_manager);
 
@@ -2052,6 +2056,8 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
         window_manager_remove_managed_window(&g_window_manager, window->id);
     }
 
+    if (g_mouse_state.window == window || g_mouse_state.preview_target == window->id)
+        mouse_drag_clear_feedback(&g_mouse_state);
     if (g_mouse_state.window == window) g_mouse_state.window = NULL;
     if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
     if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
@@ -2385,6 +2391,8 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
     if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
+    if (g_mouse_state.window == window || g_mouse_state.preview_target == window->id)
+        mouse_drag_clear_feedback(&g_mouse_state);
     managed_window_correction_clear(window);
     window_set_flag(window, WINDOW_MINIMIZE);
     window_constraints_invalidate(&window->constraints);
@@ -2899,6 +2907,7 @@ static void event_loop_reconcile_active_space(uint64_t sid)
 
 static EVENT_HANDLER(SPACE_CHANGED)
 {
+    mouse_drag_clear_feedback(&g_mouse_state);
     g_space_manager.last_space_id = g_space_manager.current_space_id;
     g_space_manager.current_space_id = space_manager_active_space();
     debug("%s: %lld\n", __FUNCTION__, g_space_manager.current_space_id);
@@ -2995,6 +3004,7 @@ static bool (*event_loop_display_removal_inventory)(void) = event_loop_refresh_a
 
 static EVENT_HANDLER(DISPLAY_REMOVED)
 {
+    mouse_drag_clear_feedback(&g_mouse_state);
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
     if (!event_loop_inventory_deferred() && !event_loop_display_removal_inventory()) {
@@ -3101,6 +3111,9 @@ static int mouse_drag_feedback_direction(struct view *view, int direction)
 
 static void mouse_drag_clear_feedback(struct mouse_state *mouse_state)
 {
+    if (mouse_state == &g_mouse_state) drop_overlay_clear();
+    mouse_state->preview_action = MOUSE_DROP_ACTION_NONE;
+    mouse_state->preview_target = 0;
     if (!mouse_state->feedback_node) return;
     struct window_node *node = mouse_state->feedback_node;
     mouse_state->feedback_node = NULL;
@@ -3302,12 +3315,39 @@ static EVENT_HANDLER(NATIVE_RESIZE_FINALIZE)
     native_resize_restore_highlight(window_id, highlight_suppressed);
 }
 
+static EVENT_HANDLER(DROP_PREVIEW_TICK)
+{
+    (void) param1;
+    drop_overlay_tick((uint32_t)(uintptr_t) context);
+}
+
 static EVENT_HANDLER(NATIVE_RESIZE_CANCEL)
 {
     (void) context;
     (void) param1;
     native_move_end(&g_mouse_state, g_mouse_state.native_move.button);
+    mouse_drag_clear_feedback(&g_mouse_state);
     native_resize_abort(&g_mouse_state, true);
+}
+
+static enum mouse_drop_action mouse_drag_choice(struct mouse_state *ms, struct window_node *source,
+                                                 struct window *target, CGPoint point)
+{
+    enum mouse_drop_action next = mouse_determine_drop_action(ms, source, target, point);
+    if (target->id != ms->preview_target || !ms->preview_action || next == ms->preview_action ||
+        !CGRectContainsPoint(target->frame, point)) return next;
+    // Keep the last zone until the pointer is at least a few points into
+    // another one. Sample the same classifier on release as during motion.
+    CGFloat margin = fmin(6, fmin(target->frame.size.width, target->frame.size.height) / 16);
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            CGPoint probe = CGPointMake(point.x + x * margin, point.y + y * margin);
+            if (CGRectContainsPoint(target->frame, probe) &&
+                mouse_determine_drop_action(ms, source, target, probe) == ms->preview_action)
+                return ms->preview_action;
+        }
+    }
+    return next;
 }
 
 static void mouse_drag_end(int64_t button, CGPoint point)
@@ -3376,9 +3416,8 @@ static void mouse_drag_end(int64_t button, CGPoint point)
                 mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, drag_window, a_node);
             }
         } else if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
+            enum mouse_drop_action drop_action = mouse_drag_choice(&g_mouse_state, a_node, window, point);
             mouse_drag_clear_feedback(&g_mouse_state);
-
-            enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, a_node, window, point);
             switch (drop_action) {
             case MOUSE_DROP_ACTION_STACK: {
                 mouse_drop_action_stack(&g_window_manager, src_view, g_mouse_state.window, dst_view, window);
@@ -3487,6 +3526,7 @@ static void native_move_prepare_drop(int64_t button, CGPoint point)
         CGPointEqualToPoint(frame.origin, state->initial_frame.origin)) return;
     if (mouse_drag_begin(&g_mouse_state, MOUSE_MODE_MOVE, button, window, point)) {
         g_mouse_state.dragged = true;
+        state->tile_drop = false; // Transfer preview ownership to mouse_drag_end.
     }
 }
 
@@ -3518,13 +3558,30 @@ static void mouse_drag_update_feedback(struct window *drag_window, struct view *
     if (!target) target = window_manager_find_window_at_point(&g_window_manager, point);
     struct window_node *a = view_find_window_node(src_view, drag_window->id);
     struct window_node *b = target ? view_find_window_node(dst_view, target->id) : NULL;
-    if (!mouse_drag_feedback_target_is_valid(a, b)) {
+    bool valid = mouse_drag_feedback_target_is_valid(a, b);
+    enum mouse_drop_action action = valid ? mouse_drag_choice(&g_mouse_state, a, target, point)
+                                         : MOUSE_DROP_ACTION_NONE;
+    uint32_t target_id = valid ? target->id : 0;
+    struct drop_projection projection;
+    if (a && (valid || src_view != dst_view) &&
+        drop_project(src_view, dst_view, drag_window, target_id, action, &projection)) {
+        if (g_mouse_state.feedback_node) mouse_drag_clear_feedback(&g_mouse_state);
+        if (drop_overlay_show(src_view, dst_view, &projection)) {
+            g_mouse_state.preview_target = target_id;
+            g_mouse_state.preview_action = action;
+            return;
+        }
+    }
+    drop_overlay_clear();
+    g_mouse_state.preview_action = MOUSE_DROP_ACTION_NONE;
+    g_mouse_state.preview_target = 0;
+    if (!valid) {
         mouse_drag_clear_feedback(&g_mouse_state);
         return;
     }
 
     int direction = 0;
-    switch (mouse_determine_drop_action(&g_mouse_state, a, target, point)) {
+    switch (action) {
     case MOUSE_DROP_ACTION_STACK:
     case MOUSE_DROP_ACTION_SWAP: direction = STACK; break;
     case MOUSE_DROP_ACTION_WARP_TOP: direction = DIR_NORTH; break;
@@ -4548,6 +4605,7 @@ static bool event_loop_event_preserves_space_topology(enum event_type type)
     case SLS_WINDOW_ORDERED:
     case MOUSE_DRAGGED:
     case MOUSE_MOVED:
+    case DROP_PREVIEW_TICK:
     case NATIVE_RESIZE_FINALIZE:
     case NATIVE_RESIZE_CANCEL:
     case MENU_BAR_REFRESH: {

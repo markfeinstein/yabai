@@ -114,7 +114,7 @@ static void insert_feedback_abandon(struct window_node *node)
     insert_feedback_release_resources(node);
 }
 
-static bool insert_feedback_create(struct window_node *node, CFTypeRef frame_region)
+static bool insert_feedback_create(struct window_node *node, CFTypeRef frame_region, bool transient)
 {
     uint64_t tags = (1ULL << 1) | (1ULL << 9);
     CFTypeRef empty_region = insert_feedback_empty_region();
@@ -134,9 +134,10 @@ static bool insert_feedback_create(struct window_node *node, CFTypeRef frame_reg
     if (insert_feedback_set_resolution(g_connection, node->feedback_window.id, 1.0f) != kCGErrorSuccess ||
         insert_feedback_set_opacity(g_connection, node->feedback_window.id, false) != kCGErrorSuccess ||
         insert_feedback_set_level(g_connection, node->feedback_window.id,
-                                  insert_feedback_window_level(node->window_order[0])) != kCGErrorSuccess ||
+                                  transient ? CGWindowLevelForKey(kCGModalPanelWindowLevelKey)
+                                            : insert_feedback_window_level(node->window_order[0])) != kCGErrorSuccess ||
         insert_feedback_set_sub_level(g_connection, node->feedback_window.id,
-                                      insert_feedback_window_sub_level(node->window_order[0])) != kCGErrorSuccess) {
+                                      transient ? 0 : insert_feedback_window_sub_level(node->window_order[0])) != kCGErrorSuccess) {
         insert_feedback_release_resources(node);
         return false;
     }
@@ -144,17 +145,15 @@ static bool insert_feedback_create(struct window_node *node, CFTypeRef frame_reg
     node->feedback_window.context = insert_feedback_new_context(g_connection,
                                                                 node->feedback_window.id, NULL);
     if (!node->feedback_window.context ||
-        insert_feedback_order_window(g_connection, node->feedback_window.id,
-                                     1, node->window_order[0]) != kCGErrorSuccess ||
-        !table_try_add(&g_window_manager.insert_feedback, &node->window_order[0], node)) {
+        (!transient && insert_feedback_order_window(g_connection, node->feedback_window.id,
+                                                    1, node->window_order[0]) != kCGErrorSuccess) ||
+        (!transient && !table_try_add(&g_window_manager.insert_feedback, &node->window_order[0], node))) {
         insert_feedback_release_resources(node);
         return false;
     }
 
     return true;
 }
-
-static CGRect insert_feedback_frame(struct window_node *node, int *direction);
 
 void insert_feedback_show(struct window_node *node)
 {
@@ -170,11 +169,11 @@ void insert_feedback_show(struct window_node *node)
     }
 
     CFTypeRef frame_region = NULL;
-    CGRect frame = insert_feedback_frame(node, &direction);
+    CGRect frame = CGRectMake(node->area.x, node->area.y, node->area.w, node->area.h);
     if (insert_feedback_new_region(&frame, &frame_region) != kCGErrorSuccess || !frame_region) return;
     frame.origin.x = 0; frame.origin.y = 0;
 
-    if (!node->feedback_window.id && !insert_feedback_create(node, frame_region)) {
+    if (!node->feedback_window.id && !insert_feedback_create(node, frame_region, false)) {
         CFRelease(frame_region);
         return;
     }
@@ -349,39 +348,6 @@ static inline float window_node_get_ratio(struct view *view, struct window_node 
 static inline int window_node_get_gap(struct view *view)
 {
     return view_check_flag(view, VIEW_ENABLE_GAP) ? view->window_gap : 0;
-}
-
-static CGRect insert_feedback_frame(struct window_node *node, int *direction)
-{
-    CGRect target = CGRectMake(node->area.x, node->area.y, node->area.w, node->area.h);
-    struct window_node *root = node->parent;
-    if (g_mouse_state.feedback_node != node || !root || root->parent || node->window_count != 1) return target;
-
-    struct window *drag = g_mouse_state.window;
-    if (!drag && g_mouse_state.native_move.tile_drop) {
-        drag = window_manager_find_window(&g_window_manager, g_mouse_state.native_move.window_id);
-    }
-    struct window_node *other = root->left == node ? root->right : root->left;
-    if (!drag || !other || other->window_count != 1 || other->window_list[0] != drag->id) return target;
-    struct view *view = window_manager_find_managed_window(&g_window_manager, drag);
-    if (!view || view->layout != VIEW_BSP || view->root != root) return target;
-
-    // mouse_drop_action_warp swaps same-axis siblings. Otherwise removal
-    // collapses the root and reinsertion splits the whole usable area.
-    int edge = *direction;
-    *direction = STACK; // Draw the entire projected frame, not half of it.
-    if (edge == STACK && g_mouse_state.drop_action != MOUSE_MODE_STACK) return target;
-    enum window_node_split split = edge == DIR_NORTH || edge == DIR_SOUTH ? SPLIT_X : SPLIT_Y;
-    if (edge != STACK && split == root->split) return target;
-    if (edge == STACK || node->insert_dir == STACK) {
-        return CGRectMake(root->area.x, root->area.y, root->area.w, root->area.h);
-    }
-
-    float ratio = view->auto_balance & split ? 0.5f : window_node_get_ratio(view, root);
-    struct area first, second;
-    area_split_pair(split, window_node_get_gap(view), ratio, &root->area, &first, &second);
-    struct area result = edge == DIR_NORTH || edge == DIR_WEST ? first : second;
-    return CGRectMake(result.x, result.y, result.w, result.h);
 }
 
 static void area_make_pair(enum window_node_split split, int gap, float ratio, struct area *parent_area, struct area *left_area, struct area *right_area)
@@ -1152,6 +1118,7 @@ struct window_node *view_find_window_node(struct view *view, uint32_t window_id)
 
 struct window_node *view_remove_window_node(struct view *view, struct window *window)
 {
+    drop_overlay_invalidate(view);
     bool was_single = view_has_single_managed_window(view);
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
@@ -1369,6 +1336,7 @@ bool view_prepare_window_node_insertion(struct view *view, struct window *window
 struct window_node *view_commit_window_node_insertion(struct view *view, struct window *window, uint32_t insertion_point, struct view_insertion_plan *plan)
 {
     if (!view || !window || !plan) return NULL;
+    drop_overlay_invalidate(view);
     bool was_single = view_has_single_managed_window(view);
     if (!window_node_is_occupied(view->root) &&
         window_node_is_leaf(view->root)) {
@@ -2323,6 +2291,7 @@ static void view_update_tracks(struct view *view, const struct view_track_settin
 
 void view_update(struct view *view)
 {
+    drop_overlay_invalidate(view);
 #ifdef TESTS
     if (view_test_platform_ops.update_windows) {
         view_test_platform_ops.update_windows(view, view_test_platform_ops.context);
@@ -2440,6 +2409,7 @@ void view_clear(struct view *view)
 
 void view_destroy(struct view *view)
 {
+    drop_overlay_invalidate(view);
     if (view->root) {
         window_node_destroy(view->root);
     }
@@ -2448,3 +2418,6 @@ void view_destroy(struct view *view)
         CFRelease(view->uuid);
     }
 }
+
+#include "drop_projection.c"
+#include "drop_overlay.c"
