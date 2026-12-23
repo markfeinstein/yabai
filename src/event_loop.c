@@ -2236,6 +2236,15 @@ static bool window_resize_should_debounce(bool was_fullscreen, bool is_fullscree
     return was_fullscreen == is_fullscreen && CGRectEqualToRect(current_frame, new_frame);
 }
 
+static void native_move_on_resize(struct window *window, bool fullscreen_changed)
+{
+    const struct native_move_state *move = &g_mouse_state.native_move;
+    if (move->window_id != window->id) return;
+    if (move->tile_drop && !fullscreen_changed &&
+        CGSizeEqualToSize(move->initial_frame.size, window->frame.size)) return;
+    native_move_clear(&g_mouse_state);
+}
+
 static EVENT_HANDLER(WINDOW_RESIZED)
 {
     uint32_t window_id = (uint32_t)(intptr_t) context;
@@ -2289,7 +2298,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 
     bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
     window->frame = new_frame;
-    if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
+    native_move_on_resize(window, was_fullscreen != is_fullscreen);
     window_event_refresh_overlays(window);
 
     if (was_fullscreen != is_fullscreen) {

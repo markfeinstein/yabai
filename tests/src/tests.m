@@ -3712,6 +3712,22 @@ static bool mouse_drop_test_defer_frame_flush(uint64_t sid, void *context)
     return false;
 }
 
+TEST_FUNC(mouse_native_drag_survives_position_only_resize_notification,
+{
+    TEST_SAVE(g_mouse_state);
+    g_mouse_state = (struct mouse_state) {0};
+    struct window window = { .id = 42, .frame = CGRectMake(0, 0, 400, 300) };
+    native_move_candidate_begin(&g_mouse_state, &window, kCGMouseButtonLeft);
+    g_mouse_state.native_move.tile_drop = true;
+    window.frame.origin.x += 50;
+    native_move_on_resize(&window, false);
+    TEST_CHECK(g_mouse_state.native_move.window_id, window.id);
+    window.frame.size.width += 50;
+    native_move_on_resize(&window, false);
+    TEST_CHECK(g_mouse_state.native_move.window_id, 0U);
+    TEST_RESTORE(g_mouse_state);
+})
+
 TEST_FUNC(mouse_native_drag_requires_window_motion_before_drop,
 {
     struct native_resize_test_fixture f;

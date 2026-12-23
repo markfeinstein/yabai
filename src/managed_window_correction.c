@@ -362,6 +362,12 @@ void event_loop_cancel_managed_window_correction(struct window *window)
     if (window) managed_window_correction_clear(window);
 }
 
+static bool managed_window_correction_drag_active(const struct window *window)
+{
+    const struct native_move_state *move = &g_mouse_state.native_move;
+    return move->tile_drop && move->dragging && move->window_id == window->id;
+}
+
 static void managed_window_correction_update(struct window *window, struct view *view,
                                              struct window_node *node, bool differs, bool native_owned)
 {
@@ -388,6 +394,8 @@ static void managed_window_correction_update(struct window *window, struct view 
     if (newly_pending || !observes_recovery) {
         managed_window_correction_schedule_after(MANAGED_WINDOW_CORRECTION_DELAY_MS, newly_pending);
     }
+    // Keep recovery armed in case the drop is cancelled, but don't fight macOS.
+    if (managed_window_correction_drag_active(window)) return;
     if (managed_window_correction_space_visible(view->sid)) managed_window_correction_flush(node, window);
     else view_set_flag(view, VIEW_IS_DIRTY);
 }
@@ -443,9 +451,7 @@ static void managed_window_correction_retry_window(struct window *window, bool h
         managed_window_correction_start_retries(window, WINDOW_FRAME_CORRECTION_EVENT_HINT);
     }
     if (!window->frame_correction_retry_active || window->frame_correction_retry_at > now) return;
-    // Don't snap a native drag back to its old tile before mouse-up.
-    if (g_mouse_state.native_move.dragging && g_mouse_state.native_move.tile_drop &&
-        g_mouse_state.native_move.window_id == window->id) {
+    if (managed_window_correction_drag_active(window)) {
         window->frame_correction_retry_at = now + MANAGED_WINDOW_CORRECTION_DELAY_MS * 1000000ULL;
         return;
     }

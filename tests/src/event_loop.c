@@ -483,6 +483,17 @@ TEST_FUNC(managed_window_correction_bounds_retries_and_rearms_from_signals,
     TEST_CHECK(g_event_loop.managed_window_correction_scheduled, 0ULL);
     managed_window_correction_admit_result = true;
 
+    // Each AX move during a title-bar drag used to immediately write the old
+    // tile frame back, even though the scheduled retry was already deferred.
+    g_mouse_state.native_move = (struct native_move_state) {
+        .window_id = window.id, .dragging = true, .tile_drop = true
+    };
+    for (int i = 0; i < 3; ++i) {
+        managed_window_correction_update(&window, &view, &node, true, false);
+    }
+    TEST_CHECK(managed_window_correction_flush_count, 0);
+    TEST_CHECK(window.frame_correction_pending, true);
+    g_mouse_state.native_move = (struct native_move_state) {0};
     managed_window_correction_update(&window, &view, &node, true, false);
     TEST_CHECK(window.frame_correction_pending, true);
     TEST_CHECK(window.frame_correction_source, WINDOW_FRAME_CORRECTION_INITIAL);
