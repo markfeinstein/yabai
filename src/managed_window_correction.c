@@ -443,6 +443,12 @@ static void managed_window_correction_retry_window(struct window *window, bool h
         managed_window_correction_start_retries(window, WINDOW_FRAME_CORRECTION_EVENT_HINT);
     }
     if (!window->frame_correction_retry_active || window->frame_correction_retry_at > now) return;
+    // Don't snap a native drag back to its old tile before mouse-up.
+    if (g_mouse_state.native_move.dragging && g_mouse_state.native_move.tile_drop &&
+        g_mouse_state.native_move.window_id == window->id) {
+        window->frame_correction_retry_at = now + MANAGED_WINDOW_CORRECTION_DELAY_MS * 1000000ULL;
+        return;
+    }
 
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;

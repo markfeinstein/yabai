@@ -3712,6 +3712,49 @@ static bool mouse_drop_test_defer_frame_flush(uint64_t sid, void *context)
     return false;
 }
 
+TEST_FUNC(mouse_native_drag_requires_window_motion_before_drop,
+{
+    struct native_resize_test_fixture f;
+    native_resize_test_begin(&f, 42);
+    TEST_OVERRIDE(g_window_manager.enable_active_window_highlight, false);
+    TEST_OVERRIDE(g_window_manager.purify_mode, PURIFY_DISABLED);
+    TEST_OVERRIDE(view_test_platform_ops.space_is_visible, mouse_drop_test_defer_frame_flush);
+    TEST_OVERRIDE(event_loop_test_drag_point_display_id, mouse_drop_test_display_for_point);
+    TEST_OVERRIDE(event_loop_test_drag_display_space_id, mouse_drop_test_space_for_display);
+    TEST_OVERRIDE(window_server_hit_test_legacy_impl, mouse_drop_test_no_window);
+    TEST_SAVE(g_space_manager.view);
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+    struct window_node root = { .area = {1000, 0, 600, 400} };
+    struct view dst = { .sid = 202, .layout = VIEW_BSP, .root = &root };
+    f.view.sid = 101;
+    table_add(&g_space_manager.view, &f.view.sid, &f.view);
+    table_add(&g_space_manager.view, &dst.sid, &dst);
+    g_native_resize_live_frame_override = true;
+    CGPoint release = CGPointMake(1100, 50);
+    for (int gesture = 0; gesture < 3; ++gesture) {
+        native_resize_test_mouse_down(CGPointMake(80, 50));
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, release, kCGMouseButtonLeft);
+        TEST_CHECK(drag != NULL, true);
+        if (drag) EVENT_HANDLER_MOUSE_DRAGGED(drag, kCGMouseButtonLeft);
+        // Mouse-up can precede the AX move notification. A content drag leaves the frame unchanged.
+        g_native_resize_live_frame = f.window.frame;
+        if (gesture != 0) g_native_resize_live_frame.origin.x += 1020;
+        if (gesture == 1) g_native_resize_live_frame.size.width += 50;
+        native_resize_test_mouse_up(release);
+        TEST_CHECK(window_manager_find_managed_window(&g_window_manager, &f.window), (gesture == 2 ? &dst : &f.view));
+        TEST_CHECK(g_mouse_state.current_action, MOUSE_MODE_NONE);
+    }
+    table_free(&g_space_manager.view);
+    TEST_RESTORE(g_space_manager.view);
+    TEST_RESTORE(window_server_hit_test_legacy_impl);
+    TEST_RESTORE(event_loop_test_drag_display_space_id);
+    TEST_RESTORE(event_loop_test_drag_point_display_id);
+    TEST_RESTORE(view_test_platform_ops.space_is_visible);
+    TEST_RESTORE(g_window_manager.purify_mode);
+    TEST_RESTORE(g_window_manager.enable_active_window_highlight);
+    native_resize_test_end(&f);
+})
+
 TEST_FUNC(mouse_drag_cross_display_drop_does_not_wait_for_ax_frame,
 {
     TEST_SAVE(g_mouse_state);

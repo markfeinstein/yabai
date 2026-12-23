@@ -542,6 +542,15 @@ TEST_FUNC(managed_window_correction_bounds_retries_and_rearms_from_signals,
     managed_window_correction_update(&window, &view, &node, true, false);
     uint64_t active_deadline = window.frame_correction_retry_at;
     uint8_t active_index = window.frame_correction_retry_index;
+    TEST_SAVE(g_mouse_state.native_move);
+    g_mouse_state.native_move = (struct native_move_state) {
+        .window_id = window.id, .dragging = true, .tile_drop = true
+    };
+    managed_window_correction_retry_window(&window, false, active_deadline);
+    TEST_CHECK(window.frame_correction_retry_at > active_deadline, true);
+    TEST_CHECK(window.frame_correction_retry_index, active_index);
+    TEST_RESTORE(g_mouse_state.native_move);
+    active_deadline = window.frame_correction_retry_at;
     managed_window_correction_retry_window(&window, true, managed_window_correction_time);
     TEST_CHECK(window.frame_correction_retry_at, active_deadline);
     TEST_CHECK(window.frame_correction_retry_index, active_index);

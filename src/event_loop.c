@@ -117,6 +117,7 @@ static void native_move_candidate_begin(struct mouse_state *mouse_state, struct 
 
     mouse_state->native_move = (struct native_move_state) {
         .window_id = window->id,
+        .initial_frame = window->frame,
         .button = button
     };
 }
@@ -159,6 +160,8 @@ static bool native_move_drag(struct mouse_state *mouse_state, int64_t button)
     if (!state->window_id || state->button != button) return false;
     state->dragging = true;
     struct window *window = window_manager_find_window(&g_window_manager, state->window_id);
+    // The first drag event can precede focus transfer to a clicked tile.
+    if (state->tile_drop && window && window->id != g_window_manager.focused_window_id) return false;
     if (mouse_state->native_resize.window_id == state->window_id ||
         !native_move_window_is_valid(mouse_state, window)) {
         native_move_clear(mouse_state);
@@ -386,7 +389,7 @@ static bool native_resize_read_ax_frame(struct window *window, CGRect *frame)
     return window_ax_frame_with_status(window, frame);
 }
 
-static bool native_resize_read_live_frame(struct window *window, CGRect *frame)
+static bool native_drag_read_live_frame(struct window *window, CGRect *frame)
 {
 #ifdef TESTS
     if (event_loop_test_native_resize_live_frame) {
@@ -2166,7 +2169,7 @@ static void window_event_refresh_overlays(struct window *window)
         window_overlay_set_pending_frame(&window->dim, window->id, window->frame);
     }
     if (window->id != g_window_manager.focused_window_id) return;
-    if (native_move_observe(&g_mouse_state, window)) return;
+    if (g_window_manager.enable_active_window_highlight && native_move_observe(&g_mouse_state, window)) return;
     if (!native_resize_suppress_highlight(window->id)) {
         window_manager_refresh_active_window_highlight_for_frame(&g_window_manager,
                                                                   window->id,
@@ -3248,7 +3251,7 @@ static EVENT_HANDLER(NATIVE_RESIZE_FINALIZE)
     }
 
     CGRect live_frame;
-    if (!native_resize_read_live_frame(window, &live_frame)) {
+    if (!native_drag_read_live_frame(window, &live_frame)) {
         native_resize_abort(&g_mouse_state, true);
         return;
     }
@@ -3414,14 +3417,22 @@ static EVENT_HANDLER(MOUSE_DOWN)
     }
     if (!mouse_drag_action_is_valid(action)) {
         native_resize_candidate_begin(context);
-        if (g_window_manager.enable_active_window_highlight &&
+        bool plain = !mouse_mod_from_cgflags(CGEventGetFlags(context));
+        if ((plain || g_window_manager.enable_active_window_highlight) &&
             !g_mouse_state.native_resize.window_id && button == kCGMouseButtonLeft &&
             !mission_control_is_active()) {
             CGPoint point = CGEventGetLocation(context);
             struct window *window = window_manager_find_window(&g_window_manager,
                                                                 g_window_manager.focused_window_id);
+            if (plain && (!window || !CGRectContainsPoint(window->frame, point))) {
+                window = window_manager_find_window_at_point(&g_window_manager, point);
+            }
             if (window && CGRectContainsPoint(window->frame, point)) {
+                struct view *view = plain ? window_manager_find_managed_window(&g_window_manager, window) : NULL;
+                bool tile_drop = view && view->layout == VIEW_BSP;
+                if (!tile_drop && !g_window_manager.enable_active_window_highlight) goto out;
                 native_move_candidate_begin(&g_mouse_state, window, button);
+                g_mouse_state.native_move.tile_drop = tile_drop;
             }
         }
         goto out;
@@ -3443,10 +3454,31 @@ out:
     CFRelease(context);
 }
 
+static void native_move_prepare_drop(int64_t button, CGPoint point)
+{
+    struct native_move_state *state = &g_mouse_state.native_move;
+    if (!state->tile_drop || !state->dragging || state->button != button) return;
+    struct window *window = window_manager_find_window(&g_window_manager, state->window_id);
+    if (!native_move_window_is_valid(&g_mouse_state, window) || window->id_ptr != &window->id) return;
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    if (!view || view->layout != VIEW_BSP) return;
+
+    // macOS owns the gesture. Only promote an actual translation, never a
+    // selection, file drag or resize. AX notifications can trail mouse-up.
+    CGRect frame;
+    if (!native_drag_read_live_frame(window, &frame) ||
+        !CGSizeEqualToSize(frame.size, state->initial_frame.size) ||
+        CGPointEqualToPoint(frame.origin, state->initial_frame.origin)) return;
+    if (mouse_drag_begin(&g_mouse_state, MOUSE_MODE_MOVE, button, window, point)) {
+        g_mouse_state.dragged = true;
+    }
+}
+
 static EVENT_HANDLER(MOUSE_UP)
 {
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     native_resize_mouse_up(button);
+    native_move_prepare_drop(button, CGEventGetLocation(context));
     native_move_end(&g_mouse_state, button);
     if (mouse_drag_event_is_owner(&g_mouse_state, button)) {
         CGPoint point = CGEventGetLocation(context);
