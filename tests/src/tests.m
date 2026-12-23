@@ -3738,7 +3738,12 @@ TEST_FUNC(mouse_native_drag_previews_only_after_window_moves,
     table_init(&g_space_manager.view, 4, hash_view, compare_view);
     struct window target = { .id = 43, .frame = CGRectMake(420, 30, 400, 300) };
     struct window_node peer = { .window_count = 1, .window_list = {43}, .window_order = {43} };
-    struct window_node root = { .left = &f.node, .right = &peer };
+    peer.area = (struct area) {420, 30, 400, 300};
+    struct window_node root = { .left = &f.node, .right = &peer, .split = SPLIT_Y,
+                                .area = {20, 30, 800, 300}, .ratio = 0.6f };
+    f.view.auto_balance = SPLIT_X | SPLIT_Y;
+    f.view.window_gap = 6;
+    view_set_flag(&f.view, VIEW_ENABLE_GAP);
     f.node.parent = peer.parent = &root;
     f.view.root = &root;
     f.view.sid = 101;
@@ -3755,7 +3760,33 @@ TEST_FUNC(mouse_native_drag_previews_only_after_window_moves,
     CGPoint edge = CGPointMake(430, 180);
     EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, edge, 0), 0);
     TEST_CHECK(insert_feedback_direction(&peer), DIR_WEST);
+    // A same-axis warp swaps the siblings. Across the other axis the old
+    // split disappears, so the new tile spans the full padded root width.
+    int direction = DIR_WEST;
+    CGRect preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, target.frame), true);
+    TEST_CHECK(direction, STACK);
+    direction = DIR_NORTH;
+    preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 30, 800, 147)), true);
+    TEST_CHECK(direction, STACK);
+    direction = DIR_SOUTH;
+    preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 183, 800, 147)), true);
+    f.view.auto_balance = SPLIT_NONE;
+    direction = DIR_SOUTH;
+    preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(20, 212, 800, 117)), true);
+    root.split = SPLIT_X;
+    f.view.auto_balance = SPLIT_Y;
+    direction = DIR_EAST;
+    preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, CGRectMake(423, 30, 397, 300)), true);
     event_loop_abort_native_resize(true);
+    direction = DIR_EAST;
+    preview = insert_feedback_frame(&peer, &direction);
+    TEST_CHECK(CGRectEqualToRect(preview, target.frame), true);
+    TEST_CHECK(direction, DIR_EAST);
     TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
     TEST_CHECK(peer.insert_dir, 0);
     TEST_CHECK(g_mouse_state.native_move.window_id, 0U);

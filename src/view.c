@@ -154,6 +154,8 @@ static bool insert_feedback_create(struct window_node *node, CFTypeRef frame_reg
     return true;
 }
 
+static CGRect insert_feedback_frame(struct window_node *node, int *direction);
+
 void insert_feedback_show(struct window_node *node)
 {
 #ifdef TESTS
@@ -168,7 +170,7 @@ void insert_feedback_show(struct window_node *node)
     }
 
     CFTypeRef frame_region = NULL;
-    CGRect frame = {{node->area.x, node->area.y},{node->area.w, node->area.h}};
+    CGRect frame = insert_feedback_frame(node, &direction);
     if (insert_feedback_new_region(&frame, &frame_region) != kCGErrorSuccess || !frame_region) return;
     frame.origin.x = 0; frame.origin.y = 0;
 
@@ -347,6 +349,39 @@ static inline float window_node_get_ratio(struct view *view, struct window_node 
 static inline int window_node_get_gap(struct view *view)
 {
     return view_check_flag(view, VIEW_ENABLE_GAP) ? view->window_gap : 0;
+}
+
+static CGRect insert_feedback_frame(struct window_node *node, int *direction)
+{
+    CGRect target = CGRectMake(node->area.x, node->area.y, node->area.w, node->area.h);
+    struct window_node *root = node->parent;
+    if (g_mouse_state.feedback_node != node || !root || root->parent || node->window_count != 1) return target;
+
+    struct window *drag = g_mouse_state.window;
+    if (!drag && g_mouse_state.native_move.tile_drop) {
+        drag = window_manager_find_window(&g_window_manager, g_mouse_state.native_move.window_id);
+    }
+    struct window_node *other = root->left == node ? root->right : root->left;
+    if (!drag || !other || other->window_count != 1 || other->window_list[0] != drag->id) return target;
+    struct view *view = window_manager_find_managed_window(&g_window_manager, drag);
+    if (!view || view->layout != VIEW_BSP || view->root != root) return target;
+
+    // mouse_drop_action_warp swaps same-axis siblings. Otherwise removal
+    // collapses the root and reinsertion splits the whole usable area.
+    int edge = *direction;
+    *direction = STACK; // Draw the entire projected frame, not half of it.
+    if (edge == STACK && g_mouse_state.drop_action != MOUSE_MODE_STACK) return target;
+    enum window_node_split split = edge == DIR_NORTH || edge == DIR_SOUTH ? SPLIT_X : SPLIT_Y;
+    if (edge != STACK && split == root->split) return target;
+    if (edge == STACK || node->insert_dir == STACK) {
+        return CGRectMake(root->area.x, root->area.y, root->area.w, root->area.h);
+    }
+
+    float ratio = view->auto_balance & split ? 0.5f : window_node_get_ratio(view, root);
+    struct area first, second;
+    area_split_pair(split, window_node_get_gap(view), ratio, &root->area, &first, &second);
+    struct area result = edge == DIR_NORTH || edge == DIR_WEST ? first : second;
+    return CGRectMake(result.x, result.y, result.w, result.h);
 }
 
 static void area_make_pair(enum window_node_split split, int gap, float ratio, struct area *parent_area, struct area *left_area, struct area *right_area)
