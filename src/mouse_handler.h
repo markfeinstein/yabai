@@ -132,6 +132,7 @@ struct mouse_state
     bool bsp_live_resize_active;
     bool bsp_live_resize_applied;
     struct window_node *feedback_node;
+    int feedback_direction;
     // Per-drag cache of the display containing the dragged window origin and its
     // constrained top edge; display and Dock geometry are WindowServer and Dock
     // round trips that do not change while a single drag is in progress.

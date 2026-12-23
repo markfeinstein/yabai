@@ -3712,6 +3712,73 @@ static bool mouse_drop_test_defer_frame_flush(uint64_t sid, void *context)
     return false;
 }
 
+static int32_t native_preview_hit(int cid, int filter, int flags, int options,
+                                  CGPoint *point, CGPoint *location, uint32_t *wid, int *owner)
+{
+    *wid = 43;
+    *owner = cid + 1;
+    return kCGErrorSuccess;
+}
+
+static bool native_preview_show(struct window_node *node, void *context)
+{
+    return true;
+}
+
+TEST_FUNC(mouse_native_drag_previews_only_after_window_moves,
+{
+    struct native_resize_test_fixture f;
+    native_resize_test_begin(&f, 42);
+    TEST_OVERRIDE(g_window_manager.enable_active_window_highlight, false);
+    TEST_OVERRIDE(view_test_platform_ops.feedback_show_observer, native_preview_show);
+    TEST_OVERRIDE(event_loop_test_drag_point_display_id, mouse_drop_test_display_for_point);
+    TEST_OVERRIDE(event_loop_test_drag_display_space_id, mouse_drop_test_space_for_display);
+    TEST_OVERRIDE(window_server_hit_test_legacy_impl, native_preview_hit);
+    TEST_SAVE(g_space_manager.view);
+    table_init(&g_space_manager.view, 4, hash_view, compare_view);
+    struct window target = { .id = 43, .frame = CGRectMake(420, 30, 400, 300) };
+    struct window_node peer = { .window_count = 1, .window_list = {43}, .window_order = {43} };
+    struct window_node root = { .left = &f.node, .right = &peer };
+    f.node.parent = peer.parent = &root;
+    f.view.root = &root;
+    f.view.sid = 101;
+    table_add(&g_window_manager.window, &target.id, &target);
+    table_add(&g_space_manager.view, &f.view.sid, &f.view);
+    native_resize_test_mouse_down(CGPointMake(80, 50));
+    CGPoint center = CGPointMake(620, 180);
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, center, 0), 0);
+    TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
+    f.window.frame.origin.x += 540;
+    window_event_refresh_overlays(&f.window);
+    TEST_CHECK(g_mouse_state.feedback_node == &peer, true);
+    TEST_CHECK(insert_feedback_direction(&peer), STACK);
+    CGPoint edge = CGPointMake(430, 180);
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, edge, 0), 0);
+    TEST_CHECK(insert_feedback_direction(&peer), DIR_WEST);
+    event_loop_abort_native_resize(true);
+    TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
+    TEST_CHECK(peer.insert_dir, 0);
+    TEST_CHECK(g_mouse_state.native_move.window_id, 0U);
+
+    peer.insert_dir = DIR_EAST;
+    native_move_candidate_begin(&g_mouse_state, &f.window, kCGMouseButtonLeft);
+    g_mouse_state.native_move.tile_drop = true;
+    f.window.frame.origin.x += 10;
+    EVENT_HANDLER_MOUSE_DRAGGED(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, center, 0), 0);
+    TEST_CHECK(peer.insert_dir, DIR_EAST);
+    native_move_end(&g_mouse_state, kCGMouseButtonLeft);
+    TEST_CHECK(peer.insert_dir, DIR_EAST);
+    TEST_CHECK(g_mouse_state.feedback_node == NULL, true);
+    table_free(&g_space_manager.view);
+    TEST_RESTORE(g_space_manager.view);
+    TEST_RESTORE(window_server_hit_test_legacy_impl);
+    TEST_RESTORE(event_loop_test_drag_display_space_id);
+    TEST_RESTORE(event_loop_test_drag_point_display_id);
+    TEST_RESTORE(view_test_platform_ops.feedback_show_observer);
+    TEST_RESTORE(g_window_manager.enable_active_window_highlight);
+    native_resize_test_end(&f);
+})
+
 TEST_FUNC(mouse_native_drag_survives_position_only_resize_notification,
 {
     TEST_SAVE(g_mouse_state);
@@ -3927,7 +3994,7 @@ TEST_FUNC(mouse_drag_lost_release_is_owned_and_resets_safely,
 
 TEST_FUNC(mouse_drag_reset_clears_feedback_window_action_and_button_state,
 {
-    struct window_node feedback_node = { .insert_dir = DIR_EAST };
+    struct window_node feedback_node = {0};
     struct window grabbed_window = {0};
     struct window_node *saved_feedback_node = g_mouse_state.feedback_node;
     struct window *saved_window = g_mouse_state.window;
@@ -3935,6 +4002,7 @@ TEST_FUNC(mouse_drag_reset_clears_feedback_window_action_and_button_state,
     TEST_SAVE(g_mouse_state.active_button);
 
     g_mouse_state.feedback_node = &feedback_node;
+    g_mouse_state.feedback_direction = DIR_EAST;
     g_mouse_state.window = &grabbed_window;
     g_mouse_state.current_action = MOUSE_MODE_MOVE;
     g_mouse_state.active_button = kCGMouseButtonLeft;
@@ -3952,7 +4020,7 @@ TEST_FUNC(mouse_drag_reset_clears_feedback_window_action_and_button_state,
 
 TEST_FUNC(mouse_drag_feedback_rejects_source_node_and_normalizes_stack_layout,
 {
-    struct window_node source = { .insert_dir = DIR_EAST };
+    struct window_node source = {0};
     struct window_node target = {0};
     struct view bsp = { .layout = VIEW_BSP };
     struct view stack = { .layout = VIEW_STACK };
@@ -3965,7 +4033,7 @@ TEST_FUNC(mouse_drag_feedback_rejects_source_node_and_normalizes_stack_layout,
     TEST_CHECK(mouse_drag_feedback_direction(&stack, DIR_EAST), STACK);
     TEST_CHECK(mouse_drag_feedback_direction(&stack, 0), 0);
 
-    struct mouse_state state = { .feedback_node = &source };
+    struct mouse_state state = { .feedback_node = &source, .feedback_direction = DIR_EAST };
     mouse_drag_clear_feedback(&state);
     TEST_CHECK(source.insert_dir, 0);
     TEST_CHECK(state.feedback_node == NULL, true);

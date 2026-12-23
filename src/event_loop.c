@@ -103,8 +103,12 @@ static bool native_resize_space_visible(uint64_t sid)
 
 #include "managed_window_correction.c"
 
+static void mouse_drag_clear_feedback(struct mouse_state *mouse_state);
+static void native_move_preview(struct window *window);
+
 static void native_move_clear(struct mouse_state *mouse_state)
 {
+    if (mouse_state->native_move.tile_drop) mouse_drag_clear_feedback(mouse_state);
     mouse_state->native_move = (struct native_move_state) {0};
     mouse_state->drag_clamp_valid = false;
 }
@@ -279,6 +283,7 @@ static void native_resize_abort(struct mouse_state *mouse_state, bool restore)
 // in-progress native resize) without otherwise depending on event-loop-private state.
 void event_loop_abort_native_resize(bool restore)
 {
+    native_move_clear(&g_mouse_state);
     native_resize_abort(&g_mouse_state, restore);
 }
 
@@ -1554,6 +1559,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
 
         if (g_mouse_state.window == window) g_mouse_state.window = NULL;
         if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
+        if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
         if (g_mouse_state.ffm_window_id == window->id) g_mouse_state.ffm_window_id = 0;
 
         if (window->is_eligible) {
@@ -2048,6 +2054,7 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     if (g_mouse_state.window == window) g_mouse_state.window = NULL;
     if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
+    if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
     if (g_mouse_state.ffm_window_id == window->id) g_mouse_state.ffm_window_id = 0;
 
     if (window->is_eligible) {
@@ -2169,6 +2176,7 @@ static void window_event_refresh_overlays(struct window *window)
         window_overlay_set_pending_frame(&window->dim, window->id, window->frame);
     }
     if (window->id != g_window_manager.focused_window_id) return;
+    if (g_mouse_state.native_move.window_id == window->id) native_move_preview(window);
     if (g_window_manager.enable_active_window_highlight && native_move_observe(&g_mouse_state, window)) return;
     if (!native_resize_suppress_highlight(window->id)) {
         window_manager_refresh_active_window_highlight_for_frame(&g_window_manager,
@@ -2376,6 +2384,7 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     if (g_mouse_state.native_resize.window_id == window->id) native_resize_clear(&g_mouse_state);
+    if (g_mouse_state.native_move.window_id == window->id) native_move_clear(&g_mouse_state);
     managed_window_correction_clear(window);
     window_set_flag(window, WINDOW_MINIMIZE);
     window_constraints_invalidate(&window->constraints);
@@ -3093,9 +3102,11 @@ static int mouse_drag_feedback_direction(struct view *view, int direction)
 static void mouse_drag_clear_feedback(struct mouse_state *mouse_state)
 {
     if (!mouse_state->feedback_node) return;
-    mouse_state->feedback_node->insert_dir = 0;
-    insert_feedback_destroy(mouse_state->feedback_node);
+    struct window_node *node = mouse_state->feedback_node;
     mouse_state->feedback_node = NULL;
+    mouse_state->feedback_direction = 0;
+    if (node->insert_dir) insert_feedback_show(node);
+    else insert_feedback_destroy(node);
 }
 
 #define MOUSE_RESIZE_MINIMUM_DISTANCE 2.0
@@ -3365,11 +3376,7 @@ static void mouse_drag_end(int64_t button, CGPoint point)
                 mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, drag_window, a_node);
             }
         } else if (mouse_drag_feedback_target_is_valid(a_node, b_node)) {
-            if (g_mouse_state.feedback_node) {
-                g_mouse_state.feedback_node->insert_dir = 0;
-                insert_feedback_destroy(g_mouse_state.feedback_node);
-                g_mouse_state.feedback_node = NULL;
-            }
+            mouse_drag_clear_feedback(&g_mouse_state);
 
             enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, a_node, window, point);
             switch (drop_action) {
@@ -3497,13 +3504,72 @@ static EVENT_HANDLER(MOUSE_UP)
     CFRelease(context);
 }
 
+static void mouse_drag_update_feedback(struct window *drag_window, struct view *src_view, CGPoint point)
+{
+    uint64_t sid = event_loop_test_drag_display_space_id(event_loop_test_drag_point_display_id(point));
+    struct view *dst_view = sid ? space_manager_find_view(&g_space_manager, sid) : NULL;
+    if (!src_view || !dst_view || view_layout_is_tracks(src_view->layout) ||
+        view_layout_is_tracks(dst_view->layout)) {
+        mouse_drag_clear_feedback(&g_mouse_state);
+        return;
+    }
+
+    struct window *target = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, drag_window->id);
+    if (!target) target = window_manager_find_window_at_point(&g_window_manager, point);
+    struct window_node *a = view_find_window_node(src_view, drag_window->id);
+    struct window_node *b = target ? view_find_window_node(dst_view, target->id) : NULL;
+    if (!mouse_drag_feedback_target_is_valid(a, b)) {
+        mouse_drag_clear_feedback(&g_mouse_state);
+        return;
+    }
+
+    int direction = 0;
+    switch (mouse_determine_drop_action(&g_mouse_state, a, target, point)) {
+    case MOUSE_DROP_ACTION_STACK:
+    case MOUSE_DROP_ACTION_SWAP: direction = STACK; break;
+    case MOUSE_DROP_ACTION_WARP_TOP: direction = DIR_NORTH; break;
+    case MOUSE_DROP_ACTION_WARP_RIGHT: direction = DIR_EAST; break;
+    case MOUSE_DROP_ACTION_WARP_BOTTOM: direction = DIR_SOUTH; break;
+    case MOUSE_DROP_ACTION_WARP_LEFT: direction = DIR_WEST; break;
+    case MOUSE_DROP_ACTION_NONE: break;
+    }
+
+    direction = mouse_drag_feedback_direction(dst_view, direction);
+    if (!direction || g_mouse_state.feedback_node != b) mouse_drag_clear_feedback(&g_mouse_state);
+    if (direction && (g_mouse_state.feedback_node != b || g_mouse_state.feedback_direction != direction)) {
+        g_mouse_state.feedback_node = b;
+        g_mouse_state.feedback_direction = direction;
+        insert_feedback_show(b);
+    }
+}
+
+static void native_move_preview(struct window *window)
+{
+    struct native_move_state *state = &g_mouse_state.native_move;
+    if (!state->tile_drop || !state->dragging || !native_move_window_is_valid(&g_mouse_state, window)) return;
+    // A mouse drag alone could be text selection. Wait for macOS to move the window.
+    if (CGPointEqualToPoint(window->frame.origin, state->initial_frame.origin)) {
+        mouse_drag_clear_feedback(&g_mouse_state);
+        return;
+    }
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    mouse_drag_update_feedback(window, view, g_mouse_state.drag_location);
+}
+
 static EVENT_HANDLER(MOUSE_DRAGGED)
 {
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     CGPoint point = CGEventGetLocation(context);
     if (!mouse_drag_event_is_owner(&g_mouse_state, button)) {
         if (mission_control_is_active()) native_move_clear(&g_mouse_state);
-        else (void) native_move_drag(&g_mouse_state, button);
+        else {
+            (void) native_move_drag(&g_mouse_state, button);
+            struct native_move_state *state = &g_mouse_state.native_move;
+            if (state->tile_drop && state->button == button) {
+                g_mouse_state.drag_location = point;
+                native_move_preview(window_manager_find_window(&g_window_manager, state->window_id));
+            }
+        }
         goto out;
     }
     if (mission_control_is_active()) goto abort;
@@ -3564,64 +3630,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         resolve_drop = info.changed_position && !info.changed_size;
     }
 
-    if (resolve_drop) {
-        uint64_t cursor_sid = event_loop_test_drag_display_space_id(event_loop_test_drag_point_display_id(point));
-        if (!cursor_sid) goto out;
-        struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
-        if (!dst_view) goto out;
-
-        struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, drag_window->id);
-        if (!window) window = window_manager_find_window_at_point(&g_window_manager, point);
-        if (window == drag_window) window = NULL;
-
-        struct window_node *a_node = view_find_window_node(src_view, drag_window->id);
-        struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
-
-        if (a_node && b_node && a_node != b_node &&
-            !view_layout_is_tracks(src_view->layout) && !view_layout_is_tracks(dst_view->layout)) {
-            if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
-                g_mouse_state.feedback_node->insert_dir = 0;
-                insert_feedback_destroy(g_mouse_state.feedback_node);
-            }
-
-            int insert_dir = 0;
-            enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, a_node, window, point);
-            switch (drop_action) {
-            case MOUSE_DROP_ACTION_STACK: {
-                insert_dir = STACK;
-            } break;
-            case MOUSE_DROP_ACTION_SWAP: {
-                insert_dir = STACK;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_TOP: {
-                insert_dir = DIR_NORTH;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_RIGHT: {
-                insert_dir = DIR_EAST;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_BOTTOM: {
-                insert_dir = DIR_SOUTH;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_LEFT: {
-                insert_dir = DIR_WEST;
-            } break;
-            case MOUSE_DROP_ACTION_NONE: {
-                mouse_drag_clear_feedback(&g_mouse_state);
-                b_node->insert_dir = 0;
-                insert_feedback_destroy(b_node);
-            } break;
-            }
-
-            insert_dir = mouse_drag_feedback_direction(dst_view, insert_dir);
-            if (insert_dir && b_node->insert_dir != insert_dir) {
-                b_node->insert_dir = insert_dir;
-                insert_feedback_show(b_node);
-                g_mouse_state.feedback_node = b_node;
-            }
-        } else {
-            mouse_drag_clear_feedback(&g_mouse_state);
-        }
-    }
+    if (resolve_drop) mouse_drag_update_feedback(drag_window, src_view, point);
 
     goto out;
 

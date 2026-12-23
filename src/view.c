@@ -74,12 +74,19 @@ static void insert_feedback_refresh_all_with(void (*refresh)(struct window_node 
     });
 }
 
+static int insert_feedback_direction(struct window_node *node)
+{
+    return g_mouse_state.feedback_node == node && g_mouse_state.feedback_direction
+        ? g_mouse_state.feedback_direction : node->insert_dir;
+}
+
 static void insert_feedback_refresh_node(struct window_node *node)
 {
+    int direction = insert_feedback_direction(node);
     if (node->feedback_window.id &&
-        (node->insert_dir == DIR_NORTH || node->insert_dir == DIR_EAST ||
-         node->insert_dir == DIR_SOUTH || node->insert_dir == DIR_WEST ||
-         node->insert_dir == STACK)) {
+        (direction == DIR_NORTH || direction == DIR_EAST ||
+         direction == DIR_SOUTH || direction == DIR_WEST ||
+         direction == STACK)) {
         insert_feedback_show(node);
     }
 }
@@ -153,11 +160,9 @@ void insert_feedback_show(struct window_node *node)
     if (view_test_platform_ops.feedback_show_observer &&
         view_test_platform_ops.feedback_show_observer(node, view_test_platform_ops.context)) return;
 #endif
-    if (node->insert_dir != DIR_NORTH &&
-        node->insert_dir != DIR_EAST &&
-        node->insert_dir != DIR_SOUTH &&
-        node->insert_dir != DIR_WEST &&
-        node->insert_dir != STACK) {
+    int direction = insert_feedback_direction(node);
+    if (direction != DIR_NORTH && direction != DIR_EAST &&
+        direction != DIR_SOUTH && direction != DIR_WEST && direction != STACK) {
         insert_feedback_destroy(node);
         return;
     }
@@ -180,7 +185,7 @@ void insert_feedback_show(struct window_node *node)
     CGFloat midx = CGRectGetMidX(frame);
     CGFloat midy = CGRectGetMidY(frame);
 
-    switch (node->insert_dir) {
+    switch (direction) {
     case DIR_NORTH: {
         clip_x = -0.5f * width;
         clip_y = midy - 0.5f * width;
