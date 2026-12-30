@@ -1,12 +1,25 @@
-/* Templates persist shape and exact selectors only. Never deserialize history
- * structs, window IDs, ownership, or pointers from disk. */
+/* Never deserialize history structs, window IDs, ownership, or pointers from disk. */
 #define TEMPLATE_MAX_BYTES (256 * 1024)
+#define TEMPLATE_TITLE_PATTERN_MAX_BYTES 256
+#define TEMPLATE_TITLE_PATTERN_MAX_COST 8192.0
+#define TEMPLATE_REGEX_INPUT_MAX_BYTES 4096
+
+static NSString *template_running_bundle_id(const struct window *window)
+{
+    return [NSRunningApplication runningApplicationWithProcessIdentifier:window->application->pid].bundleIdentifier;
+}
+
+#ifdef TESTS
+static NSString *(*template_window_bundle_id)(const struct window *) = template_running_bundle_id;
+#else
+#define template_window_bundle_id template_running_bundle_id
+#endif
 
 static NSDictionary *template_slot(struct window *window, bool titles)
 {
     if (!window) return nil;
     if (*window->mark) return @{@"mark": @(window->mark)};
-    NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:window->application->pid].bundleIdentifier;
+    NSString *bundle = template_window_bundle_id(window);
     if (!bundle.length) return nil;
     NSMutableDictionary *slot = [NSMutableDictionary dictionaryWithObject:bundle forKey:@"bundle"];
     if (window->identifier && CFStringGetLength(window->identifier)) slot[@"identifier"] = (NSString *)window->identifier;
@@ -38,7 +51,7 @@ static bool template_number(id value)
     return [value isKindOfClass:[NSNumber class]] && CFGetTypeID((CFTypeRef)value) != CFBooleanGetTypeID();
 }
 
-static bool template_selector_valid(NSDictionary *slot, bool titles)
+static bool template_selector_valid(NSDictionary *slot, bool titles, bool smart)
 {
     if (![slot isKindOfClass:[NSDictionary class]]) return false;
     for (NSString *key in slot) {
@@ -48,13 +61,16 @@ static bool template_selector_valid(NSDictionary *slot, bool titles)
         NSString *mark = slot[@"mark"];
         return slot.count == 1 && window_mark_valid(mark.UTF8String) && strlen(mark.UTF8String) == mark.length;
     }
-    return slot[@"bundle"] && slot.count == 1U + !!slot[@"identifier"] + (titles && slot[@"title"]);
+    bool literal = !!slot[@"title"], pattern = !!slot[@"title_pattern"];
+    if (literal && !titles) return false;
+    if (pattern && (!titles || !smart || literal)) return false;
+    return slot[@"bundle"] && slot.count == 1U + !!slot[@"identifier"] + literal + pattern;
 }
 
 /* Validate the entire document before matching, even if the Space has fewer
  * windows. Until assignment, window_order holds indices into the slot list. */
-static bool template_decode_node(NSDictionary *object, bool titles, NSMutableArray *selectors,
-                                 struct layout_history_image *image)
+static bool template_decode_node(NSDictionary *object, struct template_options options,
+                                 NSMutableArray *selectors, struct layout_history_image *image)
 {
     if (![object isKindOfClass:[NSDictionary class]] || image->node_count >= LAYOUT_HISTORY_NODE_LIMIT) return false;
     struct layout_history_node *node = &image->nodes[image->node_count++];
@@ -67,9 +83,9 @@ static bool template_decode_node(NSDictionary *object, bool titles, NSMutableArr
         node->split = (enum window_node_split)split.intValue;
         node->ratio = ratio.floatValue;
         node->left = image->node_count + 1;
-        if (!template_decode_node(object[@"left"], titles, selectors, image)) return false;
+        if (!template_decode_node(object[@"left"], options, selectors, image)) return false;
         node->right = image->node_count + 1;
-        return template_decode_node(object[@"right"], titles, selectors, image);
+        return template_decode_node(object[@"right"], options, selectors, image);
     }
     NSArray *slots = object[@"slots"], *order = object[@"order"];
     if (object.count != 2 || ![slots isKindOfClass:[NSArray class]] || ![order isKindOfClass:[NSArray class]] ||
@@ -79,7 +95,7 @@ static bool template_decode_node(NSDictionary *object, bool titles, NSMutableArr
     bool seen[NODE_MAX_WINDOW_COUNT] = {0};
     for (NSUInteger i = 0; i < slots.count; ++i) {
         NSDictionary *slot = slots[i];
-        if (!template_selector_valid(slot, titles)) return false;
+        if (!template_selector_valid(slot, options.titles, options.match == TEMPLATE_MATCH_SMART)) return false;
         [selectors addObject:slot];
         NSNumber *position = order[i];
         if (!template_number(position) || position.doubleValue != position.intValue ||
@@ -90,12 +106,14 @@ static bool template_decode_node(NSDictionary *object, bool titles, NSMutableArr
     return true;
 }
 
-enum template_result { TEMPLATE_READY, TEMPLATE_MISSING, TEMPLATE_AMBIGUOUS, TEMPLATE_EXTRA, TEMPLATE_CAPACITY };
+enum template_result { TEMPLATE_READY, TEMPLATE_MISSING, TEMPLATE_AMBIGUOUS, TEMPLATE_EXTRA, TEMPLATE_CAPACITY,
+                       TEMPLATE_INVALID_PATTERN, TEMPLATE_RESOURCE };
 
 struct template_matches
 {
     NSMutableArray *slots, *missing, *ambiguous, *extra;
     enum template_result result;
+    bool missing_mark;
 };
 
 /* Compare logical positions, not possibly stale AX frames or zoomed bounds. */
@@ -117,6 +135,15 @@ static void template_bsp_centers(const struct layout_history_image *image, unsig
 
 static void template_centers(const struct view *view, const struct layout_history_image *image, CGPoint *centers)
 {
+    if (image->layout == VIEW_SCROLLING) {
+        // Parked frames overlap. Compare logical positions independently of
+        // focus, using the same final position for all overflow stack members.
+        unsigned limit = view->tracks.limit > 0 ? (unsigned)view->tracks.limit : image->window_count;
+        unsigned count = limit < image->window_count ? limit : image->window_count;
+        for (unsigned i = 0; i < image->window_count; ++i)
+            centers[i] = CGPointMake(((i < count ? i : count-1) + 0.5) / count, 0.5);
+        return;
+    }
     if (!view_layout_has_window_areas(image->layout)) {
         template_bsp_centers(image, 0, CGRectMake(0, 0, 1, 1), centers);
         return;
@@ -190,14 +217,272 @@ static bool template_partial(struct layout_history_image *target, NSArray *extra
     return true;
 }
 
-static void template_assign(NSArray *selectors, struct template_options options, const struct view *view,
-                            const struct layout_history_image *current, struct layout_history_image *target,
-                            struct template_matches *matches)
+static NSDictionary *template_slot_report(unsigned index, NSDictionary *selector, NSArray *candidates,
+                                          NSString *status, uint32_t wid)
+{
+    return @{@"slot": @(index + 1), @"status": status, @"candidates": candidates,
+        @"selector": selector[@"mark"] ? @"mark" : @"bundle", @"identifier": @((bool)selector[@"identifier"]),
+        @"title": @((bool)(selector[@"title"] || selector[@"title_pattern"])), @"window": wid ? @(wid) : [NSNull null]};
+}
+
+#define TEMPLATE_SMART_SIZE (2 * LAYOUT_HISTORY_WINDOW_LIMIT + 1)
+#define TEMPLATE_SMART_FORBIDDEN (INT64_MAX / 4)
+#define TEMPLATE_SMART_DISTANCE_SCALE 10000
+
+/* Square the assignment: each slot owns one missing-option column, and
+ * filler rows take otherwise unused columns at no cost. Indices are 1-based. */
+struct template_smart_graph
+{
+    int slots, windows;
+    int64_t missing_cost;
+    int64_t costs[LAYOUT_HISTORY_WINDOW_LIMIT][LAYOUT_HISTORY_WINDOW_LIMIT];
+    int64_t row_price[TEMPLATE_SMART_SIZE], column_price[TEMPLATE_SMART_SIZE];
+    int row_column[TEMPLATE_SMART_SIZE], column_row[TEMPLATE_SMART_SIZE];
+    bool reachable[TEMPLATE_SMART_SIZE][TEMPLATE_SMART_SIZE];
+};
+
+static int64_t template_smart_cost(const struct template_smart_graph *graph, int row, int column)
+{
+    if (row > graph->slots) return 0;
+    if (column <= graph->windows) return graph->costs[row - 1][column - 1];
+    return column - graph->windows == row ? graph->missing_cost : TEMPLATE_SMART_FORBIDDEN;
+}
+
+/* Hungarian algorithm (O(n^3)): augment the assignment one row at a time,
+ * updating the dual prices by the least slack on the alternating tree. */
+static void template_smart_solve(struct template_smart_graph *graph)
+{
+    int size = graph->slots + graph->windows;
+    for (int row = 1; row <= size; ++row) {
+        int64_t slack[TEMPLATE_SMART_SIZE];
+        int previous[TEMPLATE_SMART_SIZE];
+        bool seen[TEMPLATE_SMART_SIZE] = {0};
+        for (int j = 0; j <= size; ++j) slack[j] = TEMPLATE_SMART_FORBIDDEN;
+        graph->column_row[0] = row;
+        int column = 0;
+        do {
+            seen[column] = true;
+            int candidate_row = graph->column_row[column];
+            int64_t delta = TEMPLATE_SMART_FORBIDDEN;
+            int next = 0;
+            for (int j = 1; j <= size; ++j) {
+                if (seen[j]) continue;
+                int64_t cost = template_smart_cost(graph, candidate_row, j);
+                if (cost != TEMPLATE_SMART_FORBIDDEN) {
+                    int64_t reduced = cost - graph->row_price[candidate_row] - graph->column_price[j];
+                    if (reduced < slack[j]) { slack[j] = reduced; previous[j] = column; }
+                }
+                if (slack[j] < delta) { delta = slack[j]; next = j; }
+            }
+            assert(next); /* Every real row has its own missing option. */
+            for (int j = 0; j <= size; ++j) {
+                if (seen[j]) {
+                    graph->row_price[graph->column_row[j]] += delta;
+                    graph->column_price[j] -= delta;
+                } else if (slack[j] != TEMPLATE_SMART_FORBIDDEN) {
+                    slack[j] -= delta;
+                }
+            }
+            column = next;
+        } while (graph->column_row[column]);
+        while (column) {
+            int last = previous[column];
+            graph->column_row[column] = graph->column_row[last];
+            column = last;
+        }
+    }
+    for (int j = 1; j <= size; ++j) graph->row_column[graph->column_row[j]] = j;
+}
+
+static bool template_smart_tight(const struct template_smart_graph *graph, int row, int column)
+{
+    int64_t cost = template_smart_cost(graph, row, column);
+    return cost != TEMPLATE_SMART_FORBIDDEN && cost == graph->row_price[row] + graph->column_price[column];
+}
+
+/* An edge occurs in an optimum iff it participates in an alternating cycle
+ * of tight edges with the chosen assignment (including the trivial cycle).
+ * Contract each assigned row and column into one vertex, then find reachability. */
+static void template_smart_optimal_edges(struct template_smart_graph *graph)
+{
+    int size = graph->slots + graph->windows;
+    for (int i = 1; i <= size; ++i)
+        for (int j = 1; j <= size; ++j)
+            graph->reachable[i][j] = template_smart_tight(graph, graph->column_row[i], j);
+    for (int k = 1; k <= size; ++k)
+        for (int i = 1; i <= size; ++i)
+            if (graph->reachable[i][k])
+                for (int j = 1; j <= size; ++j)
+                    graph->reachable[i][j] |= graph->reachable[k][j];
+}
+
+static bool template_smart_is_optimal(const struct template_smart_graph *graph, int row, int column)
+{
+    return graph->reachable[column][graph->row_column[row]] && template_smart_tight(graph, row, column);
+}
+
+static void template_smart_stack_ranks(const struct layout_history_image *image, bool slot_indices, int *ranks)
+{
+    for (unsigned i = 0; i < image->node_count; ++i) {
+        const struct layout_history_node *node = &image->nodes[i];
+        unsigned first = node->first_window;
+        for (unsigned j = 0; j < node->window_count; ++j) {
+            unsigned slot = first + j;
+            uint32_t key = slot_indices ? slot : image->window_list[slot];
+            for (unsigned k = 0; k < node->window_count; ++k)
+                if (image->window_order[first + k] == key) { ranks[slot] = (int)k; break; }
+        }
+    }
+}
+
+static const char *template_regex_text(NSString *string, NSUInteger max_bytes)
+{
+    if (!string || string.length > max_bytes) return NULL;
+    const char *text = string.UTF8String;
+    NSUInteger bytes = [string lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    return text && bytes <= max_bytes && strlen(text) == bytes ? text : NULL;
+}
+
+static bool template_compile_title_pattern(NSString *pattern, regex_t *regex)
+{
+    const char *text = template_regex_text(pattern, TEMPLATE_TITLE_PATTERN_MAX_BYTES);
+    if (!text || pattern_cost(text) > TEMPLATE_TITLE_PATTERN_MAX_COST) return false;
+    for (const char *c = text; *c; ++c) {
+        if (*c != '\\' || !c[1]) continue;
+        ++c;
+        /* Do not give a template an input-dependent backtracking expression. */
+        if (*c >= '1' && *c <= '9') return false;
+    }
+    return pattern_compile(regex, text) == PATTERN_COMPILE_OK;
+}
+
+static bool template_smart_costs(struct template_smart_graph *graph, NSArray *selectors, const struct view *view,
+                                 const struct layout_history_image *current, const struct layout_history_image *target)
+{
+    NSMutableSet *marks = [NSMutableSet set];
+    bool has_pattern = false;
+    for (NSDictionary *selector in selectors) {
+        if (selector[@"mark"]) [marks addObject:selector[@"mark"]];
+        if (selector[@"title_pattern"]) has_pattern = true;
+    }
+    struct {
+        NSString *mark, *bundle, *identifier, *title;
+        const char *regex_title;
+        int focus_penalty;
+    } windows[LAYOUT_HISTORY_WINDOW_LIMIT] = {0};
+    for (int j = 0; j < graph->windows; ++j) {
+        uint32_t wid = current->window_list[j];
+        struct window *window = window_manager_find_window(&g_window_manager, wid);
+        if (!window) continue;
+        if (*window->mark) {
+            windows[j].mark = @(window->mark);
+            if ([marks containsObject:windows[j].mark]) continue;
+        }
+        windows[j].bundle = template_window_bundle_id(window);
+        windows[j].identifier = (NSString *)window->identifier;
+        windows[j].title = (NSString *)window->title;
+        if (has_pattern) windows[j].regex_title = template_regex_text(windows[j].title, TEMPLATE_REGEX_INPUT_MAX_BYTES);
+        windows[j].focus_penalty = wid == g_window_manager.focused_window_id ? 0 : wid == g_window_manager.last_window_id ? 1 : 2;
+    }
+    CGPoint from[LAYOUT_HISTORY_WINDOW_LIMIT], to[LAYOUT_HISTORY_WINDOW_LIMIT];
+    int from_rank[LAYOUT_HISTORY_WINDOW_LIMIT] = {0}, to_rank[LAYOUT_HISTORY_WINDOW_LIMIT] = {0};
+    template_centers(view, current, from);
+    template_centers(view, target, to);
+    template_smart_stack_ranks(current, false, from_rank);
+    template_smart_stack_ranks(target, true, to_rank);
+
+    /* Mixed radix: one unit at each level outweighs every lower-level cost
+     * across the whole plan. At 128 slots even the all-missing cost fits below
+     * 7e16, well below TEMPLATE_SMART_FORBIDDEN. Integer costs keep ties exact. */
+    int64_t slots = graph->slots;
+    int64_t distance_weight = slots * (3 * NODE_MAX_WINDOW_COUNT) + 1;
+    int64_t title_weight = (slots * (2 * TEMPLATE_SMART_DISTANCE_SCALE) + 1) * distance_weight;
+    int64_t identifier_weight = (slots + 1) * title_weight;
+    graph->missing_cost = (slots + 1) * identifier_weight;
+    for (int i = 0; i < graph->slots; ++i) {
+        NSDictionary *selector = selectors[i];
+        NSString *mark = selector[@"mark"], *bundle = selector[@"bundle"], *identifier = selector[@"identifier"];
+        NSString *title = selector[@"title"], *pattern = selector[@"title_pattern"];
+        regex_t regex;
+        if (pattern && !template_compile_title_pattern(pattern, &regex)) return false;
+        for (int j = 0; j < graph->windows; ++j) {
+            int64_t cost = TEMPLATE_SMART_FORBIDDEN;
+            if (mark) {
+                /* A claimed mark is reserved above, and geometry cannot
+                 * break a tie between competing claims to the same mark. */
+                if ([mark isEqualToString:windows[j].mark]) cost = 0;
+            } else if ([bundle isEqualToString:windows[j].bundle]) {
+                double dx = from[j].x - to[i].x, dy = from[j].y - to[i].y;
+                int64_t distance = llround(TEMPLATE_SMART_DISTANCE_SCALE * fmin(2.0, dx * dx + dy * dy));
+                int recency = 3 * abs(from_rank[j] - to_rank[i]) + windows[j].focus_penalty;
+                bool title_match = title && [title isEqualToString:windows[j].title];
+                if (pattern && windows[j].regex_title) title_match = regexec(&regex, windows[j].regex_title, 0, NULL, 0) == 0;
+                /* At fixed cardinality, penalizing every non-match equally
+                 * rewards positive evidence even when some slots go empty. */
+                cost = distance * distance_weight + recency;
+                if (!title_match) cost += title_weight;
+                if (![identifier isEqualToString:windows[j].identifier]) cost += identifier_weight;
+            }
+            graph->costs[i][j] = cost;
+        }
+        if (pattern) regfree(&regex);
+    }
+    return true;
+}
+
+static enum template_result template_assign_smart(NSArray *selectors, const struct view *view,
+                                                  const struct layout_history_image *current, struct layout_history_image *target,
+                                                  struct template_matches *matches, bool *used)
+{
+    struct template_smart_graph *graph = calloc(1, sizeof(*graph));
+    if (!graph) return TEMPLATE_RESOURCE;
+    graph->slots = target->window_count;
+    graph->windows = current->window_count;
+    if (!template_smart_costs(graph, selectors, view, current, target)) {
+        free(graph);
+        return TEMPLATE_INVALID_PATTERN;
+    }
+    template_smart_solve(graph);
+    template_smart_optimal_edges(graph);
+    for (int i = 0; i < graph->slots; ++i) {
+        NSDictionary *selector = selectors[i];
+        NSMutableArray *candidates = [NSMutableArray array];
+        bool can_be_missing = template_smart_is_optimal(graph, i + 1, graph->windows + i + 1);
+        int chosen = 0;
+        for (int j = 0; j < graph->windows; ++j) {
+            if (!template_smart_is_optimal(graph, i + 1, j + 1)) continue;
+            [candidates addObject:@(current->window_list[j])];
+            chosen = j;
+        }
+        NSString *status;
+        if (!candidates.count) {
+            status = @"missing";
+            [matches->missing addObject:@(i + 1)];
+            if (selector[@"mark"]) matches->missing_mark = true;
+        } else if (candidates.count > 1 || can_be_missing) {
+            status = @"ambiguous";
+            [matches->ambiguous addObject:@(i + 1)];
+        } else {
+            status = @"matched";
+            target->window_list[i] = current->window_list[chosen];
+            used[chosen] = true;
+        }
+        NSMutableDictionary *report = [NSMutableDictionary dictionaryWithDictionary:
+            template_slot_report((unsigned)i, selector, candidates, status, target->window_list[i])];
+        report[@"can_be_missing"] = @(can_be_missing);
+        [matches->slots addObject:report];
+    }
+    free(graph);
+    return TEMPLATE_READY;
+}
+
+static void template_assign_in_slot_order(NSArray *selectors, struct template_options options, const struct view *view,
+                                          const struct layout_history_image *current, struct layout_history_image *target,
+                                          struct template_matches *matches, const uint32_t *ids, bool *used)
 {
     NSMutableArray *identities = [NSMutableArray array];
     NSCountedSet *counts = nil;
     CGPoint from[LAYOUT_HISTORY_WINDOW_LIMIT], to[LAYOUT_HISTORY_WINDOW_LIMIT];
-    const uint32_t *ids = options.match == TEMPLATE_MATCH_RECENT ? current->window_order : current->window_list;
     if (options.match == TEMPLATE_MATCH_STRICT) {
         counts = [[[NSCountedSet alloc] initWithArray:selectors] autorelease];
         for (unsigned i = 0; i < current->window_count; ++i) {
@@ -208,7 +493,6 @@ static void template_assign(NSArray *selectors, struct template_options options,
         template_centers(view, current, from);
         template_centers(view, target, to);
     }
-    bool used[LAYOUT_HISTORY_WINDOW_LIMIT] = {0};
     for (unsigned i = 0; i < target->window_count; ++i) {
         NSDictionary *selector = selectors[i];
         NSMutableArray *candidates = [NSMutableArray array];
@@ -240,16 +524,28 @@ static void template_assign(NSArray *selectors, struct template_options options,
             used[chosen] = true;
             target->window_list[i] = ids[chosen];
         }
-        [matches->slots addObject:@{@"slot": @(i + 1), @"status": status, @"candidates": candidates,
-            @"selector": selector[@"mark"] ? @"mark" : @"bundle", @"identifier": @((bool)selector[@"identifier"]),
-            @"title": @((bool)selector[@"title"]), @"window": target->window_list[i] ? @(target->window_list[i]) : [NSNull null]}];
+        [matches->slots addObject:template_slot_report(i, selector, candidates, status, target->window_list[i])];
+    }
+}
+
+static void template_assign(NSArray *selectors, struct template_options options, const struct view *view,
+                            const struct layout_history_image *current, struct layout_history_image *target,
+                            struct template_matches *matches)
+{
+    const uint32_t *ids = options.match == TEMPLATE_MATCH_RECENT ? current->window_order : current->window_list;
+    bool used[LAYOUT_HISTORY_WINDOW_LIMIT] = {0};
+    if (options.match == TEMPLATE_MATCH_SMART) {
+        matches->result = template_assign_smart(selectors, view, current, target, matches, used);
+        if (matches->result != TEMPLATE_READY) return;
+    } else {
+        template_assign_in_slot_order(selectors, options, view, current, target, matches, ids, used);
     }
     for (unsigned i = 0; i < current->window_count; ++i)
         if (!used[i]) [matches->extra addObject:@(ids[i])];
     for (unsigned i = 0; i < target->window_count; ++i)
         target->window_order[i] = target->window_list[target->window_order[i]];
     if (matches->ambiguous.count) matches->result = TEMPLATE_AMBIGUOUS;
-    else if (matches->missing.count == target->window_count) matches->result = TEMPLATE_MISSING;
+    else if (matches->missing_mark || matches->missing.count == target->window_count) matches->result = TEMPLATE_MISSING;
     else if (!matches->missing.count && !matches->extra.count) matches->result = TEMPLATE_READY;
     else if (options.partial) matches->result = template_partial(target, matches->extra) ? TEMPLATE_READY : TEMPLATE_CAPACITY;
     else matches->result = matches->missing.count ? TEMPLATE_MISSING : TEMPLATE_EXTRA;
@@ -258,7 +554,7 @@ static void template_assign(NSArray *selectors, struct template_options options,
 static void template_preview(FILE *rsp, struct template_matches matches, const struct layout_history_image *target,
                              struct template_options options)
 {
-    NSString *modes[] = {@"strict", @"recent", @"nearest"};
+    NSString *modes[] = {@"strict", @"recent", @"nearest", @"smart"};
     id reasons[] = {[NSNull null], @"missing", @"ambiguous", @"extra", @"capacity"};
     bool applicable = matches.result == TEMPLATE_READY;
     NSMutableArray *windows = [NSMutableArray array];
@@ -338,18 +634,22 @@ static void layout_template_command(FILE *rsp, uint64_t sid, const char *name, s
         options.titles = [document[@"titles"] boolValue];
     }
     NSMutableArray *selectors = [NSMutableArray array];
-    struct layout_history_image target = {.sid=sid, .layout=current.layout,
+    struct layout_history_image target = {.sid=sid, .layout=current.layout, .strip=current.strip,
         .explicit_layout=current.explicit_layout, .layout_ownership=current.layout_ownership};
     memcpy(target.uuid, current.uuid, sizeof(target.uuid));
     memcpy(target.inventory, current.inventory, sizeof(target.inventory));
-    if (!template_decode_node(document[@"root"], options.titles, selectors, &target)) {
+    if (!template_decode_node(document[@"root"], options, selectors, &target)) {
         daemon_fail(rsp, "invalid template; no changes made.\n");
         return;
     }
     struct template_matches matches = {.slots = [NSMutableArray array], .missing = [NSMutableArray array],
         .ambiguous = [NSMutableArray array], .extra = [NSMutableArray array]};
     template_assign(selectors, options, view, &current, &target, &matches);
-    if (options.preview) {
+    if (matches.result == TEMPLATE_INVALID_PATTERN) {
+        daemon_fail(rsp, "invalid or too complex template title pattern; no changes made.\n");
+    } else if (matches.result == TEMPLATE_RESOURCE) {
+        daemon_fail(rsp, "could not allocate template matching storage; no changes made.\n");
+    } else if (options.preview) {
         template_preview(rsp, matches, &target, options);
     } else if (matches.result == TEMPLATE_CAPACITY) {
         daemon_fail(rsp, "extra windows exceed the final leaf's capacity; no changes made.\n");

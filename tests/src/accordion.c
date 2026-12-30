@@ -307,6 +307,26 @@ TEST_FUNC(accordion_swap_flush_defers_only_when_focus_notification_will_recomput
     TEST_CHECK(window_manager_defer_accordion_swap_flush(&stack, 10, 10, 11), false);
 })
 
+TEST_FUNC(scrolling_reveals_focus_and_preserves_overflow_stack,
+{
+    struct window_node root = { .window_count = 4, .window_list = { 1, 2, 3, 4 },
+                                .area = { .x = -1000, .w = 1000, .h = 700 } };
+    struct view view = { .root = &root, .layout = VIEW_SCROLLING, .tracks.limit = 3,
+                         .strip = { .widths = { 33, 67, 50 }, .mode = STRIP_OVERFLOW } };
+    TEST_OVERRIDE(g_window_manager.focused_window_id, 1U);
+    view_update_tracks(&view);
+    TEST_CHECK(root.window_area[0].x, -1000.0f);
+    TEST_CHECK(root.window_area[1].w, 670.0f);
+    g_window_manager.focused_window_id = 4;
+    view_update_tracks(&view);
+    TEST_CHECK(root.window_area[2].x, -750.0f);
+    TEST_CHECK(memcmp(&root.window_area[2], &root.window_area[3], sizeof(struct area)), 0);
+    view.strip.fit = 3;
+    view_update_tracks(&view);
+    TEST_CHECK(root.window_area[3].w, 1000.0f);
+    TEST_CHECK(root.window_area[3].x, -1000.0f);
+})
+
 TEST_FUNC(weighted_tracks_geometry_normalizes_present_weights_and_stacks_overflow,
 {
     struct window_node root = { .window_count = 4, .window_list = { 1, 2, 3, 4 } };

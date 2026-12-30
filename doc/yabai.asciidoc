@@ -129,13 +129,14 @@ Raw NUL bytes, malformed UTF-8, a BOM away from byte zero, UTF-16 or UTF-32 inpu
 
 For completion and validation, associate `yabai.jsonc` with `schema/yabai.schema.json` in your editor settings. See `schema/README.md` for examples and version-specific schemas. Do not add a `$schema` field to the file. Use *--check-config* for the full native checks.
 
-Version 1 accepts `version`, `config`, `display_preferences`, `displays`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. Only `version` is required. It must have the mathematical integer value 1, 2 or 3:
+Version 1 accepts `version`, `config`, `scrolling`, `display_preferences`, `displays`, `spaces` and `rules`. Version 2 accepts those fields plus `modes` and `active_mode`. Version 3 additionally accepts `keyboard`. Only `version` is required. It must have the mathematical integer value 1, 2 or 3:
 
 [source,json]
 ----
 {
   "version": 3,
   "config": {},
+  "scrolling": { "center": "on_overflow", "widths": [0.33, 0.5, 0.67, 1], "default_width": 0.5 },
   "display_preferences": { "desk": [{ "builtin": false }, { "main": true }] },
   "displays": [],
   "spaces": [],
@@ -185,7 +186,7 @@ Global settings
 
 `config` accepts every current `config` setting. Omitting a field leaves the built-in value at startup; a successful reload restores the built-in value before applying the new native fields.
 
-Boolean fields are `debug_output`, `mouse_follows_focus`, `manage`, `window_sublayer_auto`, `window_zoom_persist`, `direct_space_switch`, `skip_window_focus_animation`, `window_opacity`, `native_edge_resize` and `mouse_bsp_live_resize`.
+Boolean fields are `debug_output`, `mouse_follows_focus`, `focus_wrap`, `manage`, `window_sublayer_auto`, `window_zoom_persist`, `direct_space_switch`, `skip_window_focus_animation`, `window_opacity`, `native_edge_resize` and `mouse_bsp_live_resize`.
 
 Enum fields are:
 
@@ -201,7 +202,7 @@ Enum fields are:
 * `menubar_interface`: `menu`, `panel`, `auto`;
 * `menubar_style`: `automatic`, `compact`, `expanded`;
 * `menubar_space_filter`: `occupied`, `all`;
-* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`, `columns`, `rows`;
+* `layout`: `bsp`, `stack`, `float`, `accordion_horizontal`, `accordion_vertical`, `columns`, `rows`, `scrolling`;
 * `split_type`: `vertical`, `horizontal`, `auto`;
 * `auto_balance`: `off`, `on`, `x-axis`, `y-axis`;
 * `mouse_modifier`: `alt`, `shift`, `cmd`, `ctrl`, `fn`;
@@ -640,6 +641,9 @@ Global Settings
     If the value is 0.0, the menubar will no longer respond to mouse-events, effectively hiding the menubar permanently. +
     The menubar will automatically become fully opaque upon entering a native-fullscreen space, and adjusted down afterwards.
 
+*focus_wrap* ['<BOOL_SEL>']::
+    Default standalone directional focus commands and native focus_window actions to --boundary display --on-boundary wrap. Explicit options override the corresponding defaults. Default is 'off'.
+
 *mouse_follows_focus* ['<BOOL_SEL>']::
     When focusing a window, put the mouse at its center.
 
@@ -807,7 +811,7 @@ Global Settings
 Space Settings
 ^^^^^^^^^^^^^^
 
-*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows']::
+*layout* ['bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows|scrolling']::
     Set the layout of the selected space. `accordion_horizontal` arranges strips along the x-axis; `accordion_vertical` arranges them along the y-axis. `columns` tiles side by side; `rows` tiles top to bottom.
 
 *split_type* ['vertical|horizontal|auto']::
@@ -947,7 +951,22 @@ COMMAND
 *--toggle* 'padding|gap|mission-control|show-desktop'::
     Toggle space setting on or off for the selected space.
 
-*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows'::
+*--overview* ['<template-name>']::
+    Open the CLI schematic Space picker. Click a window or Space to focus, Shift-click to swap or move, Option-click a window to warp, or press Escape to cancel. Policy and optional Preview print reports in the terminal.
+
+*--scroll* '<setting>' ['<value>']::
+    On a scrolling Space use `center never|always|on_overflow`, `default PERCENT`, `width PERCENT`, `cycle` or `fit`. Overflow windows overlap at the display edges. The top-level JSONC `scrolling` object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime `app BUNDLE PERCENT` sets a daemon-wide app default. Opt-in `wheel on` reserves Control-Option scrolling globally; `wheel off` releases it.
+
+*--save-template* '<name>' [--titles]::
+    Save the current layout and selectors. Titles are opt-in.
+
+*--preview-template* '<name>' [--match strict|recent|nearest|smart] [--partial]::
+    Preview the selected Space without changing it. Smart matching honors marks and application identity, then ranks assignments by identifier, title, logical distance and recency.
+
+*--apply-template* '<name>' [--match strict|recent|nearest|smart] [--partial] [--if-sid '<id>']::
+    Restore a matching template. Smart mode refuses ambiguous assignments and missing required marks even with partial matching.
+
+*--layout* 'bsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows|scrolling'::
     Set the layout of the selected space.
 
 *--undo*::
@@ -997,6 +1016,12 @@ yabai -m window ['<WINDOW_SEL>'] '<COMMAND>'
 
 COMMAND
 ^^^^^^^
+
+*--hints* [focus|swap|warp|stack]::
+    Run the CLI picker. Type a visible label or press Escape. The initial window is the source for non-focus operations.
+
+*--focus* '<direction>' [--boundary space|display|all_displays] [--on-boundary stop|fail|wrap] [--include-floating on|off]::
+    Restrict directional focus or wrap at the edge. The same options work with --focus-robust. When options are present the command must end the message.
 
 *--focus* ['<WINDOW_SEL>']::
     Focus the given window. +
@@ -1405,6 +1430,12 @@ DATAFORMAT
 
 Signal
 ~~~~~~
+
+*yabai -m zones --set* '<JSON array>'::
+    Replace the daemon's Shift-drag map. Up to 16 zones each take a `rect` of four whole percentages (left, top, width, height) and one action: track number, stack or swap mark, display preference or float true. An empty array clears the map.
+
+*yabai -m subscribe --state* '<sections>'::
+    Stream a revision-zero inventory then remove/upsert deltas. Specify a comma-separated subset of windows, spaces and displays. Reconnect for a new snapshot on disconnect or a revision gap.
 
 *yabai -m subscribe* ['<event>' ...]::
     Stream newline-delimited JSON until interrupted. Omit filters for all signal types.

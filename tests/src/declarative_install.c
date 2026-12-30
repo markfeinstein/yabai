@@ -49,6 +49,7 @@ static int declarative_install_test_mutex_destroy_counting(pthread_mutex_t *mute
     X(ProcessSerialNumber, focused_window_psn) \
     X(uint32_t, last_window_id) \
     X(bool, enable_mff) \
+    X(bool, focus_wrap) \
     X(bool, disable_management) \
     X(bool, disable_window_sublayer_auto) \
     X(enum ffm_mode, configured_ffm_mode) \
@@ -148,6 +149,7 @@ static bool declarative_install_test_candidate_value_applied(
     switch (id) {
     case DECLARATIVE_CONFIG_DEBUG_OUTPUT: return bundle->verbose == value->boolean;
     case DECLARATIVE_CONFIG_MFF: return bundle->window_manager.enable_mff == value->boolean;
+    case DECLARATIVE_CONFIG_FOCUS_WRAP: return bundle->window_manager.focus_wrap == value->boolean;
     case DECLARATIVE_CONFIG_MANAGE: return bundle->window_manager.disable_management == !value->boolean;
     case DECLARATIVE_CONFIG_WINDOW_SUBLAYER_AUTO: return bundle->window_manager.disable_window_sublayer_auto == !value->boolean;
     case DECLARATIVE_CONFIG_FFM: return (int) bundle->window_manager.configured_ffm_mode == value->enumeration;

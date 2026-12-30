@@ -1007,6 +1007,7 @@ static struct {
     bool delay_readback;
     bool activation_succeeds;
     int raises, activations;
+    uint32_t last_raised;
 } robust_test;
 
 static struct window *robust_observe(struct window_manager *wm)
@@ -1028,6 +1029,7 @@ static CFArrayRef robust_no_topology(int cid) { return NULL; }
 static void robust_raise(ProcessSerialNumber *psn, uint32_t wid, AXUIElementRef ref)
 {
     ++robust_test.raises;
+    robust_test.last_raised = wid;
     if (robust_test.raise_winner && robust_test.raise_winner->id == wid) {
         if (robust_test.delay_readback) robust_test.delayed = robust_test.raise_winner;
         else robust_test.observed = robust_test.raise_winner;
@@ -1068,34 +1070,301 @@ TEST_FUNC(hotkey_robust_focus_verifies_managed_geometric_and_activation_results,
     robust_test.observed = &origin;
     robust_test.delay_readback = true;
     robust_test.managed = robust_test.raise_winner = &managed;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    const struct hotkey_focus_policy policy = { .robust = true };
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
     TEST_CHECK(robust_test.activations, 0);
     TEST_CHECK(space_window_inventory_test.candidate_calls, 0);
     robust_test.observed = &origin;
     robust_test.delay_readback = false;
     robust_test.raise_winner = &candidate;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
     TEST_CHECK(robust_test.observed, &candidate);
     TEST_CHECK(robust_test.raises, 3);
     TEST_CHECK(robust_test.activations, 0);
     robust_test.observed = &origin;
     robust_test.managed = robust_test.raise_winner = NULL;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), false);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), false);
     TEST_CHECK(robust_test.activations, 1);
     robust_test.delay_readback = true;
     robust_test.activation_succeeds = true;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
     TEST_CHECK(robust_test.observed, &candidate);
     TEST_CHECK(robust_test.activations, 2);
     robust_test.observed = &origin;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_WEST), true);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_WEST, policy), true);
     TEST_CHECK(robust_test.activations, 2);
     candidate.id_ptr = NULL;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_EAST), true);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
     TEST_CHECK(robust_test.activations, 2);
     TEST_CHECK(hotkey_focus_pending, 0U);
     space_window_inventory_test.snapshot_available = false;
-    TEST_CHECK(hotkey_robust_focus_window_direction(HOTKEY_DIRECTION_WEST), false);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_WEST, policy), false);
+    CFRelease(candidates);
+    space_window_inventory_test_end(&fixture);
+)
+
+static uint32_t hotkey_focus_test_window_display(uint32_t wid)
+{
+    return wid == 3 || wid == 4 ? 12 : 11;
+}
+
+static uint32_t hotkey_focus_test_space_display(uint64_t sid)
+{
+    return sid == 501 ? 12 : sid == 502 ? 11 : 0;
+}
+
+static uint64_t hotkey_focus_test_visible_spaces[] = {502, 501};
+
+static uint64_t hotkey_focus_test_display_space(uint32_t display)
+{
+    return display == 11 || display == 12 ? hotkey_focus_test_visible_spaces[display - 11] : 0;
+}
+
+static uint64_t *hotkey_focus_test_window_spaces(uint32_t wid, int *count, bool *available)
+{
+    static uint64_t spaces[] = {501};
+    *count = wid == 1 ? 1 : 0;
+    *available = true;
+    return spaces;
+}
+
+static uint64_t *hotkey_focus_test_sticky_spaces(uint32_t wid, int *count, bool *available)
+{
+    static uint64_t spaces[] = {501, 502};
+    *count = wid == 1 ? (int)array_count(spaces) : 0;
+    *available = true;
+    return spaces;
+}
+
+static uint32_t *hotkey_focus_test_active(int *count)
+{
+    static uint32_t ids[] = {11, 12};
+    *count = 2;
+    return ids;
+}
+
+static CFArrayRef hotkey_focus_test_omitted_display(int cid)
+{
+    return (CFArrayRef)[@[@{@"Current Space": @{@"id64": @501}}] retain];
+}
+
+static CFArrayRef hotkey_focus_test_topology(int cid)
+{
+    return (CFArrayRef)[@[@{@"Current Space": @{@"id64": @501}}, @{@"Current Space": @{@"id64": @502}}] retain];
+}
+
+static CFArrayRef hotkey_focus_test_install_windows(struct window *windows, struct window_server_window_record *records,
+                                                    int count)
+{
+    for (int i = 0; i < count; ++i) {
+        windows[i].id_ptr = &windows[i].id;
+        table_add(&g_window_manager.window, &windows[i].id, &windows[i]);
+        records[i] = (struct window_server_window_record) {
+            .id = windows[i].id, .valid_fields = WINDOW_SERVER_WINDOW_FIELD_BASE
+        };
+    }
+    space_window_inventory_set_snapshot(records, count);
+    CFArrayRef candidates = space_window_inventory_candidates(records, count);
+    space_window_inventory_test.candidate_result = candidates;
+    return candidates;
+}
+
+TEST_FUNC(hotkey_focus_policy_scopes_inventory_and_filters_managed_windows,
+    TEST_OVERRIDE(hotkey_focused_window, robust_observe);
+    TEST_OVERRIDE(hotkey_managed_neighbor, robust_neighbor);
+    TEST_OVERRIDE(hotkey_focus_active_displays, hotkey_focus_test_active);
+    TEST_OVERRIDE(hotkey_copy_topology, hotkey_focus_test_topology);
+    TEST_OVERRIDE(hotkey_focus_window_display, hotkey_focus_test_window_display);
+    TEST_OVERRIDE(hotkey_focus_space_display, hotkey_focus_test_space_display);
+    TEST_OVERRIDE(hotkey_focus_display_space, hotkey_focus_test_display_space);
+    TEST_OVERRIDE(hotkey_focus_window_spaces, hotkey_focus_test_window_spaces);
+    TEST_OVERRIDE(hotkey_raise, robust_raise);
+    TEST_SAVE(robust_test);
+    memset(&robust_test, 0, sizeof(robust_test));
+    struct space_window_inventory_test_fixture fixture;
+    space_window_inventory_test_begin(&fixture);
+    TEST_SAVE(g_window_manager.managed_window);
+    table_init(&g_window_manager.managed_window, 64, hash_wm, compare_wm);
+    struct application app = {0};
+    struct window windows[] = {
+        {.id = 1, .application = &app, .frame = CGRectMake(100, 100, 20, 20)},
+        {.id = 2, .application = &app, .frame = CGRectMake(150, 100, 20, 20), .flags = WINDOW_FLOAT},
+        {.id = 3, .application = &app, .frame = CGRectMake(110, 100, 20, 20)},
+        {.id = 4, .application = &app, .frame = CGRectMake(130, 100, 20, 20)},
+        {.id = 5, .application = &app, .frame = CGRectMake(200, 100, 20, 20)},
+    };
+    struct view view = { .sid = 501 };
+    table_add(&g_window_manager.managed_window, &windows[3].id, &view);
+    table_add(&g_window_manager.managed_window, &windows[4].id, &view);
+    struct window_server_window_record records[array_count(windows)];
+    CFArrayRef candidates = hotkey_focus_test_install_windows(windows, records, (int)array_count(windows));
+    robust_test.observed = &windows[4]; // An explicit CLI origin is independent of current focus.
+    struct hotkey_focus_policy policy = {
+        .boundary = HOTKEY_FOCUS_BOUNDARY_SPACE, .include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE
+    };
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(space_window_inventory_test.candidate_space_count, 1);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], 501U);
+    TEST_CHECK(robust_test.last_raised, 3U);
+
+    policy.boundary = HOTKEY_FOCUS_BOUNDARY_DISPLAY;
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], 502U);
+    TEST_CHECK(robust_test.last_raised, 2U);
+    policy.include_floating = HOTKEY_FOCUS_FLOATING_EXCLUDE;
+    robust_test.managed = &windows[3]; // Even the native preference cannot escape the display.
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(robust_test.last_raised, 5U);
+
+    policy.boundary = HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS;
+    robust_test.managed = NULL;
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(space_window_inventory_test.candidate_space_count, 2);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], 501U);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[1], 502U);
+    TEST_CHECK(robust_test.last_raised, 4U);
+    policy.include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE;
+    robust_test.managed = &windows[4]; // The native preference wins over a closer floating or unmanaged window.
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(robust_test.last_raised, 5U);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 5);
+
+    const struct hotkey_focus_policy legacy = {0};
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, legacy), true);
+    robust_test.managed = NULL;
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, legacy), false);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 5);
+    hotkey_copy_topology = hotkey_focus_test_omitted_display;
+    policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_WRAP;
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), false);
+    TEST_CHECK(robust_test.raises, 6);
+    TEST_OVERRIDE(hotkey_copy_topology, robust_no_topology);
+    policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_STOP;
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), false);
+    TEST_CHECK(robust_test.raises, 6);
+
+    policy.boundary = HOTKEY_FOCUS_BOUNDARY_SPACE;
+    TEST_OVERRIDE(hotkey_focus_test_visible_spaces[1], 503U);
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(space_window_inventory_test.candidate_calls, 5); // The origin's Space is hidden.
+    TEST_CHECK(robust_test.raises, 6);
+    TEST_OVERRIDE(hotkey_focus_window_spaces, hotkey_focus_test_sticky_spaces);
+    TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], 502U);
+    TEST_CHECK(robust_test.raises, 7);
+
+    FILE *response = tmpfile();
+    TEST_CHECK(response != NULL, true);
+    if (response) {
+        char enable[] = "focus_wrap\0on\0", disable[] = "focus_wrap\0off\0";
+        handle_domain_config(response, message_test_token("config"), enable);
+        TEST_CHECK(ftell(response), 0L);
+        hotkey_copy_topology = hotkey_focus_test_topology;
+        robust_test.last_raised = 0;
+        TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_WEST, legacy), true);
+        TEST_CHECK(robust_test.last_raised, 5U);
+        robust_test.observed = &windows[0];
+        robust_test.last_raised = 0;
+        char west[] = "--focus\0west\0", stop[] = "--focus\0west\0--on-boundary\0stop\0";
+        handle_domain_window(response, message_test_token("window"), stop);
+        TEST_CHECK(robust_test.last_raised, 0U);
+        handle_domain_window(response, message_test_token("window"), west);
+        TEST_CHECK(robust_test.last_raised, 5U);
+        TEST_CHECK(ftell(response), 0L);
+        robust_test.last_raised = 0;
+        char chain[] = "--focus-robust\0west\0--focus-robust\0west\0";
+        handle_domain_window(response, message_test_token("window"), chain);
+        TEST_CHECK(robust_test.last_raised, 0U);
+        TEST_CHECK(ftell(response), 0L);
+        char trailing[] = "--focus-robust\0west\0--focus\0west\0";
+        handle_domain_window(response, message_test_token("window"), trailing);
+        TEST_CHECK(robust_test.last_raised, 0U);
+        handle_domain_config(response, message_test_token("config"), disable);
+        TEST_CHECK(hotkey_focus_window_in_direction(&windows[0], HOTKEY_DIRECTION_WEST, legacy), false);
+        fclose(response);
+    }
+
+    CFRelease(candidates);
+    table_free(&g_window_manager.managed_window);
+    space_window_inventory_test_end(&fixture);
+)
+
+TEST_FUNC(hotkey_focus_policy_wrap_stop_fail_and_incomplete_search,
+    TEST_OVERRIDE(hotkey_focused_window, robust_observe);
+    TEST_OVERRIDE(hotkey_managed_neighbor, robust_neighbor);
+    TEST_OVERRIDE(hotkey_focus_active_displays, hotkey_focus_test_active);
+    TEST_OVERRIDE(hotkey_copy_topology, hotkey_focus_test_topology);
+    TEST_OVERRIDE(hotkey_focus_space_display, hotkey_focus_test_space_display);
+    TEST_OVERRIDE(hotkey_focus_display_space, hotkey_focus_test_display_space);
+    TEST_OVERRIDE(hotkey_focus_window_spaces, hotkey_focus_test_window_spaces);
+    TEST_OVERRIDE(hotkey_raise, robust_raise);
+    TEST_OVERRIDE(hotkey_activate, robust_activate);
+    TEST_SAVE(robust_test);
+    memset(&robust_test, 0, sizeof(robust_test));
+    struct space_window_inventory_test_fixture fixture;
+    space_window_inventory_test_begin(&fixture);
+    struct application app = {0}, hidden = { .is_hidden = true };
+    struct window windows[] = {
+        {.id = 1, .application = &app, .frame = CGRectMake(100, 100, 20, 20)},
+        {.id = 3, .application = &app, .frame = CGRectMake(0, 106, 20, 20)},
+        {.id = 2, .application = &app, .frame = CGRectMake(0, 94, 20, 20)},
+        {.id = 4, .application = &app, .frame = CGRectMake(70, 100, 20, 20)},
+        {.id = 5, .application = &app, .frame = CGRectMake(0, 84, 20, 20)},
+        {.id = 6, .application = &app, .frame = CGRectMake(-100, 100, 20, 20), .flags = WINDOW_ORDERED_OUT},
+        {.id = 7, .application = &app, .frame = CGRectMake(150, 100, 20, 20), .flags = WINDOW_MINIMIZE},
+        {.id = 8, .application = &hidden, .frame = CGRectMake(130, 100, 20, 20)},
+    };
+    struct window_server_window_record records[array_count(windows)];
+    CFArrayRef candidates = hotkey_focus_test_install_windows(windows, records, (int)array_count(windows));
+    robust_test.observed = &windows[0];
+    struct hotkey_focus_policy policy = {
+        .on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_WRAP, .include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE
+    };
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(robust_test.last_raised, 2U); // Opposite extreme, then closest perpendicular distance, then lowest ID.
+    TEST_CHECK(space_window_inventory_test.candidate_space_count, 1);
+    TEST_CHECK(space_window_inventory_test.candidate_spaces[0], 501U);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_WEST, policy), true);
+    TEST_CHECK(robust_test.last_raised, 4U); // Forward beats wrap.
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_NORTH, policy), true);
+    TEST_CHECK(robust_test.last_raised, 2U);
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_SOUTH, policy), true);
+    TEST_CHECK(robust_test.last_raised, 3U);
+
+    struct hotkey_action actions[] = {
+        { .type = HOTKEY_ACTION_FOCUS_WINDOW, .data.focus_window = {
+            .direction = HOTKEY_DIRECTION_EAST, .on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_FAIL,
+            .include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE } },
+        { .type = HOTKEY_ACTION_FOCUS_WINDOW, .data.focus_window = {
+            .direction = HOTKEY_DIRECTION_WEST, .include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE } }
+    };
+    TEST_CHECK(hotkey_action_execute_sequence(actions, 2), false);
+    TEST_CHECK(robust_test.raises, 4);
+    actions[0].data.focus_window.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_STOP;
+    TEST_CHECK(hotkey_action_execute_sequence(actions, 2), true);
+    TEST_CHECK(robust_test.raises, 5);
+    TEST_CHECK(robust_test.last_raised, 4U);
+
+    policy.robust = true;
+    policy.include_floating = HOTKEY_FOCUS_FLOATING_DEFAULT;
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_WEST, policy), false);
+    TEST_CHECK(space_window_inventory_test.candidate_space_count, 2);
+    TEST_CHECK(robust_test.raises, 6); // An unconfirmed focus must not trigger wrapping.
+    TEST_CHECK(robust_test.activations, 1);
+    robust_test.activation_succeeds = true;
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(robust_test.observed, &windows[2]);
+    TEST_CHECK(robust_test.raises, 7);
+    TEST_CHECK(robust_test.activations, 2);
+
+    CFArrayRef only_origin = hotkey_focus_test_install_windows(windows, records, 1);
+    robust_test.observed = &windows[0];
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), true);
+    TEST_CHECK(robust_test.raises, 7);
+    space_window_inventory_test.snapshot_available = false;
+    TEST_CHECK(hotkey_focus_window_in_direction(NULL, HOTKEY_DIRECTION_EAST, policy), false);
+    TEST_CHECK(robust_test.raises, 7);
+    CFRelease(only_origin);
     CFRelease(candidates);
     space_window_inventory_test_end(&fixture);
 )

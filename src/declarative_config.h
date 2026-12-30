@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "hotkey.h"
+#include "scroll_strip.h"
 
 #define DECLARATIVE_CONFIG_MAX_FILE_SIZE (1024u * 1024u)
 #define DECLARATIVE_CONFIG_MAX_DEPTH 64u
@@ -26,6 +27,7 @@
 #define CONFIG_SETTING_LIST(X) \
     X(DEBUG_OUTPUT,          COMMAND_CONFIG_DEBUG_OUTPUT,          "debug_output",                BOOL,       GLOBAL, BOOL,             DEBUG_OUTPUT) \
     X(MFF,                   COMMAND_CONFIG_MFF,                   "mouse_follows_focus",         BOOL,       GLOBAL, BOOL,             MFF) \
+    X(FOCUS_WRAP,            COMMAND_CONFIG_FOCUS_WRAP,            "focus_wrap",                  BOOL,       GLOBAL, BOOL,             FOCUS_WRAP) \
     X(MANAGE,                COMMAND_CONFIG_MANAGE,                "manage",                      BOOL,       GLOBAL, BOOL,             MANAGE) \
     X(WINDOW_SUBLAYER_AUTO,  COMMAND_CONFIG_WINDOW_SUBLAYER_AUTO,  "window_sublayer_auto",        BOOL,       GLOBAL, BOOL,             WINDOW_SUBLAYER_AUTO) \
     X(FFM,                   COMMAND_CONFIG_FFM,                   "focus_follows_mouse",         ENUM,       GLOBAL, FFM,              FFM) \
@@ -159,7 +161,7 @@ struct display_preference {
     struct declarative_display_policy *choices;
 };
 struct declarative_rule_model { char display_preference[64]; char *label; bool one_shot; bool matcher_present[5]; struct declarative_matcher matchers[5]; bool display_present, space_present, follow_present, follow; int display_index, space_index; char *space_uuid; bool space_by_last; bool grid_present; unsigned grid[6]; bool opacity_present; float opacity; bool manage_present, manage, sticky_present, sticky, mff_present, mff, layer_present; int layer; bool fullscreen_present, fullscreen; char *scratchpad; };
-struct declarative_config_model { struct display_preference *preferences; size_t preference_count; int version; struct declarative_value config[DECLARATIVE_CONFIG_COUNT]; struct declarative_display_policy *displays; size_t display_count; struct declarative_space_policy *spaces; size_t space_count; struct declarative_mode_model *modes; size_t mode_count; char *active_mode; struct declarative_rule_model *rules; size_t rule_count; struct hotkey_config_model keyboard; size_t allocated_bytes; void (*allocator_free)(void *); };
+struct declarative_config_model { struct strip_defaults scrolling; struct display_preference *preferences; size_t preference_count; int version; struct declarative_value config[DECLARATIVE_CONFIG_COUNT]; struct declarative_display_policy *displays; size_t display_count; struct declarative_space_policy *spaces; size_t space_count; struct declarative_mode_model *modes; size_t mode_count; char *active_mode; struct declarative_rule_model *rules; size_t rule_count; struct hotkey_config_model keyboard; size_t allocated_bytes; void (*allocator_free)(void *); };
 
 enum declarative_file_result { DECLARATIVE_FILE_OK, DECLARATIVE_FILE_ABSENT, DECLARATIVE_FILE_ERROR };
 bool declarative_config_validate_path(const char *path, struct declarative_error *error);

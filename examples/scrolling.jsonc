@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "config": { "layout": "scrolling", "window_gap": 10 },
+  "scrolling": {
+    "center": "on_overflow",
+    "widths": [0.333, 0.5, 0.667, 1.0],
+    "default_width": 0.5
+  }
+}

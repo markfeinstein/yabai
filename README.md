@@ -87,9 +87,18 @@ Open [the workspace editor](examples/workspace/index.html) locally. Import a [re
 
 Export uses synthetic marks (`slot-42` for window 42), not app identities. Assign the corresponding marks to your intended windows using `yabai -m window 42 --mark slot-42` (this replaces any previous mark). Save the download under a new name such as `edited.json` in `~/Library/Application Support/yabai/templates/`, then use `yabai -m space --preview-template edited` before [applying](doc/workspace_tools.md). The editor never executes commands.
 
-### Preview scrolling layouts
+### Navigate and rearrange windows
 
-Open the [scrolling lab](examples/scrolling/README.md) locally to try focus-following scrolling, width presets and stacks on a simulated display. It doesn't move real windows. Scrolling is a prototype, not a daemon layout setting.
+- [Keyboard hints](doc/window_picker.md): `yabai -m window --hints swap` selects a swap target by label.
+- [Focus boundaries](doc/native_hotkeys.md#directional-focus-and-boundaries): `yabai -m window --focus east --boundary display --on-boundary wrap` stays on one display.
+- [Workspace overview](doc/workspace_overview.md): `yabai -m space --overview` opens a live schematic without screenshots.
+- [Drop zones](doc/drop_zones.md): hold Shift during a drag to use a configured region.
+- [Smart restore](doc/workspace_tools.md): `yabai -m space --preview-template desk --match smart` checks identities before ranking candidates.
+- [Native state feed](doc/workspace_trace.md#live-state-feed): `yabai -m subscribe --state windows,spaces` streams inventory changes.
+
+### Scrolling layouts
+
+Open the [scrolling lab](examples/scrolling/README.md) locally to try focus-following scrolling, width presets and stacks on a simulated display. It doesn't move real windows. The [daemon layout](doc/scrolling.md) is separate: `yabai -m space --layout scrolling` keeps overflow windows parked at the edges of a native Space. See [example settings](examples/scrolling.jsonc).
 
 ## Building from Source
 

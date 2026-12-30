@@ -178,7 +178,10 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
         return strcmp(a->data.mark, b->data.mark) == 0;
     case HOTKEY_ACTION_FOCUS_WINDOW:
         return a->data.focus_window.direction == b->data.focus_window.direction &&
-               a->data.focus_window.robust == b->data.focus_window.robust;
+               a->data.focus_window.robust == b->data.focus_window.robust &&
+               a->data.focus_window.boundary == b->data.focus_window.boundary &&
+               a->data.focus_window.on_boundary == b->data.focus_window.on_boundary &&
+               a->data.focus_window.include_floating == b->data.focus_window.include_floating;
     case HOTKEY_ACTION_WARP_WINDOW:
         return a->data.warp_window.direction == b->data.warp_window.direction;
     case HOTKEY_ACTION_RESIZE_WINDOW:
@@ -287,7 +290,7 @@ static void declarative_reload_summary_append(struct declarative_reload_summary 
     *length += (size_t) written < available ? (size_t) written : available - 1;
 }
 
-#define RELOAD_CHANGE_LIMIT (DECLARATIVE_CONFIG_COUNT + 8)
+#define RELOAD_CHANGE_LIMIT (DECLARATIVE_CONFIG_COUNT + 9)
 static size_t reload_changes(const struct declarative_config_model *previous,
                              const struct declarative_config_model *current, const char **changes)
 {
@@ -308,6 +311,7 @@ static size_t reload_changes(const struct declarative_config_model *previous,
     if (!declarative_reload_rules_equal(previous, current)) changes[count++] = "rules";
     if (!declarative_reload_hotkeys_equal(&previous->keyboard, &current->keyboard)) changes[count++] = "hotkeys";
 
+    if (memcmp(&previous->scrolling, &current->scrolling, sizeof(current->scrolling))) changes[count++] = "scrolling";
     if (!reload_preferences_equal(previous, current)) changes[count++] = "display_preferences";
     return count;
 }

@@ -117,7 +117,10 @@ static void space_manager_query_serialize_space_list(FILE *rsp, uint64_t *space_
     bool first = true;
     for (int i = 0; i < space_count; ++i) {
         struct view *view = space_manager_query_view(&g_space_manager, space_list[i]);
-        if (!view) continue;
+        if (!view) {
+            workspace_capture_incomplete();
+            continue;
+        }
 
         if (!first) fprintf(rsp, ",");
         view_serialize_with_context(rsp, view, flags, &context);

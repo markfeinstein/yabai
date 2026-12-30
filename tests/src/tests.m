@@ -353,6 +353,7 @@ TEST_REGISTER(menu_bar_model_exact_effective_equality_and_focus_only_changes)
 #include "menu_bar_manager.c"
 #include "snapshot_reuse.c"
 #include "message.c"
+#include "layout_template_smart.c"
 #include "declarative_config.c"
 #include "hotkey_config.c"
 #include "hotkey.c"

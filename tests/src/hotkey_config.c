@@ -217,6 +217,52 @@ TEST_FUNC(hotkey_config_and_inspector_round_trip_weighted_track_layouts,
     }
 })
 
+TEST_FUNC(hotkey_focus_policy_config_and_inspector_preserve_optional_fields,
+{
+    const char json[] = "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":15,\"cases\":["
+        "{\"disposition\":\"consume\",\"action\":["
+        "{\"type\":\"focus_window\",\"direction\":\"west\",\"robust\":true,"
+        "\"boundary\":\"space\",\"on_boundary\":\"wrap\",\"include_floating\":false},"
+        "{\"type\":\"focus_window\",\"direction\":\"east\","
+        "\"boundary\":\"display\",\"on_boundary\":\"stop\",\"include_floating\":true},"
+        "{\"type\":\"focus_window\",\"direction\":\"north\","
+        "\"boundary\":\"all_displays\",\"on_boundary\":\"fail\"},"
+        "{\"type\":\"focus_window\",\"direction\":\"south\"}]}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "focus.jsonc", &model, &error), true);
+    if (model) {
+        const struct hotkey_action *actions = model->keyboard.bindings[0].cases[0].actions;
+        NSDictionary *space = hotkey_inspector_action(&actions[0]);
+        NSDictionary *display = hotkey_inspector_action(&actions[1]);
+        NSDictionary *all = hotkey_inspector_action(&actions[2]);
+        NSDictionary *legacy = hotkey_inspector_action(&actions[3]);
+        TEST_CHECK([space[@"boundary"] isEqual:@"space"], true);
+        TEST_CHECK([space[@"on_boundary"] isEqual:@"wrap"], true);
+        TEST_CHECK([space[@"include_floating"] isEqual:@NO], true);
+        TEST_CHECK([display[@"boundary"] isEqual:@"display"], true);
+        TEST_CHECK([display[@"on_boundary"] isEqual:@"stop"], true);
+        TEST_CHECK([display[@"include_floating"] isEqual:@YES], true);
+        TEST_CHECK([all[@"boundary"] isEqual:@"all_displays"], true);
+        TEST_CHECK([all[@"on_boundary"] isEqual:@"fail"], true);
+        TEST_CHECK(all[@"include_floating"] == nil, true);
+        TEST_CHECK(legacy[@"boundary"] == nil, true);
+        TEST_CHECK(legacy[@"on_boundary"] == nil, true);
+        TEST_CHECK(legacy[@"include_floating"] == nil, true);
+        struct hotkey_action changed = actions[0];
+        TEST_CHECK(declarative_reload_action_equal(&actions[0], &changed), true);
+        changed.data.focus_window.boundary = HOTKEY_FOCUS_BOUNDARY_DISPLAY;
+        TEST_CHECK(declarative_reload_action_equal(&actions[0], &changed), false);
+        changed = actions[0];
+        changed.data.focus_window.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_FAIL;
+        TEST_CHECK(declarative_reload_action_equal(&actions[0], &changed), false);
+        changed = actions[0];
+        changed.data.focus_window.include_floating = HOTKEY_FOCUS_FLOATING_DEFAULT;
+        TEST_CHECK(declarative_reload_action_equal(&actions[0], &changed), false);
+        declarative_config_destroy(model);
+    }
+})
+
 TEST_FUNC(hotkey_config_parses_all_native_action_primitives,
 {
     const char json[] =

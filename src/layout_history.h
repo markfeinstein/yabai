@@ -32,6 +32,7 @@ struct layout_history_image
     uint64_t sid;
     char uuid[LAYOUT_HISTORY_UUID_CAPACITY];
     enum view_type layout;
+    struct strip_settings strip;
     bool explicit_layout;
     bool single_window_zoom;
     struct declarative_runtime_cell layout_ownership;

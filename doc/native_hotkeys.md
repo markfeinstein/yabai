@@ -206,7 +206,7 @@ Supported primitives and workflows are:
 
 | Type | Fields | Behavior |
 | --- | --- | --- |
-| `focus_window` | `direction`, optional `robust` | Directional focus; robust mode adds geometric fallback across every visible display and native app activation. |
+| `focus_window` | `direction`, optional `robust`, `boundary`, `on_boundary`, `include_floating` | Directional focus, with optional search scope, edge behavior, and floating windows. |
 | `warp_window` | `direction` | Warp the focused managed window. |
 | `resize_window` | `handle`, `dx`, `dy` | Relative edge/corner resize. |
 | `change_window_ratio` | `delta` | Relative BSP ratio change. |
@@ -325,10 +325,49 @@ keymap and releases pending-launch state even when macOS reports an error.
 Use `"repeat": false` for app toggles or window creation to avoid repeated
 requests when a key is held.
 
-### Robust focus
+### Directional focus and boundaries
 
-Robust focus first uses normal managed-window directional focus and verifies a
-match with the target window ID. If that fails, it examines visible, non-minimized
+The CLI accepts the same policies after `window [selector] --focus` or `--focus-robust` and a direction. For example: `yabai -m window --focus east --boundary display --on-boundary wrap --include-floating off`. Each option is optional and may occur once. Use `on` or `off` for floating windows. A policy-bearing command must end the message.
+
+With none of the three boundary options set, `focus_window` keeps its original
+behavior: ordinary focus uses the managed neighbor and fails if there is none;
+`"robust": true` adds a geometric fallback across visible displays and treats a
+complete search with no neighbor as a successful no-op.
+
+```jsonc
+"action": { "type": "focus_window", "direction": "east",
+            "boundary": "display", "on_boundary": "wrap", "include_floating": false }
+```
+
+The optional fields are independent:
+
+- `boundary` scopes the search to the origin window's Space (`space`), the
+  current Space and physical display of the origin (`display`), or each
+  display's current Space (`all_displays`). Directional focus does not switch
+  to a hidden Space. With a policy option set, the default scope is `space`
+  for ordinary focus and `all_displays` for robust focus.
+- `on_boundary` is `stop` (successful no-op), `fail` (stop the action
+  sequence), or `wrap` (focus the opposite edge of the same scope). `wrap`
+  also succeeds without moving if there is no other eligible window. The
+  default is `fail` for ordinary focus and `stop` for robust focus.
+- `include_floating` accepts `true` or `false`. `false` restricts the search
+  to managed windows. `true` also allows floating and other tracked unmanaged
+  windows. The default is `false` for ordinary focus and `true` for robust focus.
+
+A policy search prefers the managed neighbor if it passes the scope and window
+filters. Otherwise it looks for a window in the requested half-plane, ranking
+by the distance along the requested axis, then perpendicular distance, then
+window ID. At the edge, `wrap` picks the window farthest in the opposite
+direction, then uses the same perpendicular and ID tie-breaks. Hidden, minimized,
+ordered-out, and invalid windows are not candidates. Missing scope or inventory
+information is a failure, not an edge; a failed focus does not cause a wrap.
+`--list` and `--explain` show these fields when supplied in the keymap.
+
+#### Robust focus
+
+Without explicit policy options, robust focus first uses normal managed-window
+directional focus and verifies a match with the target window ID. If that fails,
+it examines visible, non-minimized
 windows on each display's current Space, calculates centers, filters to the requested
 half-plane, and chooses the lexicographic minimum of:
 
@@ -336,8 +375,9 @@ half-plane, and chooses the lexicographic minimum of:
 2. secondary-axis distance;
 3. total squared distance.
 
-It focuses that window directly and verifies the result. If the target still
-does not own focus, yabai activates its `NSRunningApplication` and checks the ID again.
+With or without explicit policy options, robust focus raises the selected
+window and verifies the result. If the target still does not own focus, yabai
+activates its `NSRunningApplication` and checks the ID again.
 If a focus request hasn't settled on the first read, the action worker waits up
 to 12 ms for a matching Accessibility notification and checks the ID again.
 An unconfirmed attempt fails the sequence; a complete search with no neighbor is a no-op.

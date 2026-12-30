@@ -128,7 +128,8 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
         [HOTKEY_SPACE_LAYOUT_BSP] = @"bsp", [HOTKEY_SPACE_LAYOUT_STACK] = @"stack",
         [HOTKEY_SPACE_LAYOUT_FLOAT] = @"float", [HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL] = @"accordion_horizontal",
         [HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL] = @"accordion_vertical",
-        [HOTKEY_SPACE_LAYOUT_COLUMNS] = @"columns", [HOTKEY_SPACE_LAYOUT_ROWS] = @"rows"
+        [HOTKEY_SPACE_LAYOUT_COLUMNS] = @"columns", [HOTKEY_SPACE_LAYOUT_ROWS] = @"rows",
+        [HOTKEY_SPACE_LAYOUT_SCROLLING] = @"scrolling"
     };
     switch (action->type) {
     case HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE: {
@@ -136,9 +137,19 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
     }
     case HOTKEY_ACTION_FOCUS_MARK:
         return @{@"type": @"focus_mark", @"mark": @(action->data.mark)};
-    case HOTKEY_ACTION_FOCUS_WINDOW:
-        return @{@"type": @"focus_window", @"direction": directions[action->data.focus_window.direction],
-                 @"robust": @(action->data.focus_window.robust)};
+    case HOTKEY_ACTION_FOCUS_WINDOW: {
+        NSMutableDictionary *result = [@{@"type": @"focus_window",
+            @"direction": directions[action->data.focus_window.direction],
+            @"robust": @(action->data.focus_window.robust)} mutableCopy];
+        const char *boundary = hotkey_focus_boundary_name(action->data.focus_window.boundary);
+        const char *on_boundary = hotkey_focus_on_boundary_name(action->data.focus_window.on_boundary);
+        if (boundary) result[@"boundary"] = @(boundary);
+        if (on_boundary) result[@"on_boundary"] = @(on_boundary);
+        if (action->data.focus_window.include_floating != HOTKEY_FOCUS_FLOATING_DEFAULT) {
+            result[@"include_floating"] = @((BOOL)(action->data.focus_window.include_floating == HOTKEY_FOCUS_FLOATING_INCLUDE));
+        }
+        return [result autorelease];
+    }
     case HOTKEY_ACTION_WARP_WINDOW:
         return @{@"type": @"warp_window", @"direction": directions[action->data.warp_window.direction]};
     case HOTKEY_ACTION_RESIZE_WINDOW:

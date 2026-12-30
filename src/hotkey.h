@@ -57,6 +57,60 @@ enum hotkey_direction
     HOTKEY_DIRECTION_EAST
 };
 
+enum hotkey_focus_boundary
+{
+    HOTKEY_FOCUS_BOUNDARY_DEFAULT,
+    HOTKEY_FOCUS_BOUNDARY_SPACE,
+    HOTKEY_FOCUS_BOUNDARY_DISPLAY,
+    HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS
+};
+
+enum hotkey_focus_on_boundary
+{
+    HOTKEY_FOCUS_ON_BOUNDARY_DEFAULT,
+    HOTKEY_FOCUS_ON_BOUNDARY_STOP,
+    HOTKEY_FOCUS_ON_BOUNDARY_FAIL,
+    HOTKEY_FOCUS_ON_BOUNDARY_WRAP
+};
+
+enum hotkey_focus_floating
+{
+    HOTKEY_FOCUS_FLOATING_DEFAULT,
+    HOTKEY_FOCUS_FLOATING_EXCLUDE,
+    HOTKEY_FOCUS_FLOATING_INCLUDE
+};
+
+struct hotkey_focus_policy
+{
+    enum hotkey_focus_boundary boundary;
+    enum hotkey_focus_on_boundary on_boundary;
+    enum hotkey_focus_floating include_floating;
+    bool robust;
+    bool chained;
+};
+
+static inline const char *hotkey_focus_boundary_name(enum hotkey_focus_boundary boundary)
+{
+    switch (boundary) {
+    case HOTKEY_FOCUS_BOUNDARY_DEFAULT: break;
+    case HOTKEY_FOCUS_BOUNDARY_SPACE: return "space";
+    case HOTKEY_FOCUS_BOUNDARY_DISPLAY: return "display";
+    case HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS: return "all_displays";
+    }
+    return NULL;
+}
+
+static inline const char *hotkey_focus_on_boundary_name(enum hotkey_focus_on_boundary on_boundary)
+{
+    switch (on_boundary) {
+    case HOTKEY_FOCUS_ON_BOUNDARY_DEFAULT: break;
+    case HOTKEY_FOCUS_ON_BOUNDARY_STOP: return "stop";
+    case HOTKEY_FOCUS_ON_BOUNDARY_FAIL: return "fail";
+    case HOTKEY_FOCUS_ON_BOUNDARY_WRAP: return "wrap";
+    }
+    return NULL;
+}
+
 #define WINDOW_MARK_CAPACITY 64
 static inline bool window_mark_valid(const char *name)
 {
@@ -138,7 +192,8 @@ enum hotkey_space_layout
     HOTKEY_SPACE_LAYOUT_ACCORDION_HORIZONTAL,
     HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL,
     HOTKEY_SPACE_LAYOUT_COLUMNS,
-    HOTKEY_SPACE_LAYOUT_ROWS
+    HOTKEY_SPACE_LAYOUT_ROWS,
+    HOTKEY_SPACE_LAYOUT_SCROLLING
 };
 
 enum hotkey_space_follow
@@ -172,7 +227,14 @@ struct hotkey_action
     union {
         char mark[WINDOW_MARK_CAPACITY];
         char preference[64];
-        struct { enum hotkey_direction direction; bool robust; } focus_window;
+        struct {
+            enum hotkey_direction direction;
+            bool robust;
+            bool chained;
+            enum hotkey_focus_boundary boundary;
+            enum hotkey_focus_on_boundary on_boundary;
+            enum hotkey_focus_floating include_floating;
+        } focus_window;
         struct { enum hotkey_direction direction; } warp_window;
         struct { uint8_t handle; float dx; float dy; } resize_window;
         struct { float delta; } change_window_ratio;
@@ -260,6 +322,10 @@ void hotkey_manager_update_focused_window_title(pid_t pid, const char *title);
 bool hotkey_post_synthetic_keystroke(struct hotkey_keystroke keystroke);
 void hotkey_action_job_destroy(void *context);
 bool hotkey_action_execute_sequence(const struct hotkey_action *actions, size_t count);
+struct window;
+/* NULL origin reads the actual focused window. Unset overrides preserve legacy mode. */
+bool hotkey_focus_window_in_direction(struct window *origin, enum hotkey_direction direction,
+                                      struct hotkey_focus_policy policy);
 bool hotkey_manager_copy_active_mode(char *buffer, size_t capacity);
 
 enum hotkey_explain_result

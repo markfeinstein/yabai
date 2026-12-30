@@ -276,6 +276,7 @@ static void declarative_install_apply_candidate_value(struct declarative_startup
     switch (id) {
     case DECLARATIVE_CONFIG_DEBUG_OUTPUT: bundle->verbose = value->boolean; break;
     case DECLARATIVE_CONFIG_MFF: wm->enable_mff = value->boolean; break;
+    case DECLARATIVE_CONFIG_FOCUS_WRAP: wm->focus_wrap = value->boolean; break;
     case DECLARATIVE_CONFIG_MANAGE: wm->disable_management = !value->boolean; break;
     case DECLARATIVE_CONFIG_WINDOW_SUBLAYER_AUTO: wm->disable_window_sublayer_auto = !value->boolean; break;
     case DECLARATIVE_CONFIG_FFM: wm->configured_ffm_mode = value->enumeration; window_manager_recompute_effective_ffm_mode(wm); break;
@@ -512,6 +513,7 @@ static void declarative_install_move_window_manager(struct window_manager *desti
     destination->focused_window_psn = source->focused_window_psn;
     destination->last_window_id = source->last_window_id;
     destination->enable_mff = source->enable_mff;
+    destination->focus_wrap = source->focus_wrap;
     destination->disable_management = source->disable_management;
     destination->disable_window_sublayer_auto = source->disable_window_sublayer_auto;
     destination->configured_ffm_mode = source->configured_ffm_mode;
@@ -770,6 +772,7 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     const struct window_manager *wm = &bundle->window_manager;
     g_verbose = bundle->verbose;
     g_window_manager.enable_mff = wm->enable_mff;
+    g_window_manager.focus_wrap = wm->focus_wrap;
     g_window_manager.disable_management = wm->disable_management;
     g_window_manager.disable_window_sublayer_auto = wm->disable_window_sublayer_auto;
     g_window_manager.configured_ffm_mode = wm->configured_ffm_mode;

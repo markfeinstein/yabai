@@ -820,6 +820,7 @@ static bool config_boolean_current(enum declarative_config_id id)
 {
     switch (id) {
     case DECLARATIVE_CONFIG_DEBUG_OUTPUT: return g_verbose;
+    case DECLARATIVE_CONFIG_FOCUS_WRAP: return g_window_manager.focus_wrap;
     case DECLARATIVE_CONFIG_MFF: return g_window_manager.enable_mff;
     case DECLARATIVE_CONFIG_MANAGE: return !g_window_manager.disable_management;
     case DECLARATIVE_CONFIG_WINDOW_SUBLAYER_AUTO: return !g_window_manager.disable_window_sublayer_auto;
@@ -1531,7 +1532,7 @@ static void handle_space_layout_history(FILE *rsp, uint64_t sid, struct token co
 static NSString *layout_template_directory;
 #endif
 
-enum template_match { TEMPLATE_MATCH_STRICT, TEMPLATE_MATCH_RECENT, TEMPLATE_MATCH_NEAREST };
+enum template_match { TEMPLATE_MATCH_STRICT, TEMPLATE_MATCH_RECENT, TEMPLATE_MATCH_NEAREST, TEMPLATE_MATCH_SMART };
 
 struct template_options
 {
@@ -1556,6 +1557,8 @@ static bool template_check_sid(FILE *rsp, struct token token, uint64_t sid)
     return true;
 }
 
+#include "scroll_commands.m"
+
 static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 {
     TIME_FUNCTION;
@@ -1577,6 +1580,10 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
     }
 
     for (; token_is_valid(command); command = get_token(&message)) {
+        if (token_equals(command, "--scroll")) {
+            strip_command(rsp,acting_sid,message);
+            return;
+        }
         if (token_equals(command, "--save-template") || token_equals(command, "--preview-template") ||
             token_equals(command, "--apply-template")) {
             struct template_options options = {.save = token_equals(command, "--save-template"),
@@ -1600,8 +1607,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     if (token_equals(mode, "strict")) options.match = TEMPLATE_MATCH_STRICT;
                     else if (token_equals(mode, "recent")) options.match = TEMPLATE_MATCH_RECENT;
                     else if (token_equals(mode, "nearest")) options.match = TEMPLATE_MATCH_NEAREST;
+                    else if (token_equals(mode, "smart")) options.match = TEMPLATE_MATCH_SMART;
                     else {
-                        daemon_fail(rsp, "expected --match strict|recent|nearest.\n");
+                        daemon_fail(rsp, "expected --match strict|recent|nearest|smart.\n");
                         return;
                     }
                     has_match = true;
@@ -1919,6 +1927,51 @@ static struct window *message_window_selector_context(char *message)
     return message_window_selector_is_absolute_id(message) ? NULL : window_manager_focused_window(&g_window_manager);
 }
 
+// Policy-bearing focus is terminal: validate the entire option list before
+// changing focus. Only standalone directions inherit the configured policy.
+static bool message_focus_policy(FILE *rsp, struct window *origin, bool robust, bool chained, char *message)
+{
+    struct token value = get_token(&message), key = get_token(&message);
+    bool configured = !chained && g_window_manager.focus_wrap && !token_is_valid(key);
+    if (!configured && !token_equals(key,"--boundary") && !token_equals(key,"--on-boundary") &&
+        !token_equals(key,"--include-floating")) return false;
+    enum hotkey_direction direction;
+    if (token_equals(value,"west")) direction = HOTKEY_DIRECTION_WEST;
+    else if (token_equals(value,"east")) direction = HOTKEY_DIRECTION_EAST;
+    else if (token_equals(value,"north")) direction = HOTKEY_DIRECTION_NORTH;
+    else if (token_equals(value,"south")) direction = HOTKEY_DIRECTION_SOUTH;
+    else if (configured) return false;
+    else goto invalid;
+    struct hotkey_focus_policy policy = {.robust = robust, .chained = chained};
+    for (; token_is_valid(key); key = get_token(&message)) {
+        value = get_token(&message);
+        if (token_equals(key,"--boundary") && !policy.boundary) {
+            if (token_equals(value,"space")) policy.boundary = HOTKEY_FOCUS_BOUNDARY_SPACE;
+            else if (token_equals(value,"display")) policy.boundary = HOTKEY_FOCUS_BOUNDARY_DISPLAY;
+            else if (token_equals(value,"all_displays")) policy.boundary = HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS;
+            else goto invalid;
+        } else if (token_equals(key,"--on-boundary") && !policy.on_boundary) {
+            if (token_equals(value,"stop")) policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_STOP;
+            else if (token_equals(value,"fail")) policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_FAIL;
+            else if (token_equals(value,"wrap")) policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_WRAP;
+            else goto invalid;
+        } else if (token_equals(key,"--include-floating") && !policy.include_floating) {
+            if (token_equals(value,"on")) policy.include_floating = HOTKEY_FOCUS_FLOATING_INCLUDE;
+            else if (token_equals(value,"off")) policy.include_floating = HOTKEY_FOCUS_FLOATING_EXCLUDE;
+            else goto invalid;
+        } else goto invalid;
+    }
+    struct hotkey_action action = {.type = HOTKEY_ACTION_FOCUS_WINDOW,
+        .data.focus_window = {.direction = direction, .robust = robust, .chained = chained, .boundary = policy.boundary,
+                              .on_boundary = policy.on_boundary, .include_floating = policy.include_floating}};
+    if (!(origin ? hotkey_focus_window_in_direction(origin,direction,policy) : hotkey_action_execute_sequence(&action,1)))
+        daemon_fail(rsp,"could not focus a window in the requested direction.\n");
+    return true;
+invalid:
+    daemon_fail(rsp,"invalid or repeated directional focus option.\n");
+    return true;
+}
+
 static void handle_domain_window(FILE *rsp, struct token domain, char *message)
 {
     TIME_FUNCTION;
@@ -1939,7 +1992,8 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
         command = acting_selector.token;
     }
 
-    for (; token_is_valid(command); command = get_token(&message)) {
+    bool chained = false;
+    for (; token_is_valid(command); command = get_token(&message), chained = true) {
         if (!acting_window &&
             !token_equals(command, COMMAND_WINDOW_FOCUS) &&
             !token_equals(command, COMMAND_WINDOW_FOCUS_ROBUST) &&
@@ -1952,6 +2006,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             return;
         }
 
+        bool robust = token_equals(command, COMMAND_WINDOW_FOCUS_ROBUST);
+        if ((robust || token_equals(command, COMMAND_WINDOW_FOCUS)) &&
+            message_focus_policy(rsp, acting_selector.did_parse ? acting_window : NULL, robust, chained, message)) return;
         if (token_equals(command, "--mark") || token_equals(command, "--unmark")) {
             bool clear = token_equals(command, "--unmark");
             const char *name = clear ? "" : get_token(&message).text;
@@ -1999,9 +2056,11 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                             value.length, value.text, command.length, command.text, domain.length, domain.text);
                 return;
             }
+            char *remaining = message;
             struct hotkey_action action = {
                 .type = HOTKEY_ACTION_FOCUS_WINDOW,
-                .data.focus_window = { .direction = direction, .robust = true }
+                .data.focus_window = { .direction = direction, .robust = true,
+                                       .chained = chained || token_is_valid(get_token(&remaining)) }
             };
             if (!hotkey_action_execute_sequence(&action, 1)) {
                 daemon_fail(rsp, "could not focus a window in the requested direction.\n");
@@ -2075,6 +2134,15 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(command, COMMAND_WINDOW_SPACE)) {
             struct selector selector = parse_space_selector(rsp, &message, space_manager_active_space(), false);
             if (selector.did_parse && selector.sid) {
+                char *tail = message;
+                if (token_equals(get_token(&tail), "--if-sid")) {
+                    if (!template_check_sid(rsp, get_token(&tail), selector.sid)) return;
+                    if (token_is_valid(get_token(&tail))) {
+                        daemon_fail(rsp, "unexpected argument after --if-sid.\n");
+                        return;
+                    }
+                    message = tail;
+                }
                 if (space_is_fullscreen(selector.sid)) {
                     daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
                 } else {
@@ -3221,7 +3289,17 @@ void handle_message(FILE *rsp, char *message, size_t message_length)
 {
     char *wire = message;
     struct token domain = get_token(&message);
-    if (token_equals(domain, DOMAIN_CONFIG)) {
+    if (token_equals(domain, "zones")) {
+        struct token command = get_token(&message);
+        struct token json = get_token(&message);
+        if (!token_equals(command, "--set") || !token_is_valid(json) || token_is_valid(get_token(&message)) ||
+            !zone_decode(json.text, &drag_zones)) {
+            daemon_fail(rsp, "expected zones --set <JSON array of up to 16 drop zones>.\n");
+        } else if (zone_preview_window) {
+            zone_preview_window = 0;
+            drop_overlay_clear();
+        }
+    } else if (token_equals(domain, DOMAIN_CONFIG)) {
         handle_domain_config(rsp, domain, message);
     } else if (token_equals(domain, DOMAIN_DISPLAY)) {
         handle_domain_display(rsp, domain, message);

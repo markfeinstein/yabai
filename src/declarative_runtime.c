@@ -349,6 +349,7 @@ static enum declarative_apply_result declarative_apply_runtime_setting_to_view(e
     switch (id) {
     case DECLARATIVE_CONFIG_DEBUG_OUTPUT: g_verbose = value->boolean; break;
     case DECLARATIVE_CONFIG_MFF: g_window_manager.enable_mff = value->boolean; break;
+    case DECLARATIVE_CONFIG_FOCUS_WRAP: g_window_manager.focus_wrap = value->boolean; break;
     case DECLARATIVE_CONFIG_MANAGE:
         declarative_runtime_operation_ops.set_manage_enabled(&g_space_manager, &g_window_manager, value->boolean);
         break;

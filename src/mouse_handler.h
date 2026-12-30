@@ -1,7 +1,7 @@
 #ifndef MOUSE_H
 #define MOUSE_H
 
-#define MOUSE_EVENT_MASK_FFM (1 << kCGEventMouseMoved) | \
+#define MOUSE_EVENT_MASK_FFM (1 << kCGEventScrollWheel) | (1 << kCGEventMouseMoved) | \
                              (1 << kCGEventLeftMouseDown) | \
                              (1 << kCGEventLeftMouseUp) | \
                              (1 << kCGEventLeftMouseDragged) | \
@@ -11,7 +11,7 @@
                              (1 << /* kCGSEventGesture */ 29) | \
                              (1 << /* kCGSEventDockControl */ 30)
 
-#define MOUSE_EVENT_MASK     (1 << kCGEventLeftMouseDown) | \
+#define MOUSE_EVENT_MASK     (1 << kCGEventScrollWheel) | (1 << kCGEventLeftMouseDown) | \
                              (1 << kCGEventLeftMouseUp) | \
                              (1 << kCGEventLeftMouseDragged) | \
                              (1 << kCGEventRightMouseDown) | \

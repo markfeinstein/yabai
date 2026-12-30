@@ -83,6 +83,13 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertEqual(set(example), fields)
         self.check(example, True)
 
+    def test_scrolling(self):
+        for version in VERSIONS:
+            config = {"version": version, "config": {"layout": "scrolling"}}
+            self.check({**config, "scrolling": {"default_width": 0.5, "widths": [0.33, 0.5, 1], "center": "on_overflow"}}, True)
+            for invalid in ({"widths": []}, {"widths": [True]}, {"default_width": 0}, {"center": "yes"}):
+                self.check({**config, "scrolling": invalid}, False)
+
     def test_versions(self):
         for version in VERSIONS:
             self.check({"version": float(version)}, True)
@@ -176,6 +183,20 @@ class ConfigSchemaTest(unittest.TestCase):
                      {"disposition": "pass_through", "transition": "default"},
                      {**consume, "application": {}}, {**consume, "window": {"title": "a", "title_prefix": "a"}}):
             self.check(binding(case, keycode=0), False)
+
+    def test_focus_window_policy(self):
+        focus = {"type": "focus_window", "direction": "east"}
+        for overrides in ({"boundary": "space", "on_boundary": "stop", "include_floating": False},
+                          {"boundary": "display", "on_boundary": "fail", "include_floating": True},
+                          {"boundary": "all_displays", "on_boundary": "wrap", "robust": True},
+                          {"on_boundary": "wrap"}, {"include_floating": False}):
+            self.check(action({**focus, **overrides}), True)
+        for key, values in (("boundary", ("desktop", "SPACE", None, True)),
+                            ("on_boundary", ("cycle", "WRAP", None, True)),
+                            ("include_floating", ("true", 1, None))):
+            for value in values:
+                self.check(action({**focus, key: value}), False)
+        self.check(action({"type": "warp_window", "direction": "east", "boundary": "display"}), False)
 
     def test_actions(self):
         valid = [

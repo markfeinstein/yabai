@@ -4163,6 +4163,58 @@ static bool message_test_capture_hotkey_action(const struct hotkey_action *actio
     return capture->result;
 }
 
+TEST_FUNC(message_zones_replace_preserves_ordinary_drag_and_settings,
+{
+    struct zone_set saved = drag_zones;
+    float dim = g_window_manager.inactive_window_dim;
+    enum view_type layout = g_space_manager.layout;
+    uint32_t balance = g_space_manager.auto_balance;
+    uint32_t generation = drop_overlay.generation;
+    char wire[] = "zones\0--set\0[{\"rect\":[0,0,50,100],\"float\":true},{\"rect\":[50,0,50,100],\"float\":true}]\0";
+    FILE *response = tmpfile();
+    TEST_CHECK(response != NULL, true);
+    if (response) {
+        g_window_manager.inactive_window_dim = 0.4f;
+        g_space_manager.layout = VIEW_BSP;
+        g_space_manager.auto_balance = 1;
+        handle_message(response, wire, sizeof(wire));
+        TEST_CHECK(ftell(response), 0L);
+        TEST_CHECK(drag_zones.count, 2);
+        TEST_CHECK(g_window_manager.inactive_window_dim == 0.4f, true);
+        TEST_CHECK(g_space_manager.layout, VIEW_BSP);
+        TEST_CHECK(g_space_manager.auto_balance, 1u);
+        TEST_CHECK(drop_overlay.generation, generation);
+        fclose(response);
+    }
+    g_window_manager.inactive_window_dim = dim;
+    g_space_manager.layout = layout;
+    g_space_manager.auto_balance = balance;
+    drag_zones = saved;
+})
+
+TEST_FUNC(message_window_focus_boundary_options_are_atomic,
+{
+    struct message_hotkey_action_capture capture = {.result = true};
+    hotkey_test_set_action_executor(message_test_capture_hotkey_action, &capture);
+    char valid[] = "--focus\0east\0--boundary\0display\0--on-boundary\0wrap\0--include-floating\0off\0";
+    char invalid[] = "--focus-robust\0west\0--boundary\0space\0--boundary\0display\0";
+    FILE *response = tmpfile();
+    TEST_CHECK(response != NULL, true);
+    if (response) {
+        handle_domain_window(response, message_test_token("window"), valid);
+        TEST_CHECK(ftell(response), 0L);
+        TEST_CHECK(capture.count, 1);
+        TEST_CHECK(capture.action.data.focus_window.boundary, HOTKEY_FOCUS_BOUNDARY_DISPLAY);
+        TEST_CHECK(capture.action.data.focus_window.on_boundary, HOTKEY_FOCUS_ON_BOUNDARY_WRAP);
+        TEST_CHECK(capture.action.data.focus_window.include_floating, HOTKEY_FOCUS_FLOATING_EXCLUDE);
+        handle_domain_window(response, message_test_token("window"), invalid);
+        TEST_CHECK(capture.count, 1);
+        TEST_CHECK(ftell(response) > 0, true);
+        fclose(response);
+    }
+    hotkey_test_set_action_executor(NULL, NULL);
+})
+
 TEST_FUNC(message_window_focus_robust_dispatches_typed_native_action,
 {
     struct message_hotkey_action_capture capture = {.result = true};

@@ -173,7 +173,7 @@ Raw NUL bytes, malformed UTF\-8, a BOM away from byte zero, UTF\-16 or UTF\-32 i
 .sp
 For completion and validation, associate \f(CRyabai.jsonc\fP with \f(CRschema/yabai.schema.json\fP in your editor settings. See \f(CRschema/README.md\fP for examples and version\-specific schemas. Do not add a \f(CR$schema\fP field to the file. Use \fB\-\-check\-config\fP for the full native checks.
 .sp
-Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplay_preferences\fP, \f(CRdisplays\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. Only \f(CRversion\fP is required. It must have the mathematical integer value 1, 2 or 3:
+Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRscrolling\fP, \f(CRdisplay_preferences\fP, \f(CRdisplays\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. Only \f(CRversion\fP is required. It must have the mathematical integer value 1, 2 or 3:
 .sp
 .if n .RS 4
 .nf
@@ -181,6 +181,7 @@ Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplay_preferences\fP, 
 {
   "version": 3,
   "config": {},
+  "scrolling": { "center": "on_overflow", "widths": [0.33, 0.5, 0.67, 1], "default_width": 0.5 },
   "display_preferences": { "desk": [{ "builtin": false }, { "main": true }] },
   "displays": [],
   "spaces": [],
@@ -407,7 +408,7 @@ display and Space target index: \f(CR1...INT_MAX\fP.
 .sp
 \f(CRconfig\fP accepts every current \f(CRconfig\fP setting. Omitting a field leaves the built\-in value at startup; a successful reload restores the built\-in value before applying the new native fields.
 .sp
-Boolean fields are \f(CRdebug_output\fP, \f(CRmouse_follows_focus\fP, \f(CRmanage\fP, \f(CRwindow_sublayer_auto\fP, \f(CRwindow_zoom_persist\fP, \f(CRdirect_space_switch\fP, \f(CRskip_window_focus_animation\fP, \f(CRwindow_opacity\fP, \f(CRnative_edge_resize\fP and \f(CRmouse_bsp_live_resize\fP.
+Boolean fields are \f(CRdebug_output\fP, \f(CRmouse_follows_focus\fP, \f(CRfocus_wrap\fP, \f(CRmanage\fP, \f(CRwindow_sublayer_auto\fP, \f(CRwindow_zoom_persist\fP, \f(CRdirect_space_switch\fP, \f(CRskip_window_focus_animation\fP, \f(CRwindow_opacity\fP, \f(CRnative_edge_resize\fP and \f(CRmouse_bsp_live_resize\fP.
 .sp
 Enum fields are:
 .sp
@@ -551,7 +552,7 @@ Enum fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRlayout\fP: \f(CRbsp\fP, \f(CRstack\fP, \f(CRfloat\fP, \f(CRaccordion_horizontal\fP, \f(CRaccordion_vertical\fP, \f(CRcolumns\fP, \f(CRrows\fP;
+\f(CRlayout\fP: \f(CRbsp\fP, \f(CRstack\fP, \f(CRfloat\fP, \f(CRaccordion_horizontal\fP, \f(CRaccordion_vertical\fP, \f(CRcolumns\fP, \f(CRrows\fP, \f(CRscrolling\fP;
 .RE
 .sp
 .RS 4
@@ -1461,6 +1462,11 @@ If the value is 0.0, the menubar will no longer respond to mouse\-events, effect
 The menubar will automatically become fully opaque upon entering a native\-fullscreen space, and adjusted down afterwards.
 .RE
 .sp
+\fBfocus_wrap\fP [\fI<BOOL_SEL>\fP]
+.RS 4
+Default standalone directional focus commands and native focus_window actions to \-\-boundary display \-\-on\-boundary wrap. Explicit options override the corresponding defaults. Default is \fIoff\fP.
+.RE
+.sp
 \fBmouse_follows_focus\fP [\fI<BOOL_SEL>\fP]
 .RS 4
 When focusing a window, put the mouse at its center.
@@ -1746,7 +1752,7 @@ Zoomed layouts and layouts beyond the preview limit of 64 tiles can fall back to
 .RE
 .SS "Space Settings"
 .sp
-\fBlayout\fP [\fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows\fP]
+\fBlayout\fP [\fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows|scrolling\fP]
 .RS 4
 Set the layout of the selected space. \f(CRaccordion_horizontal\fP arranges strips along the x\-axis; \f(CRaccordion_vertical\fP arranges them along the y\-axis. \f(CRcolumns\fP tiles side by side; \f(CRrows\fP tiles top to bottom.
 .RE
@@ -1960,7 +1966,32 @@ Size of the gap that separates windows on the selected space.
 Toggle space setting on or off for the selected space.
 .RE
 .sp
-\fB\-\-layout\fP \fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows\fP
+\fB\-\-overview\fP [\fI<template\-name>\fP]
+.RS 4
+Open the CLI schematic Space picker. Click a window or Space to focus, Shift\-click to swap or move, Option\-click a window to warp, or press Escape to cancel. Policy and optional Preview print reports in the terminal.
+.RE
+.sp
+\fB\-\-scroll\fP \fI<setting>\fP [\fI<value>\fP]
+.RS 4
+On a scrolling Space use \f(CRcenter never|always|on_overflow\fP, \f(CRdefault PERCENT\fP, \f(CRwidth PERCENT\fP, \f(CRcycle\fP or \f(CRfit\fP. Overflow windows overlap at the display edges. The top\-level JSONC \f(CRscrolling\fP object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime \f(CRapp BUNDLE PERCENT\fP sets a daemon\-wide app default. Opt\-in \f(CRwheel on\fP reserves Control\-Option scrolling globally; \f(CRwheel off\fP releases it.
+.RE
+.sp
+\fB\-\-save\-template\fP \fI<name>\fP [\-\-titles]
+.RS 4
+Save the current layout and selectors. Titles are opt\-in.
+.RE
+.sp
+\fB\-\-preview\-template\fP \fI<name>\fP [\-\-match strict|recent|nearest|smart] [\-\-partial]
+.RS 4
+Preview the selected Space without changing it. Smart matching honors marks and application identity, then ranks assignments by identifier, title, logical distance and recency.
+.RE
+.sp
+\fB\-\-apply\-template\fP \fI<name>\fP [\-\-match strict|recent|nearest|smart] [\-\-partial] [\-\-if\-sid \fI<id>\fP]
+.RS 4
+Restore a matching template. Smart mode refuses ambiguous assignments and missing required marks even with partial matching.
+.RE
+.sp
+\fB\-\-layout\fP \fIbsp|stack|float|accordion_horizontal|accordion_vertical|columns|rows|scrolling\fP
 .RS 4
 Set the layout of the selected space.
 .RE
@@ -2018,6 +2049,16 @@ The journal holds up to 16 edits per Space and tracks up to 16 Spaces. There are
 .sp
 yabai \-m window [\fI<WINDOW_SEL>\fP] \fI<COMMAND>\fP
 .SS "COMMAND"
+.sp
+\fB\-\-hints\fP [focus|swap|warp|stack]
+.RS 4
+Run the CLI picker. Type a visible label or press Escape. The initial window is the source for non\-focus operations.
+.RE
+.sp
+\fB\-\-focus\fP \fI<direction>\fP [\-\-boundary space|display|all_displays] [\-\-on\-boundary stop|fail|wrap] [\-\-include\-floating on|off]
+.RS 4
+Restrict directional focus or wrap at the edge. The same options work with \-\-focus\-robust. When options are present the command must end the message.
+.RE
 .sp
 \fB\-\-focus\fP [\fI<WINDOW_SEL>\fP]
 .RS 4
@@ -2592,6 +2633,16 @@ System Integrity Protection must be partially disabled.
 .fi
 .if n .RE
 .SS "Signal"
+.sp
+\fByabai \-m zones \-\-set\fP \fI<JSON array>\fP
+.RS 4
+Replace the daemon\(cqs Shift\-drag map. Up to 16 zones each take a \f(CRrect\fP of four whole percentages (left, top, width, height) and one action: track number, stack or swap mark, display preference or float true. An empty array clears the map.
+.RE
+.sp
+\fByabai \-m subscribe \-\-state\fP \fI<sections>\fP
+.RS 4
+Stream a revision\-zero inventory then remove/upsert deltas. Specify a comma\-separated subset of windows, spaces and displays. Reconnect for a new snapshot on disconnect or a revision gap.
+.RE
 .sp
 \fByabai \-m subscribe\fP [\fI<event>\fP .\|.\|.]
 .RS 4

@@ -5,6 +5,7 @@
 #include "declarative_space_identity.h"
 #include "view_geometry.h"
 #include "view_track_settings.h"
+#include "scroll_strip.h"
 #include "window_corner_geometry.h"
 
 #define AX_ABS(a, b) (((a) - (b) < 0) ? (((a) - (b)) * -1) : ((a) - (b)))
@@ -181,6 +182,7 @@ enum view_type
     VIEW_ACCORDION_VERTICAL,
     VIEW_COLUMNS,
     VIEW_ROWS,
+    VIEW_SCROLLING,
     VIEW_LAYOUT_COUNT
 };
 
@@ -193,7 +195,8 @@ static const char *view_type_str[] =
     "accordion_horizontal",
     "accordion_vertical",
     "columns",
-    "rows"
+    "rows",
+    "scrolling"
 };
 
 static inline bool view_layout_is_valid(int layout)
@@ -208,7 +211,7 @@ static inline bool view_layout_is_accordion(enum view_type layout)
 
 static inline bool view_layout_is_tracks(enum view_type layout)
 {
-    return layout == VIEW_COLUMNS || layout == VIEW_ROWS;
+    return layout == VIEW_COLUMNS || layout == VIEW_ROWS || layout == VIEW_SCROLLING;
 }
 
 static inline bool view_layout_has_window_areas(enum view_type layout)
@@ -261,6 +264,9 @@ struct view
     int window_gap;
     int accordion_padding;
     struct view_track_settings tracks;
+    struct strip_settings strip;
+    double strip_offset;
+    uint32_t strip_focus;
     int single_window_max_width;
     int single_window_min_width;
     float single_window_width_ratio;

@@ -111,6 +111,7 @@ struct window_manager
     ProcessSerialNumber focused_window_psn;
     uint32_t last_window_id;
     bool enable_mff;
+    bool focus_wrap;
     bool disable_management;
     bool disable_window_sublayer_auto;
     union {

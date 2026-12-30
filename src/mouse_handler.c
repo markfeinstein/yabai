@@ -172,6 +172,20 @@ static MOUSE_HANDLER(mouse_handler)
         int button = (int) CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
         event_loop_post(&g_event_loop, MOUSE_DRAGGED, (void *) CFRetain(event), button);
     } break;
+    case kCGEventScrollWheel: {
+        if (!__atomic_load_n(&strip_wheel_enabled, __ATOMIC_ACQUIRE) ||
+            mouse_mod_from_cgflags(CGEventGetFlags(event)) != (MOUSE_MOD_CTRL | MOUSE_MOD_ALT)) return event;
+        static uint64_t last_step;
+        uint64_t now = CGEventGetTimestamp(event);
+        int64_t delta = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2);
+        if (!delta) delta = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1);
+        if (delta && now - last_step >= 200000000 &&
+            !CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase)) {
+            if (!event_loop_try_post(&g_event_loop, STRIP_STEP, NULL, delta < 0 ? 1 : -1)) return event;
+            last_step = now;
+        }
+        return NULL;
+    }
     case kCGEventMouseMoved: {
         enum ffm_mode ffm_mode = window_manager_effective_ffm_mode(&g_window_manager);
         if (ffm_mode == FFM_DISABLED) return event;

@@ -9,7 +9,7 @@ function importTree(bundle) {
         if (!valid) throw Error('Expected a nonempty tiled tree compatible with layout templates.');
     }
     check(bundle?.version === 1 && bundle.tree?.status === 'ok' &&
-        ['bsp','stack','columns','rows','accordion_horizontal','accordion_vertical'].includes(layout));
+        ['bsp','stack','columns','rows','scrolling','accordion_horizontal','accordion_vertical'].includes(layout));
     function visit(node) {
         check(++count <= 127 && Array.isArray(node?.children));
         if (node.children.length) {

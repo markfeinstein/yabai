@@ -208,6 +208,7 @@ struct declarative_command_case {
 static const struct declarative_command_case declarative_command_cases[DECLARATIVE_CONFIG_COUNT] = {
     { DECLARATIVE_CONFIG_DEBUG_OUTPUT, "on", "on\n", -1 },
     { DECLARATIVE_CONFIG_MFF, "on", "on\n", -1 },
+    { DECLARATIVE_CONFIG_FOCUS_WRAP, "on", "on\n", -1 },
     { DECLARATIVE_CONFIG_MANAGE, "off", "off\n", DECLARATIVE_TEST_EFFECT_MANAGE },
     { DECLARATIVE_CONFIG_WINDOW_SUBLAYER_AUTO, "off", "off\n", DECLARATIVE_TEST_EFFECT_WINDOW_SUBLAYER_AUTO },
     { DECLARATIVE_CONFIG_FFM, "off", "off\n", DECLARATIVE_TEST_EFFECT_FFM },
@@ -1049,7 +1050,7 @@ TEST_FUNC(declarative_scoped_missing_view_fails_before_query_preflight_or_batch_
 )
 
 TEST_FUNC(declarative_runtime_live_matrix_covers_all_typed_setters,
-    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 59);
+    TEST_CHECK(DECLARATIVE_CONFIG_COUNT, 60);
     TEST_SAVE(g_space_manager.tracks);
     TEST_SAVE(g_space_manager.minimum_tile_width);
     TEST_SAVE(g_space_manager.minimum_tile_height);

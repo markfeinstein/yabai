@@ -1865,7 +1865,7 @@ struct window *window_manager_find_closest_managed_window_in_direction(struct wi
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
     if (view_layout_is_tracks(view->layout)) {
-        bool columns = view->layout == VIEW_COLUMNS;
+        bool columns = view->layout != VIEW_ROWS;
         int offset = direction == (columns ? DIR_WEST : DIR_NORTH) ? -1 :
                      direction == (columns ? DIR_EAST : DIR_SOUTH) ? 1 : 0;
         int track = view_track_index(view, window->id);
@@ -4664,6 +4664,7 @@ void window_manager_init(struct window_manager *wm)
     wm->window_origin_mode = WINDOW_ORIGIN_DEFAULT;
     wm->window_focus_fallback = WINDOW_FOCUS_FALLBACK_OFF;
     wm->enable_mff = false;
+    wm->focus_wrap = false;
     wm->disable_management = false;
     wm->disable_window_sublayer_auto = false;
     wm->enable_window_opacity = false;

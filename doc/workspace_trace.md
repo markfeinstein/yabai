@@ -20,11 +20,37 @@ Lines to standard output; it never starts a client or connects to the daemon.
 
 ## Live state feed
 
-Run `python3 scripts/workspace_state.py --state windows,spaces,displays` for a read-only JSON Lines feed. Omit unwanted sections or leave out `--state` for all three. This companion subscribes before querying and uses the bundle inventory fields below. No daemon upgrade or change to the lightweight `subscribe` protocol is needed.
+Use the native read-only JSON Lines feed with a client and daemon that support
+state subscriptions:
 
-Start with `event: snapshot`, `revision: 0` and the arrays in `state`. Index each array by native `id`, not by its position. On each `delta` increment the revision by one. For each section in `changes`, delete IDs in `remove`, then replace or insert each whole row in `upsert`. Omitted sections are unchanged. On a gap, `resync`, or unexpected EOF, discard the cache and restart for a fresh snapshot. Parse 64-bit IDs losslessly.
+```sh
+yabai -m subscribe --state windows,spaces,displays
+yabai -m subscribe --state windows,spaces
+```
 
-Revisions describe observed changes, not daemon transactions. The client batches notifications over 100 ms and re-queries each requested inventory once per batch or after 30 quiet seconds. Multiple consumers can share one feed. This trades query work for simpler clients; inventories are not atomic, transient states may be skipped and tree-only edits are not tracked. A failed query, queue overflow or lost subscription ends the stream rather than reporting removals from incomplete state.
+Omit the comma-separated list (keep `--state`) for all three sections. Do not
+mix this mode with event filters. The lightweight `subscribe` event protocol
+is unchanged. For an older daemon, use
+`python3 scripts/workspace_state.py --state windows,spaces,displays`. The
+companion uses the same inventory fields and record shape, but subscribes for
+notifications and re-queries the daemon as a separate client.
+
+Start with `event: snapshot`, `revision: 0` and the requested arrays in `state`.
+Index each array by native `id`, not by its position. Each `delta` advances the
+revision by one. For each section in `changes`, delete IDs in `remove`, then
+replace or insert each whole row in `upsert`. Omitted sections are unchanged.
+On a gap, `resync` (companion), or unexpected EOF, discard the cache and restart
+for a fresh snapshot. Parse 64-bit IDs losslessly.
+
+Revisions describe observed changes, not daemon transactions. The native feed
+batches refreshes over 100 ms and also samples after 30 quiet seconds. It
+shares refresh queries across subscribers when possible. Inventories are not
+atomic, transient states may be skipped, and tree-only edits are not tracked.
+A failed inventory ends the affected stream rather than reporting removals
+from incomplete state. The daemon caps records at 1 MiB and keeps at most one
+partially sent record per subscriber; if it cannot finish sending that record
+within five seconds, the reader is disconnected. A pending send can coalesce
+subsequent changes into the next observed revision.
 
 ## Diagnostic bundle
 

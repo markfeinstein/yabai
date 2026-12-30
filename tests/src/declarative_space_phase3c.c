@@ -274,7 +274,7 @@ enum declarative_space_phase3c_stale_kind
     PHASE3C_STALE_CASE_COUNT
 };
 
-_Static_assert(PHASE3C_STALE_CASE_COUNT == 153, "Phase 3C stale matrix must contain exactly 153 cases");
+_Static_assert(PHASE3C_STALE_CASE_COUNT == 154, "Phase 3C stale matrix must contain exactly 154 cases");
 
 TEST_FUNC(declarative_space_phase3c_generated_stale_before_image_matrix,
 {

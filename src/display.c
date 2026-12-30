@@ -276,10 +276,12 @@ void display_serialize(FILE *rsp, uint32_t did, uint64_t flags)
 
         int count;
         uint64_t *space_list = display_space_list(did, &count);
+        if (!space_list || count <= 0) workspace_capture_incomplete();
 
         fprintf(rsp, "\t\"spaces\":[");
         if (space_list && count > 0) {
             int first_mci = space_manager_mission_control_index(space_list[0]);
+            if (first_mci <= 0) workspace_capture_incomplete();
             for (int i = 0; i < count; ++i) {
                 if (i < count - 1) {
                     fprintf(rsp, "%d, ", first_mci + i);
@@ -516,6 +518,7 @@ static uint64_t *display_space_list_from_spaces(CFArrayRef spaces, int *count)
 
     int valid_count = 0;
     if (!managed_space_count_valid_checked(spaces, &valid_count)) return NULL;
+    if (!valid_count || valid_count != CFArrayGetCount(spaces)) workspace_capture_incomplete();
     uint64_t *result = ts_alloc_list(uint64_t, valid_count);
     if (result) *count = managed_space_copy_valid(spaces, result);
     return result;

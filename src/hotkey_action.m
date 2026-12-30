@@ -27,17 +27,6 @@ static int hotkey_window_direction(enum hotkey_direction direction)
     return 0;
 }
 
-static bool hotkey_focus_window_direction(enum hotkey_direction direction)
-{
-    struct window *window = window_manager_focused_window(&g_window_manager);
-    if (!window) return false;
-    struct window *target = window_manager_find_closest_managed_window_in_direction(
-        &g_window_manager, window, hotkey_window_direction(direction));
-    if (!target) return false;
-    window_manager_focus_window_with_raise(&target->application->psn, target->id, target->ref);
-    return true;
-}
-
 static bool hotkey_directional_candidate_is_better(double primary, double secondary, double distance2,
                                                     double best_primary, double best_secondary, double best_distance2)
 {
@@ -99,11 +88,21 @@ static void hotkey_activate_owner(struct window *target)
 static struct window *(*hotkey_managed_neighbor)(struct window_manager *, struct window *, int) =
     window_manager_find_closest_managed_window_in_direction;
 static CFArrayRef (*hotkey_copy_topology)(int) = SLSCopyManagedDisplaySpaces;
+static uint32_t (*hotkey_focus_window_display)(uint32_t) = window_display_id;
+static uint32_t *(*hotkey_focus_active_displays)(int *) = display_manager_active_display_list;
+static uint32_t (*hotkey_focus_space_display)(uint64_t) = space_display_id;
+static uint64_t (*hotkey_focus_display_space)(uint32_t) = display_space_id;
+static uint64_t *(*hotkey_focus_window_spaces)(uint32_t, int *, bool *) = window_space_list_with_status;
 static void (*hotkey_raise)(ProcessSerialNumber *, uint32_t, AXUIElementRef) = window_manager_focus_window_with_raise;
 static void (*hotkey_activate)(struct window *) = hotkey_activate_owner;
 #else
 #define hotkey_managed_neighbor window_manager_find_closest_managed_window_in_direction
 #define hotkey_copy_topology SLSCopyManagedDisplaySpaces
+#define hotkey_focus_window_display window_display_id
+#define hotkey_focus_active_displays display_manager_active_display_list
+#define hotkey_focus_space_display space_display_id
+#define hotkey_focus_display_space display_space_id
+#define hotkey_focus_window_spaces window_space_list_with_status
 #define hotkey_raise window_manager_focus_window_with_raise
 #define hotkey_activate hotkey_activate_owner
 #endif
@@ -152,10 +151,8 @@ static bool hotkey_await_focus(struct window *target)
     return confirmed || hotkey_focus_confirmed(target);
 }
 
-static bool hotkey_robust_focus_window_direction(enum hotkey_direction direction)
+static bool hotkey_focus_legacy_robust(struct window *focused, enum hotkey_direction direction)
 {
-    struct window *focused = hotkey_focused_window(&g_window_manager);
-    if (!focused) return false;
     struct window *managed = hotkey_managed_neighbor(&g_window_manager, focused, hotkey_window_direction(direction));
     if (managed == focused || !hotkey_focus_candidate(managed)) managed = NULL;
     if (managed) {
@@ -205,6 +202,168 @@ static bool hotkey_robust_focus_window_direction(enum hotkey_direction direction
     }
     hotkey_activate(best);
     return hotkey_await_focus(best);
+}
+
+// A sticky origin can belong to several Spaces; prefer the one visible on its display.
+static bool hotkey_focus_origin_space(struct window *origin, uint64_t *sid)
+{
+    *sid = 0;
+    int count = 0;
+    bool available = false;
+    uint64_t *spaces = hotkey_focus_window_spaces(origin->id, &count, &available);
+    if (!available || !spaces || count <= 0) return false;
+    if (count > 1) {
+        uint32_t display = hotkey_focus_window_display(origin->id);
+        uint64_t current = display ? hotkey_focus_display_space(display) : 0;
+        for (int i = 0; current && i < count; ++i) {
+            if (spaces[i] == current) { *sid = current; return true; }
+        }
+    }
+    uint32_t display = hotkey_focus_space_display(spaces[0]);
+    uint64_t current = display ? hotkey_focus_display_space(display) : 0;
+    if (!current) return false;
+    if (current == spaces[0]) *sid = current;
+    return true;
+}
+
+static uint32_t *hotkey_focus_scope_windows(struct window *origin, enum hotkey_focus_boundary boundary,
+                                           uint32_t *display, int *count, bool *available)
+{
+    *display = 0;
+    *count = 0;
+    *available = false;
+    uint64_t sid = 0;
+    if (boundary == HOTKEY_FOCUS_BOUNDARY_SPACE) {
+        if (!hotkey_focus_origin_space(origin, &sid)) return NULL;
+        if (!sid) { *available = true; return NULL; } // The origin's Space is not visible.
+    } else if (boundary == HOTKEY_FOCUS_BOUNDARY_DISPLAY) {
+        *display = hotkey_focus_window_display(origin->id);
+        if (!*display || !(sid = hotkey_focus_display_space(*display))) return NULL;
+    } else if (boundary == HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS) {
+        CFArrayRef topology = hotkey_copy_topology(g_connection);
+        if (!topology) return NULL;
+        int n = 0;
+        uint64_t *spaces = NULL;
+        if (cf_is_type(topology, CFArrayGetTypeID()) && cfindex_to_int(CFArrayGetCount(topology), &n) && n > 0) {
+            spaces = ts_alloc_list_checked(uint64_t, n);
+            for (int i = 0; spaces && i < n; ++i) {
+                CFTypeRef item = CFArrayGetValueAtIndex(topology, i);
+                if (!cf_is_type(item, CFDictionaryGetTypeID()) ||
+                    !managed_space_id(CFDictionaryGetValue(item, CFSTR("Current Space")), &spaces[i])) {
+                    spaces = NULL;
+                }
+            }
+        }
+        CFRelease(topology);
+        if (!spaces) return NULL;
+        // A partial topology is not an edge: wrapping here could select a
+        // window on the wrong display. Match current Space IDs, not order.
+        int active_count = 0;
+        uint32_t *active = hotkey_focus_active_displays(&active_count);
+        if (!active || active_count != n) return NULL;
+        for (int i = 0; i < active_count; ++i) {
+            uint64_t current = hotkey_focus_display_space(active[i]);
+            if (!current) return NULL;
+            int matches = 0;
+            for (int j = 0; j < n; ++j) if (spaces[j] == current) ++matches;
+            if (matches != 1) return NULL;
+        }
+        return space_window_list_for_connection_with_status(spaces, n, 0, count, false, available);
+    } else {
+        return NULL;
+    }
+    return space_window_list_for_connection_with_status(&sid, 1, 0, count, false, available);
+}
+
+struct hotkey_focus_choice
+{
+    struct window *window;
+    double axis;
+    double perpendicular;
+};
+
+static void hotkey_focus_consider(struct hotkey_focus_choice *choice, struct window *candidate,
+                                  double axis, double perpendicular)
+{
+    if (!choice->window || axis < choice->axis ||
+        (axis == choice->axis && (perpendicular < choice->perpendicular ||
+         (perpendicular == choice->perpendicular && candidate->id < choice->window->id)))) {
+        *choice = (struct hotkey_focus_choice){ candidate, axis, perpendicular };
+    }
+}
+
+static bool hotkey_focus_scoped(struct window *origin, enum hotkey_direction direction,
+                                 struct hotkey_focus_policy policy)
+{
+    int count = 0;
+    uint32_t display = 0;
+    bool available = false;
+    uint32_t *ids = hotkey_focus_scope_windows(origin, policy.boundary, &display, &count, &available);
+    if (!available || !count) return available && policy.on_boundary != HOTKEY_FOCUS_ON_BOUNDARY_FAIL;
+
+    struct window *managed = hotkey_managed_neighbor(&g_window_manager, origin, hotkey_window_direction(direction));
+    struct window *preferred = NULL;
+    struct hotkey_focus_choice forward = {0}, wrap = {0};
+    const bool horizontal = direction == HOTKEY_DIRECTION_WEST || direction == HOTKEY_DIRECTION_EAST;
+    const bool backwards = direction == HOTKEY_DIRECTION_WEST || direction == HOTKEY_DIRECTION_NORTH;
+    for (int i = 0; i < count; ++i) {
+        struct window *candidate = window_manager_find_window(&g_window_manager, ids[i]);
+        if (!hotkey_focus_candidate(candidate) || candidate->id == origin->id) continue;
+        if (policy.include_floating == HOTKEY_FOCUS_FLOATING_EXCLUDE &&
+            (window_check_flag(candidate, WINDOW_FLOAT) || !window_manager_find_managed_window(&g_window_manager, candidate))) continue;
+        if (display) {
+            uint32_t candidate_display = hotkey_focus_window_display(candidate->id);
+            if (!candidate_display) return false;
+            if (candidate_display != display) continue;
+        }
+        if (candidate == managed) preferred = candidate;
+        double dx = CGRectGetMidX(candidate->frame) - CGRectGetMidX(origin->frame);
+        double dy = CGRectGetMidY(candidate->frame) - CGRectGetMidY(origin->frame);
+        if (!isfinite(dx) || !isfinite(dy)) continue;
+        double axis = (horizontal ? dx : dy) * (backwards ? -1 : 1);
+        double perpendicular = horizontal ? fabs(dy) : fabs(dx);
+        if (axis > 0) hotkey_focus_consider(&forward, candidate, axis, perpendicular);
+        else if (policy.on_boundary == HOTKEY_FOCUS_ON_BOUNDARY_WRAP) hotkey_focus_consider(&wrap, candidate, axis, perpendicular);
+    }
+
+    struct window *target = preferred ? preferred : forward.window ? forward.window : wrap.window;
+    if (!target) return policy.on_boundary != HOTKEY_FOCUS_ON_BOUNDARY_FAIL;
+    if (!hotkey_focus_candidate(target)) return false;
+    hotkey_raise(&target->application->psn, target->id, target->ref);
+    if (!policy.robust || hotkey_await_focus(target)) return true;
+    if (target == preferred && forward.window && forward.window != target) {
+        target = forward.window;
+        if (!hotkey_focus_candidate(target)) return false;
+        hotkey_raise(&target->application->psn, target->id, target->ref);
+        if (hotkey_await_focus(target)) return true;
+    }
+    if (!hotkey_focus_candidate(target)) return false;
+    hotkey_activate(target);
+    return hotkey_await_focus(target);
+}
+
+bool hotkey_focus_window_in_direction(struct window *origin, enum hotkey_direction direction,
+                                      struct hotkey_focus_policy policy)
+{
+    int managed_direction = hotkey_window_direction(direction);
+    if (!managed_direction) return false;
+    if (!origin) origin = hotkey_focused_window(&g_window_manager);
+    if (!origin) return false;
+    if (!policy.chained && g_window_manager.focus_wrap) {
+        if (!policy.boundary) policy.boundary = HOTKEY_FOCUS_BOUNDARY_DISPLAY;
+        if (!policy.on_boundary) policy.on_boundary = HOTKEY_FOCUS_ON_BOUNDARY_WRAP;
+    }
+    if (!policy.boundary && !policy.on_boundary && !policy.include_floating) {
+        if (policy.robust) return hotkey_focus_legacy_robust(origin, direction);
+        struct window *target = hotkey_managed_neighbor(&g_window_manager, origin, managed_direction);
+        if (!target) return false;
+        hotkey_raise(&target->application->psn, target->id, target->ref);
+        return true;
+    }
+    if (!policy.boundary) policy.boundary = policy.robust ? HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS : HOTKEY_FOCUS_BOUNDARY_SPACE;
+    if (!policy.on_boundary) policy.on_boundary = policy.robust ? HOTKEY_FOCUS_ON_BOUNDARY_STOP : HOTKEY_FOCUS_ON_BOUNDARY_FAIL;
+    if (!policy.include_floating) policy.include_floating = policy.robust ? HOTKEY_FOCUS_FLOATING_INCLUDE : HOTKEY_FOCUS_FLOATING_EXCLUDE;
+    return hotkey_focus_scoped(origin, direction, policy);
 }
 
 #include "hotkey_application.m"
@@ -264,6 +423,7 @@ static enum view_type hotkey_view_layout(enum hotkey_space_layout layout)
     case HOTKEY_SPACE_LAYOUT_ACCORDION_VERTICAL: return VIEW_ACCORDION_VERTICAL;
     case HOTKEY_SPACE_LAYOUT_COLUMNS: return VIEW_COLUMNS;
     case HOTKEY_SPACE_LAYOUT_ROWS: return VIEW_ROWS;
+    case HOTKEY_SPACE_LAYOUT_SCROLLING: return VIEW_SCROLLING;
     }
     return VIEW_DEFAULT;
 }
@@ -414,6 +574,7 @@ static bool hotkey_cycle_space_layout(void)
     case VIEW_FLOAT:
     case VIEW_COLUMNS:
     case VIEW_ROWS:
+    case VIEW_SCROLLING:
     case VIEW_DEFAULT:
     case VIEW_LAYOUT_COUNT: break;
     }
@@ -475,9 +636,14 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         hotkey_raise(&window->application->psn, window->id, window->ref);
         return true;
     case HOTKEY_ACTION_FOCUS_WINDOW:
-        return action->data.focus_window.robust
-             ? hotkey_robust_focus_window_direction(action->data.focus_window.direction)
-             : hotkey_focus_window_direction(action->data.focus_window.direction);
+        return hotkey_focus_window_in_direction(NULL, action->data.focus_window.direction,
+            (struct hotkey_focus_policy) {
+                .robust = action->data.focus_window.robust,
+                .chained = action->data.focus_window.chained,
+                .boundary = action->data.focus_window.boundary,
+                .on_boundary = action->data.focus_window.on_boundary,
+                .include_floating = action->data.focus_window.include_floating
+            });
     case HOTKEY_ACTION_WARP_WINDOW:
         return hotkey_warp_window_direction(action->data.warp_window.direction);
     case HOTKEY_ACTION_RESIZE_WINDOW:

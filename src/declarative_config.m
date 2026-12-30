@@ -2,11 +2,11 @@
 #include <float.h>
 #include <math.h>
 
-_Static_assert(DECLARATIVE_CONFIG_COUNT == 59, "config inventory changed without declarative coverage");
+_Static_assert(DECLARATIVE_CONFIG_COUNT == 60, "config inventory changed without declarative coverage");
 _Static_assert(DECLARATIVE_RULE_FIELD_COUNT == 18, "rule inventory changed without declarative coverage");
 
 enum { VALIDATOR_BOOL, VALIDATOR_FFM, VALIDATOR_DISPLAY_ORDER, VALIDATOR_WINDOW_ORIGIN, VALIDATOR_FOCUS_FALLBACK, VALIDATOR_WINDOW_PLACEMENT, VALIDATOR_INSERT_POINT, VALIDATOR_OPACITY_DURATION, VALIDATOR_NONNEGATIVE, VALIDATOR_POSITIVE, VALIDATOR_EASING, VALIDATOR_SHADOW, VALIDATOR_MENUBAR, VALIDATOR_MENUBAR_INTERFACE, VALIDATOR_MENUBAR_STYLE, VALIDATOR_SPACE_FILTER, VALIDATOR_UNIT_FLOAT, VALIDATOR_POSITIVE_UNIT, VALIDATOR_NONZERO_U32, VALIDATOR_INT, VALIDATOR_NONNEGATIVE_INT, VALIDATOR_LAYOUT, VALIDATOR_SPLIT_RATIO, VALIDATOR_SPLIT_TYPE, VALIDATOR_AUTO_BALANCE, VALIDATOR_MOUSE_MOD, VALIDATOR_MOUSE_ACTION, VALIDATOR_DROP_ACTION, VALIDATOR_EXTERNAL_BAR, VALIDATOR_SPLIT_OVERFLOW, VALIDATOR_TRACK_WEIGHTS };
-enum { SETTER_DEBUG_OUTPUT, SETTER_MFF, SETTER_MANAGE, SETTER_WINDOW_SUBLAYER_AUTO, SETTER_FFM, SETTER_DISPLAY_ORDER, SETTER_WINDOW_ORIGIN, SETTER_WINDOW_FOCUS_FALLBACK, SETTER_WINDOW_PLACEMENT, SETTER_INSERT_POINT, SETTER_WINDOW_ZOOM_PERSIST, SETTER_OPACITY, SETTER_OPACITY_DURATION, SETTER_ANIMATION_DURATION, SETTER_ANIMATION_EASING, SETTER_SHADOW, SETTER_MENUBAR, SETTER_MENUBAR_INTERFACE, SETTER_MENUBAR_STYLE, SETTER_SPACE_FILTER, SETTER_MENUBAR_OPACITY, SETTER_ACTIVE_WINDOW_OPACITY, SETTER_NORMAL_WINDOW_OPACITY, SETTER_INACTIVE_WINDOW_DIM, SETTER_INACTIVE_WINDOW_OPACITY, SETTER_ACTIVE_WINDOW_HIGHLIGHT, SETTER_ACTIVE_WINDOW_HIGHLIGHT_COLOR, SETTER_ACTIVE_WINDOW_HIGHLIGHT_RADIUS, SETTER_ACTIVE_WINDOW_HIGHLIGHT_WIDTH, SETTER_INSERT_FEEDBACK_COLOR, SETTER_INSERT_FEEDBACK_RADIUS, SETTER_INSERT_FEEDBACK_WIDTH, SETTER_TOP_PADDING, SETTER_BOTTOM_PADDING, SETTER_LEFT_PADDING, SETTER_RIGHT_PADDING, SETTER_LAYOUT, SETTER_WINDOW_GAP, SETTER_ACCORDION_PADDING, SETTER_SINGLE_WINDOW_MAX_WIDTH, SETTER_SINGLE_WINDOW_MIN_WIDTH, SETTER_SINGLE_WINDOW_WIDTH_RATIO, SETTER_SPLIT_RATIO, SETTER_SPLIT_TYPE, SETTER_AUTO_BALANCE, SETTER_NATIVE_EDGE_RESIZE, SETTER_MOUSE_BSP_LIVE_RESIZE, SETTER_MOUSE_MOD, SETTER_MOUSE_ACTION1, SETTER_MOUSE_ACTION2, SETTER_MOUSE_DROP_ACTION, SETTER_EXTERNAL_BAR, SETTER_DIRECT_SPACE_SWITCH, SETTER_SKIP_SPACE_ANIMATION, SETTER_MINIMUM_TILE_WIDTH, SETTER_MINIMUM_TILE_HEIGHT, SETTER_SPLIT_OVERFLOW, SETTER_TRACK_LIMIT, SETTER_TRACK_WEIGHTS };
+enum { SETTER_DEBUG_OUTPUT, SETTER_MFF, SETTER_FOCUS_WRAP, SETTER_MANAGE, SETTER_WINDOW_SUBLAYER_AUTO, SETTER_FFM, SETTER_DISPLAY_ORDER, SETTER_WINDOW_ORIGIN, SETTER_WINDOW_FOCUS_FALLBACK, SETTER_WINDOW_PLACEMENT, SETTER_INSERT_POINT, SETTER_WINDOW_ZOOM_PERSIST, SETTER_OPACITY, SETTER_OPACITY_DURATION, SETTER_ANIMATION_DURATION, SETTER_ANIMATION_EASING, SETTER_SHADOW, SETTER_MENUBAR, SETTER_MENUBAR_INTERFACE, SETTER_MENUBAR_STYLE, SETTER_SPACE_FILTER, SETTER_MENUBAR_OPACITY, SETTER_ACTIVE_WINDOW_OPACITY, SETTER_NORMAL_WINDOW_OPACITY, SETTER_INACTIVE_WINDOW_DIM, SETTER_INACTIVE_WINDOW_OPACITY, SETTER_ACTIVE_WINDOW_HIGHLIGHT, SETTER_ACTIVE_WINDOW_HIGHLIGHT_COLOR, SETTER_ACTIVE_WINDOW_HIGHLIGHT_RADIUS, SETTER_ACTIVE_WINDOW_HIGHLIGHT_WIDTH, SETTER_INSERT_FEEDBACK_COLOR, SETTER_INSERT_FEEDBACK_RADIUS, SETTER_INSERT_FEEDBACK_WIDTH, SETTER_TOP_PADDING, SETTER_BOTTOM_PADDING, SETTER_LEFT_PADDING, SETTER_RIGHT_PADDING, SETTER_LAYOUT, SETTER_WINDOW_GAP, SETTER_ACCORDION_PADDING, SETTER_SINGLE_WINDOW_MAX_WIDTH, SETTER_SINGLE_WINDOW_MIN_WIDTH, SETTER_SINGLE_WINDOW_WIDTH_RATIO, SETTER_SPLIT_RATIO, SETTER_SPLIT_TYPE, SETTER_AUTO_BALANCE, SETTER_NATIVE_EDGE_RESIZE, SETTER_MOUSE_BSP_LIVE_RESIZE, SETTER_MOUSE_MOD, SETTER_MOUSE_ACTION1, SETTER_MOUSE_ACTION2, SETTER_MOUSE_DROP_ACTION, SETTER_EXTERNAL_BAR, SETTER_DIRECT_SPACE_SWITCH, SETTER_SKIP_SPACE_ANIMATION, SETTER_MINIMUM_TILE_WIDTH, SETTER_MINIMUM_TILE_HEIGHT, SETTER_SPLIT_OVERFLOW, SETTER_TRACK_LIMIT, SETTER_TRACK_WEIGHTS };
 enum { SYNTAX_METADATA, SYNTAX_FLAG, SYNTAX_MATCHER, SYNTAX_SELECTOR, SYNTAX_SHARED_FLAG, SYNTAX_EFFECT };
 
 const struct declarative_config_descriptor declarative_config_descriptors[] = {
@@ -1883,6 +1883,38 @@ static bool convert_spaces(struct model_builder *b, id object, struct declarativ
     }
     return true;
 }
+static bool convert_strip_width(id value, unsigned *width)
+{
+    if (!is_number(value)) return false;
+    double ratio = [value doubleValue];
+    if (!isfinite(ratio) || ratio < 0.01 || ratio > 1.0) return false;
+    *width = (unsigned)round(100*ratio);
+    return true;
+}
+
+static bool convert_strip(NSDictionary *object, struct strip_defaults *out)
+{
+    if (![object isKindOfClass:NSDictionary.class]) return false;
+    for (NSString *key in object) {
+        id value = object[key];
+        if ([key isEqual:@"center"]) {
+            if ([value isEqual:@"always"]) out->mode = STRIP_CENTER;
+            else if ([value isEqual:@"never"]) out->mode = STRIP_REVEAL;
+            else if ([value isEqual:@"on_overflow"]) out->mode = STRIP_OVERFLOW;
+            else return false;
+        } else if ([key isEqual:@"default_width"]) {
+            if (!convert_strip_width(value, &out->width)) return false;
+        } else if ([key isEqual:@"widths"]) {
+            if (![value isKindOfClass:NSArray.class] || ![value count] || [value count] > 16) return false;
+            for (id ratio in value) {
+                if (!convert_strip_width(ratio, &out->presets[out->count])) return false;
+                ++out->count;
+            }
+        } else return false;
+    }
+    return true;
+}
+
 static bool convert_root(id root, struct model_builder *b) {
     if (![root isKindOfClass:[NSDictionary class]])
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$", "expected top-level object");
@@ -1890,7 +1922,7 @@ static bool convert_root(id root, struct model_builder *b) {
     for (NSString *k in d)
         if (!([k isEqualToString:@"version"] || [k isEqualToString:@"config"] || [k isEqualToString:@"spaces"] ||
               [k isEqualToString:@"modes"] || [k isEqualToString:@"active_mode"] || [k isEqualToString:@"rules"] ||
-              [k isEqualToString:@"keyboard"] || [k isEqualToString:@"display_preferences"] || [k isEqualToString:@"displays"]))
+              [k isEqualToString:@"keyboard"] || [k isEqualToString:@"scrolling"] || [k isEqualToString:@"display_preferences"] || [k isEqualToString:@"displays"]))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.<unknown>", "unknown top-level field");
     int version;
     if (!d[@"version"])
@@ -1905,6 +1937,8 @@ static bool convert_root(id root, struct model_builder *b) {
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.keyboard", "field requires version 3");
     if (d[@"config"] && !convert_config_object(b, d[@"config"], b->model->config, false, "$.config"))
         return false;
+    if (d[@"scrolling"] && !convert_strip(d[@"scrolling"], &b->model->scrolling))
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.scrolling", "invalid scrolling center or width presets");
     if (d[@"display_preferences"] && !convert_preferences(b, d[@"display_preferences"])) return false;
     if (d[@"displays"] && !convert_displays(b, d[@"displays"])) return false;
     size_t total = 0;

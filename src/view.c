@@ -2045,7 +2045,10 @@ void view_serialize_with_context(FILE *rsp, struct view *view, uint64_t flags,
         if (did_output) fprintf(rsp, ",\n");
 
         int window_count = 0;
-        uint32_t *window_list = space_window_list(view->sid, &window_count, true);
+        bool available = false;
+        uint64_t sid = view->sid;
+        uint32_t *window_list = space_window_list_for_connection_with_status(&sid, 1, 0, &window_count, true, &available);
+        if (!available) workspace_capture_incomplete();
 
         fprintf(rsp, "\t\"windows\":[");
         for (int i = 0; i < window_count; ++i) {
@@ -2252,6 +2255,38 @@ static void view_update_tracks(struct view *view)
     int count = view_track_count(view);
     root->has_window_areas = count > 0;
     if (!count) return;
+
+    if (view->layout == VIEW_SCROLLING) {
+        const struct declarative_config_model *model = declarative_installed_model();
+        struct strip_defaults defaults = model ? model->scrolling : (struct strip_defaults){0};
+        int focus = view_track_index(view, g_window_manager.focused_window_id);
+        int previous = view_track_index(view, view->strip_focus);
+        if (focus < 0) focus = previous < 0 ? 0 : previous;
+        if (previous < 0) previous = focus;
+        unsigned pct[NODE_MAX_WINDOW_COUNT];
+        double start[NODE_MAX_WINDOW_COUNT], widths[NODE_MAX_WINDOW_COUNT];
+        for (int i = 0; i < count; ++i) {
+            pct[i] = view->strip.fit == i+1 ? 100 : view->strip.widths[i];
+            if (!pct[i] && strip_app_widths.count && root->window_list[i]) {
+                struct window *w = window_manager_find_window(&g_window_manager, root->window_list[i]);
+                if (w && w->application) {
+                    NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:w->application->pid].bundleIdentifier;
+                    if (bundle) pct[i] = [strip_app_widths[bundle] unsignedIntValue];
+                }
+            }
+            if (!pct[i]) pct[i] = view->strip.default_width ?: defaults.width;
+        }
+        view->strip_offset = strip_project(count,focus,previous,view->strip.mode ?: defaults.mode,root->area.w,
+            fmax(0,window_node_get_gap(view)),view->strip_offset,pct,start,widths);
+        view->strip_focus = root->window_list[focus];
+        for (int i = 0; i < root->window_count; ++i) {
+            int slot = i < count ? i : count-1;
+            root->window_area[i] = root->area;
+            root->window_area[i].x += (float)start[slot];
+            root->window_area[i].w = (float)widths[slot];
+        }
+        return;
+    }
 
     bool columns = view->layout == VIEW_COLUMNS;
     double origin = columns ? root->area.x : root->area.y;

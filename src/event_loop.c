@@ -1009,6 +1009,12 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     }
     if (!view) return;
 
+    if (focus_changed && view->layout == VIEW_SCROLLING) {
+        window_node_make_window_order_head(view->root, window->id);
+        view_update(view);
+        view_flush(view);
+        return;
+    }
     if (focus_changed && view_layout_is_accordion(view->layout)) {
         view_update(view);
         view_flush(view);
@@ -3350,6 +3356,8 @@ static enum mouse_drop_action mouse_drag_choice(struct mouse_state *ms, struct w
     return next;
 }
 
+#include "zone_dispatch.m"
+
 static void mouse_drag_end(int64_t button, CGPoint point)
 {
     if (!mouse_drag_event_is_owner(&g_mouse_state, button)) return;
@@ -3400,6 +3408,7 @@ static void mouse_drag_end(int64_t button, CGPoint point)
         if (!cursor_sid) goto reset;
         struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
         if (!dst_view) goto reset;
+        if (g_mouse_state.current_action != MOUSE_MODE_RESIZE && zone_drag(src_view,dst_view,drag_window,point,true)) goto reset;
 
         struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, drag_window->id);
         if (!window) window = window_manager_find_window_at_point(&g_window_manager, point);
@@ -3462,6 +3471,8 @@ reset:
 
 static EVENT_HANDLER(MOUSE_DOWN)
 {
+    zone_preview_window = 0;
+    zone_shift = false;
     enum mouse_mode action = (enum mouse_mode) param1;
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     native_move_end(&g_mouse_state, g_mouse_state.native_move.button);
@@ -3533,6 +3544,7 @@ static void native_move_prepare_drop(int64_t button, CGPoint point)
 static EVENT_HANDLER(MOUSE_UP)
 {
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
+    zone_shift = (CGEventGetFlags(context) & kCGEventFlagMaskShift) != 0;
     native_resize_mouse_up(button);
     native_move_prepare_drop(button, CGEventGetLocation(context));
     native_move_end(&g_mouse_state, button);
@@ -3548,6 +3560,8 @@ static void mouse_drag_update_feedback(struct window *drag_window, struct view *
 {
     uint64_t sid = event_loop_test_drag_display_space_id(event_loop_test_drag_point_display_id(point));
     struct view *dst_view = sid ? space_manager_find_view(&g_space_manager, sid) : NULL;
+    zone_preview_window = 0;
+    if (zone_drag(src_view,dst_view,drag_window,point,false)) return;
     if (!src_view || !dst_view || view_layout_is_tracks(src_view->layout) ||
         view_layout_is_tracks(dst_view->layout)) {
         mouse_drag_clear_feedback(&g_mouse_state);
@@ -3615,6 +3629,7 @@ static void native_move_preview(struct window *window)
 
 static EVENT_HANDLER(MOUSE_DRAGGED)
 {
+    zone_shift = (CGEventGetFlags(context) & kCGEventFlagMaskShift) != 0;
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     CGPoint point = CGEventGetLocation(context);
     if (!mouse_drag_event_is_owner(&g_mouse_state, button)) {
@@ -3958,6 +3973,19 @@ static void event_loop_sync_complete(struct event_loop_sync *sync, bool result)
     sync->completed = true;
     pthread_cond_signal(&sync->cond);
     pthread_mutex_unlock(&sync->mutex);
+}
+
+static bool strip_wheel_enabled;
+static EVENT_HANDLER(STRIP_STEP)
+{
+    (void)context;
+    if (mission_control_is_active() || !__atomic_load_n(&strip_wheel_enabled, __ATOMIC_ACQUIRE)) return;
+    struct window *origin = window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
+    struct view *view = origin ? window_manager_find_managed_window(&g_window_manager,origin) : NULL;
+    if (!view || view->layout != VIEW_SCROLLING) return;
+    struct window *next = window_manager_find_closest_managed_window_in_direction(&g_window_manager,origin,
+        param1 > 0 ? DIR_EAST : DIR_WEST);
+    if (next) window_manager_focus_window_with_raise(&next->application->psn,next->id,next->ref);
 }
 
 static EVENT_HANDLER(WINDOW_DIM_OPACITY_RESUME)
@@ -4733,6 +4761,78 @@ static void event_loop_finish_window_dimming(struct event_loop *event_loop, stru
     }
 }
 
+static bool event_loop_admit_producer(struct event_loop *event_loop);
+static void event_loop_leave_producer(struct event_loop *event_loop);
+
+static dispatch_source_t event_loop_subscription_timer;
+static uint64_t event_loop_subscription_deadline;
+static bool event_loop_subscription_timer_fired;
+
+static void event_loop_service_subscriptions(void)
+{
+    if (!subscription_state_count && !event_loop_subscription_deadline) return;
+    uint64_t deadline = subscription_state_service();
+    bool fired = __atomic_exchange_n(&event_loop_subscription_timer_fired, false, __ATOMIC_ACQ_REL);
+    if (deadline == event_loop_subscription_deadline && !fired) return;
+
+    if (!event_loop_subscription_timer) {
+        if (!deadline) return;
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        if (!timer) {
+            subscription_close_state();
+            return;
+        }
+        uint64_t generation = event_loop_generation_snapshot(&g_event_loop);
+        dispatch_source_set_event_handler(timer, ^{
+            // The timer only wakes the worker; it never touches inventory or sockets.
+            if (!event_loop_admit_producer(&g_event_loop)) return;
+            if (event_loop_generation_snapshot(&g_event_loop) == generation) {
+                __atomic_store_n(&event_loop_subscription_timer_fired, true, __ATOMIC_RELEASE);
+                sem_post(g_event_loop.semaphore);
+            }
+            event_loop_leave_producer(&g_event_loop);
+        });
+        event_loop_subscription_timer = timer;
+        dispatch_resume(timer);
+    }
+
+    event_loop_subscription_deadline = deadline;
+    uint64_t now = socket_io_monotonic_ns();
+    int64_t delay = deadline > now ? (int64_t) (deadline - now) : 0;
+    dispatch_time_t when = deadline ? dispatch_time(DISPATCH_TIME_NOW, delay) : DISPATCH_TIME_FOREVER;
+    dispatch_source_set_timer(event_loop_subscription_timer, when, DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+}
+
+static bool event_loop_event_affects_subscription_state(enum event_type type)
+{
+    switch (type) {
+    case MOUSE_DOWN:
+    case MOUSE_MOVED:
+    case DROP_PREVIEW_TICK:
+    case ACTIVE_WINDOW_HIGHLIGHT_REFRESH:
+    case MANAGED_WINDOW_CORRECTION_HINT:
+    case WINDOW_TITLE_CHANGED:
+    case MENU_BAR_REFRESH:
+    case HOTKEY_MODE_CHANGED:
+    case WINDOW_DIM_OPACITY_RESUME:
+        return false;
+    default:
+        // Includes mutations that don't produce a signal, e.g. IPC layout commands.
+        return true;
+    }
+}
+
+static void event_loop_stop_subscription_timer(void)
+{
+    if (!event_loop_subscription_timer) return;
+    dispatch_source_cancel(event_loop_subscription_timer);
+    dispatch_release(event_loop_subscription_timer);
+    event_loop_subscription_timer = NULL;
+    event_loop_subscription_deadline = 0;
+    __atomic_store_n(&event_loop_subscription_timer_fired, false, __ATOMIC_RELEASE);
+}
+
 static void *event_loop_run(void *context)
 {
     struct event event;
@@ -4771,6 +4871,12 @@ static void *event_loop_run(void *context)
                 event_signal_flush();
                 ts_reset();
 
+                if (event_loop == &g_event_loop && subscription_state_count) {
+                    if (event_loop_event_affects_subscription_state(event.type)) {
+                        subscription_state_mark_dirty(socket_io_monotonic_ns());
+                    }
+                    event_loop_service_subscriptions();
+                }
                 profile_end_and_print();
             }
             bool topology_work = event_loop_consume_topology_resync(event_loop);
@@ -4779,7 +4885,11 @@ static void *event_loop_run(void *context)
             refresh_dims = true;
             event_signal_flush();
             ts_reset();
+            if (event_loop == &g_event_loop && subscription_state_count) {
+                subscription_state_mark_dirty(socket_io_monotonic_ns());
+            }
         }
+        if (event_loop == &g_event_loop) event_loop_service_subscriptions();
         event_loop_finish_window_dimming(event_loop, &g_window_manager, had_dims, refresh_dims);
         event_loop_execute_final_sync(event_loop);
 
@@ -5308,6 +5418,7 @@ void event_loop_end(struct event_loop *event_loop)
     sem_post(event_loop->semaphore);
     pthread_join(event_loop->thread, NULL);
     if (event_loop == &g_event_loop) {
+        event_loop_stop_subscription_timer();
         subscription_close_all();
         mission_control_session_reset();
         g_mission_control_mode = MISSION_CONTROL_MODE_INACTIVE;

@@ -2681,7 +2681,8 @@ static bool declarative_space_transition_commit_impl(struct declarative_space_tr
         struct declarative_space_prepared_target *target = &p->targets[i];
         struct view *view = target->target.view;
         struct view_track_settings tracks = declarative_space_effective_tracks(&target->effective);
-        bool geometry_changed = target->changed || view->layout != declarative_space_final_layout(target) ||
+        bool geometry_changed = target->changed || view->layout == VIEW_SCROLLING ||
+            view->layout != declarative_space_final_layout(target) ||
             (view_layout_is_tracks(view->layout) && !view_track_settings_equal(&view->tracks, &tracks)) ||
             view->top_padding != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer ||
             view->bottom_padding != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_BOTTOM_PADDING].value.integer ||

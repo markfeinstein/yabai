@@ -69,7 +69,7 @@ def frame(value):
     return result if len(result) == 4 else None
 
 
-LAYOUT = one_of("default", "bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows")
+LAYOUT = one_of("default", "bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows", "scrolling")
 SPLIT = one_of("none", "vertical", "horizontal", "auto")
 SOURCE = one_of("builtin", "global", "display", "space", "runtime-global", "runtime-space")
 DISPLAY_FIELDS = {

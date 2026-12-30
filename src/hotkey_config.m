@@ -257,8 +257,8 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
         out->type = HOTKEY_ACTION_FOCUS_MARK;
         strcpy(out->data.mark, name.UTF8String);
     } else if ([type isEqualToString:@"focus_window"]) {
-        const char *keys[] = {"type", "direction", "robust"};
-        if (!hotkey_dictionary_has_only_keys(b, action, keys, 3, base)) return false;
+        const char *keys[] = {"type", "direction", "robust", "boundary", "on_boundary", "include_floating"};
+        if (!hotkey_dictionary_has_only_keys(b, action, keys, array_count(keys), base)) return false;
         json_path_format(path, sizeof(path), "%s.direction", base);
         int direction = hotkey_direction_value(action[@"direction"]);
         if (direction < 0) return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid focus direction");
@@ -270,6 +270,37 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "robust must be boolean");
         }
         out->data.focus_window.robust = robust ? [robust boolValue] : false;
+        id boundary = action[@"boundary"];
+        if (boundary) {
+            for (enum hotkey_focus_boundary value = HOTKEY_FOCUS_BOUNDARY_SPACE;
+                 value <= HOTKEY_FOCUS_BOUNDARY_ALL_DISPLAYS; ++value) {
+                if ([boundary isEqual:@(hotkey_focus_boundary_name(value))]) out->data.focus_window.boundary = value;
+            }
+            if (!out->data.focus_window.boundary) {
+                json_path_format(path, sizeof(path), "%s.boundary", base);
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "boundary must be space, display, or all_displays");
+            }
+        }
+        id on_boundary = action[@"on_boundary"];
+        if (on_boundary) {
+            for (enum hotkey_focus_on_boundary value = HOTKEY_FOCUS_ON_BOUNDARY_STOP;
+                 value <= HOTKEY_FOCUS_ON_BOUNDARY_WRAP; ++value) {
+                if ([on_boundary isEqual:@(hotkey_focus_on_boundary_name(value))]) out->data.focus_window.on_boundary = value;
+            }
+            if (!out->data.focus_window.on_boundary) {
+                json_path_format(path, sizeof(path), "%s.on_boundary", base);
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "on_boundary must be stop, fail, or wrap");
+            }
+        }
+        id include_floating = action[@"include_floating"];
+        if (include_floating) {
+            if (CFGetTypeID((CFTypeRef)include_floating) != CFBooleanGetTypeID()) {
+                json_path_format(path, sizeof(path), "%s.include_floating", base);
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "include_floating must be boolean");
+            }
+            out->data.focus_window.include_floating = [include_floating boolValue]
+                ? HOTKEY_FOCUS_FLOATING_INCLUDE : HOTKEY_FOCUS_FLOATING_EXCLUDE;
+        }
     } else if ([type isEqualToString:@"warp_window"]) {
         const char *keys[] = {"type", "direction"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
@@ -336,7 +367,7 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
     } else if ([type isEqualToString:@"set_space_layout"]) {
         const char *keys[] = {"type", "layout"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
-        static const char *values[] = {"bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows"};
+        static const char *values[] = {"bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows", "scrolling"};
         json_path_format(path, sizeof(path), "%s.layout", base);
         int layout = enum_value(action[@"layout"], values, sizeof(values) / sizeof(*values));
         if (layout < 0) return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "invalid Space layout");

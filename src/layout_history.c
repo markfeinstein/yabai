@@ -201,6 +201,7 @@ static bool layout_history_capture(struct window_manager *wm, struct view *view,
         view->layout == VIEW_FLOAT || !layout_history_copy_uuid(view->uuid, image->uuid)) return false;
 
     image->layout = view->layout;
+    image->strip = view->strip;
     image->explicit_layout = view_check_flag(view, VIEW_LAYOUT) != 0;
     image->single_window_zoom = view_check_flag(view, VIEW_SINGLE_WINDOW_ZOOM) != 0;
     image->layout_ownership = view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT];
@@ -257,7 +258,8 @@ static bool layout_history_same_state(const struct layout_history_image *a,
                                       const struct layout_history_image *b, bool include_window_order)
 {
     if (a->sid != b->sid || strcmp(a->uuid, b->uuid) || !layout_history_same_inventory(a, b) ||
-        !layout_history_same_scaffold(a, b) || a->layout != b->layout || !layout_history_same_layout_owner(a, b) ||
+        !layout_history_same_scaffold(a, b) || a->layout != b->layout ||
+        memcmp(&a->strip, &b->strip, sizeof(a->strip)) || !layout_history_same_layout_owner(a, b) ||
         a->single_window_zoom != b->single_window_zoom || a->insertion_point != b->insertion_point ||
         a->node_count != b->node_count) return false;
     for (unsigned i = 0; i < a->node_count; ++i) {
@@ -540,6 +542,7 @@ static enum layout_history_result layout_history_apply(struct view *view,
     struct window_node *retired = view->root;
     view->root = nodes[0];
     view->layout = target->layout;
+    view->strip = target->strip;
     view->insertion_point = target->insertion_point;
     view->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_LAYOUT] = target->layout_ownership;
     view_clear_flag(view, VIEW_LAYOUT | VIEW_SINGLE_WINDOW_ZOOM);

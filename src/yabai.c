@@ -5,6 +5,8 @@
 #define SERVICE_START_OPT       "--start-service"
 #define SERVICE_RESTART_OPT     "--restart-service"
 #define SERVICE_STOP_OPT        "--stop-service"
+#include "window_picker.m"
+#include "workspace_overview.m"
 #define CLIENT_OPT_LONG         "--message"
 #define CLIENT_OPT_SHRT         "-m"
 #define CONFIG_OPT_LONG         "--config"
@@ -101,18 +103,21 @@ static int client_read_subscription(int fd, FILE *out, FILE *errors)
             if (ready < 1) return EXIT_FAILURE;
         }
         struct daemon_response_frame frame;
-        char line[4096];
         uint64_t deadline = socket_io_deadline_after_ms(CLIENT_RESPONSE_INACTIVITY_TIMEOUT_MS);
         if (!socket_io_read_exact_until(fd, &frame, sizeof(frame), deadline) ||
-            !daemon_response_frame_is_valid(&frame) || !frame.length || frame.length > sizeof(line) ||
-            !socket_io_read_exact_until(fd, line, frame.length, deadline)) return EXIT_FAILURE;
-        if (frame.failed) {
+            !daemon_response_frame_is_valid(&frame) || !frame.length || frame.length > WORKSPACE_STATE_MAX_BYTES)
+            return EXIT_FAILURE;
+        char *line = malloc(frame.length);
+        if (!line) return EXIT_FAILURE;
+        bool complete = socket_io_read_exact_until(fd, line, frame.length, deadline);
+        if (complete && frame.failed) {
             size_t skip = line[0] == FAILURE_MESSAGE[0];
             fwrite(line + skip, 1, frame.length - skip, errors);
-            return EXIT_FAILURE;
         }
-        if (line[frame.length - 1] != '\n' || fwrite(line, 1, frame.length, out) != frame.length ||
-            fflush(out) != 0) return EXIT_FAILURE;
+        bool printed = complete && !frame.failed && line[frame.length - 1] == '\n' &&
+                       fwrite(line, 1, frame.length, out) == frame.length && fflush(out) == 0;
+        free(line);
+        if (!printed) return EXIT_FAILURE;
     }
 }
 
@@ -283,6 +288,16 @@ static void parse_arguments(int argc, char **argv)
 
     if ((string_equals(argv[1], CLIENT_OPT_LONG)) ||
         (string_equals(argv[1], CLIENT_OPT_SHRT))) {
+        if (argc >= 4 && string_equals(argv[2], "window") && string_equals(argv[3], "--hints")) {
+            @autoreleasepool {
+                exit(argc > 5 ? 1 : picker_run(argc == 5 ? [NSString stringWithUTF8String:argv[4]] : @"focus"));
+            }
+        }
+        if (argc >= 4 && string_equals(argv[2], "space") && string_equals(argv[3], "--overview")) {
+            @autoreleasepool {
+                exit(argc > 5 ? 1 : overview_run(argc == 5 ? [NSString stringWithUTF8String:argv[4]] : nil));
+            }
+        }
         exit(client_send_message(argc-1, argv+1));
     }
 

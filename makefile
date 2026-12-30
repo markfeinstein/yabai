@@ -116,6 +116,13 @@ install: release
 
 test:
 	$(MAKE) -C tests run
+	@set -eu; mkdir -p '$(BUILD_PATH)/workflow-tests'; \
+	for name in window_picker workspace_overview drop_zones; do \
+	    $(XCRUN) clang -framework Cocoa "tests/$$name.m" -o "$(BUILD_PATH)/workflow-tests/$$name"; \
+	    "$(BUILD_PATH)/workflow-tests/$$name"; \
+	done
+	$(XCRUN) clang tests/scroll_strip.c -o '$(BUILD_PATH)/workflow-tests/scroll_strip'
+	'$(BUILD_PATH)/workflow-tests/scroll_strip'
 
 test-asan:
 	$(MAKE) -C tests run-asan
