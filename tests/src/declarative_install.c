@@ -451,6 +451,8 @@ TEST_FUNC(declarative_startup_install_publishes_owned_generation_atomically,
     TEST_CHECK(policy_view->left_padding, 3);
     TEST_CHECK(policy_view->right_padding, 4);
     TEST_CHECK(policy_view->window_gap, 5);
+    TEST_CHECK(policy_view->policy_source[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP], DECLARATIVE_SETTING_NATIVE_SPACE);
+    TEST_CHECK(policy_view->policy_index[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP], 1U);
     TEST_CHECK(policy_view->split_type, SPLIT_X);
     TEST_CHECK(policy_view->auto_balance, SPLIT_X);
     TEST_CHECK(g_window_manager.configured_ffm_mode, FFM_AUTOFOCUS);

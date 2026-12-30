@@ -38,6 +38,7 @@ static CFStringRef ax_window_notification[] =
     WINDOW_PROPERTY_ENTRY("pid",                  WINDOW_PROPERTY_PID,                 0x000000002) \
     WINDOW_PROPERTY_ENTRY("app",                  WINDOW_PROPERTY_APP,                 0x000000004) \
     WINDOW_PROPERTY_ENTRY("title",                WINDOW_PROPERTY_TITLE,               0x000000008) \
+    WINDOW_PROPERTY_ENTRY("mark",                WINDOW_PROPERTY_MARK,                0x4000000000) \
     WINDOW_PROPERTY_ENTRY("scratchpad",           WINDOW_PROPERTY_SCRATCHPAD,          0x000000010) \
     WINDOW_PROPERTY_ENTRY("frame",                WINDOW_PROPERTY_FRAME,               0x000000020) \
     WINDOW_PROPERTY_ENTRY("role",                 WINDOW_PROPERTY_ROLE,                0x000000040) \
@@ -183,6 +184,7 @@ struct window
     uint32_t dim_main_window_id;
     struct active_window_highlight dim;
     int layer;
+    char mark[WINDOW_MARK_CAPACITY];
     char *scratchpad;
     struct fullscreen_slot *fullscreen_slot;
     bool fullscreen_slot_exit_confirmed;

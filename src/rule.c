@@ -324,6 +324,9 @@ static const char *rule_resolve_contribution(struct rule *rule, const struct rul
         if (!rule_resolve_last_desktop(context, &effects->sid, request_reconcile)) reason = "last-desktop-unresolved";
     } else if (rule->space_by_uuid) {
         if (!rule_resolve_space_uuid(rule, context, &effects->sid)) reason = "space-uuid-unresolved";
+    } else if (rule->display_preference[0]) {
+        effects->did = resolve_display_preference(rule->display_preference);
+        if (!effects->did) reason = "display-preference-unresolved";
     } else if (rule->target_unavailable) {
         reason = "index-unavailable-at-load";
     } else if (effects->sid) {

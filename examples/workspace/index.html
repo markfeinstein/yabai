@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Workspace editor · yabai</title>
+<style>
+body {color:#dae5f3;background:#121922;font:16px system-ui;margin:4vw auto;width:min(92vw,1100px)}
+button,select,input {font:inherit;accent-color:#5eead4}
+button,select {padding:.5em;background:#203449;color:inherit;border:1px solid #567590;border-radius:6px}
+button:hover,button[aria-pressed=true] {background:#14665e}
+header,section {display:flex;gap:1em;flex-wrap:wrap;align-items:center}
+#screen {display:flex;margin:2em auto;border:2px solid #658599;overflow:auto}
+.tile {display:flex;flex:1;min-width:0;min-height:0;gap:4px}
+.leaf {padding:5px;overflow:auto;background:#19293a}
+.leaf button {flex:1;min-width:5em;overflow:auto}
+input[type=range] {width:11px;margin:0;writing-mode:vertical-lr;cursor:ew-resize}
+.down {flex-direction:column}
+.down>input[type=range] {height:11px;width:100%;writing-mode:horizontal-tb;cursor:ns-resize}
+p {line-height:1.6}
+</style>
+<h1>Workspace editor</h1>
+<header>
+<label>Open diagnostic bundle <input id="file" type="file" accept=".json"></label>
+<label>Display <select id="aspect"><option value="16/10">Laptop</option><option value="21/9">Ultrawide</option><option value="9/16">Portrait</option></select></label>
+<button id="save">Export template</button>
+</header>
+<p id="status" role="status">Sample BSP · Select two slots to swap. Drag split controls to resize.</p>
+<div id="screen"></div>
+<p>Offline approximation. Gaps, zoom, constraints and track policies are not simulated.
+Export uses marks like <code>slot-42</code>, not application names. Assign those marks before previewing the template.</p>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</html>

@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include "layout_decision.h"
 
 extern int g_connection;
 extern struct display_manager g_display_manager;
@@ -362,6 +363,7 @@ static void area_make_pair_for_node(struct view *view, struct window_node *node)
     int gap     = window_node_get_gap(view);
 
     area_make_pair(split, gap, ratio, &node->area, &node->left->area, &node->right->area);
+    layout_decision_capture_split(split, gap, ratio, &node->area, &node->left->area, &node->right->area);
 
     node->split = split;
     node->ratio = ratio;

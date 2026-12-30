@@ -213,6 +213,476 @@ static CFStringRef message_test_layout_parent(int cid, uint64_t sid)
     TEST_OVERRIDE(window_test_space_for_id, message_test_layout_window_space); \
     TEST_OVERRIDE(g_window_manager.focused_window_id, 0);
 
+static NSDictionary *message_test_template_preview(char *wire)
+{
+    FILE *response = tmpfile();
+    if (!response) return nil;
+    handle_domain_space(response, message_test_token("space"), wire);
+    long length = ftell(response);
+    if (length <= 0) { fclose(response); return nil; }
+    rewind(response);
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)length];
+    bool ok = fread(data.mutableBytes, 1, data.length, response) == data.length;
+    fclose(response);
+    return ok ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+}
+
+#define MESSAGE_TEST_TEMPLATE_FIXTURE \
+    MESSAGE_TEST_LAYOUT_FIXTURE; \
+    char directory[] = "/tmp/yabai-template.XXXXXX"; \
+    if (!mkdtemp(directory)) return false; \
+    TEST_OVERRIDE(layout_template_directory, @(directory)); \
+    NSString *path = [@(directory) stringByAppendingPathComponent:@"desk.json"]; \
+    strcpy(fixture.windows[0].mark, "editor"); \
+    strcpy(fixture.windows[1].mark, "shell"); \
+    strcpy(fixture.windows[2].mark, "web"); \
+    char save[] = "--save-template\0desk\0"; \
+    TEST_CHECK(message_test_layout_history_response(save, NULL), true);
+
+TEST_FUNC(message_workspace_template,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    char preview[] = "--preview-template\0desk\0";
+    char apply[] = "--apply-template\0desk\0";
+    strcpy(fixture.windows[0].mark, "web");
+    TEST_CHECK(message_test_layout_history_response(apply, "unmatched"), true);
+    TEST_CHECK(fixture.flushes, 0);
+    strcpy(fixture.windows[2].mark, "editor");
+    TEST_CHECK([message_test_template_preview(preview)[@"windows"] isEqual:(@[@12302, @12301, @12300])], true);
+    TEST_CHECK(fixture.flushes, 0);
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    TEST_CHECK(fixture.view.root->left->window_list[0], 12302U);
+    TEST_CHECK(fixture.view.root->left->window_order[0], 12301U);
+    layout_history_live_space = message_test_layout_unavailable;
+    TEST_CHECK(message_test_layout_history_response(apply, "preflight failed"), true);
+    layout_history_live_space = message_test_layout_live_space;
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    char undo[] = "--undo\0";
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->left->window_list[0], 12300U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_diagnostics,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    char preview[] = "--preview-template\0desk\0";
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"applicable"] boolValue], true);
+    TEST_CHECK([report[@"match"] isEqual:@"strict"], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12300, @12301, @12302])], true);
+    TEST_CHECK([report[@"slots"][1][@"selector"] isEqual:@"mark"], true);
+    TEST_CHECK([report[@"slots"][1][@"window"] isEqual:@12301], true);
+    struct window_node empty = {0};
+    struct window_node *saved_root = fixture.view.root;
+    fixture.view.root = &empty;
+    report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"applicable"] isEqual:@NO], true);
+    TEST_CHECK([report[@"missing"] isEqual:(@[@1, @2, @3])], true);
+    TEST_CHECK(message_test_layout_history_response(save, "nonempty"), true);
+    fixture.view.root = saved_root;
+    strcpy(fixture.windows[0].mark, "web");
+    report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"applicable"] isEqual:@NO], true);
+    TEST_CHECK([report[@"missing"] isEqual:@[@1]], true);
+    TEST_CHECK([report[@"ambiguous"] isEqual:@[@3]], true);
+    TEST_CHECK([report[@"extra"] isEqual:(@[@12300, @12302])], true);
+    TEST_CHECK([report[@"slots"][0][@"window"] isEqual:[NSNull null]], true);
+    TEST_CHECK([report[@"slots"][2][@"status"] isEqual:@"ambiguous"], true);
+    TEST_CHECK([report[@"slots"][2][@"candidates"] isEqual:(@[@12300, @12302])], true);
+    TEST_CHECK(message_test_layout_history_response(save, "ambiguous"), true);
+    TEST_CHECK(fixture.updates, 1U);
+    TEST_CHECK(layout_history_find_journal(fixture.view.sid), NULL);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_sid_guard,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    strcpy(fixture.windows[0].mark, "web");
+    strcpy(fixture.windows[2].mark, "editor");
+    char mismatch[] = "--apply-template\0desk\0--if-sid\0" "987655\0";
+    char overflow[] = "--apply-template\0desk\0--if-sid\0" "18446744073710539270\0";
+    char zero[] = "--apply-template\0desk\0--if-sid\0" "0\0";
+    char sign[] = "--apply-template\0desk\0--if-sid\0+987654\0";
+    char absent[] = "--apply-template\0desk\0--if-sid\0";
+    char trailing[] = "--apply-template\0desk\0--if-sid\0" "987654\0--if-sid\0" "987654\0";
+    char preview[] = "--preview-template\0desk\0--if-sid\0" "987654\0";
+    char guarded[] = "--apply-template\0desk\0--if-sid\0" "987654\0";
+    TEST_CHECK(message_test_layout_history_response(mismatch, "Space ID mismatch"), true);
+    TEST_CHECK(message_test_layout_history_response(overflow, "invalid Space ID"), true);
+    TEST_CHECK(message_test_layout_history_response(zero, "invalid Space ID"), true);
+    TEST_CHECK(message_test_layout_history_response(sign, "invalid Space ID"), true);
+    TEST_CHECK(message_test_layout_history_response(absent, "invalid Space ID"), true);
+    TEST_CHECK(message_test_layout_history_response(trailing, "unexpected"), true);
+    TEST_CHECK(message_test_layout_history_response(preview, "unexpected"), true);
+    TEST_CHECK(fixture.updates, 1U);
+    TEST_CHECK([message_test_template_preview(guarded)[@"changed"] isEqual:@YES], true);
+    TEST_CHECK([message_test_template_preview(guarded)[@"changed"] isEqual:@NO], true);
+    TEST_CHECK(fixture.view.root->left->window_list[0], 12302U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_recent,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    strcpy(fixture.windows[0].mark, "different");
+    TEST_OVERRIDE(g_window_manager.last_window_id, 12300);
+    g_window_manager.focused_window_id = 12302;
+    char strict[] = "--preview-template\0desk\0--match\0strict\0";
+    char preview[] = "--preview-template\0desk\0--match\0recent\0";
+    char apply[] = "--apply-template\0desk\0--match\0recent\0--if-sid\0" "987654\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK([message_test_template_preview(strict)[@"applicable"] isEqual:@NO], true);
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"match"] isEqual:@"recent"], true);
+    TEST_CHECK([report[@"applicable"] boolValue], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12302, @12300, @12301])], true);
+    TEST_CHECK([report[@"slots"][2][@"candidates"] isEqual:@[@12301]], true);
+    TEST_CHECK(fixture.updates, 1U);
+    layout_history_live_space = message_test_layout_unavailable;
+    TEST_CHECK(message_test_layout_history_response(apply, "preflight failed"), true);
+    TEST_CHECK(layout_history_find_journal(fixture.view.sid), NULL);
+    layout_history_live_space = message_test_layout_live_space;
+    TEST_CHECK([message_test_template_preview(apply)[@"changed"] isEqual:@YES], true);
+    TEST_CHECK(fixture.view.root->left->window_list[0], 12302U);
+    TEST_CHECK(fixture.view.root->left->window_order[0], 12300U);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->left->window_list[0], 12300U);
+    g_window_manager.focused_window_id = g_window_manager.last_window_id = 0;
+    TEST_CHECK([message_test_template_preview(preview)[@"windows"] isEqual:(@[@12301, @12300, @12302])], true);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_nearest,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    /* Two stacked on the left and one on the right become two across the
+     * top and one below. The second slot is closer to the right window. */
+    NSDictionary *leaf = @{@"slots": @[@{@"mark": @"different"}], @"order": @[@0]};
+    NSDictionary *top = @{@"split": @(SPLIT_Y), @"ratio": @0.31, @"left": leaf, @"right": leaf};
+    NSDictionary *root = @{@"split": @(SPLIT_X), @"ratio": @0.5, @"left": top, @"right": leaf};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": root};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char preview[] = "--preview-template\0desk\0--match\0nearest\0";
+    char apply[] = "--apply-template\0desk\0--match\0nearest\0";
+    char undo[] = "--undo\0";
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"match"] isEqual:@"nearest"], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12300, @12302, @12301])], true);
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    TEST_CHECK(fixture.view.root->right->window_list[0], 12301U);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->right->window_list[0], 12302U);
+    /* Even selector-independent matching must validate the saved schema. */
+    NSDictionary *invalid = @{@"slots": @[@{@"id": @12300}], @"order": @[@0]};
+    TEST_CHECK(template_write(@(directory), path, (@{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": invalid})), true);
+    TEST_CHECK(message_test_layout_history_response(apply, "invalid template"), true);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_track_order_undo,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    TEST_CHECK(message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK), true);
+    fixture.view.layout = VIEW_COLUMNS;
+    fixture.view.tracks.limit = 2;
+    fixture.view.root->area = fixture.area;
+    for (int i = 0; i < 3; ++i) fixture.view.root->window_order[i] = 12302 - i;
+    NSDictionary *leaf = @{@"slots": @[@{@"mark": @"editor"}], @"order": @[@0]};
+    NSDictionary *document = @{@"version": @1, @"layout": @"columns", @"titles": @NO, @"root": leaf};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char apply[] = "--apply-template\0desk\0--partial\0";
+    char undo[] = "--undo\0", redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    TEST_CHECK(fixture.view.root->window_order[0], 12300U);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->window_order[0], 12302U);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(fixture.view.root->window_order[0], 12300U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_nearest_flat_layouts,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    TEST_CHECK(message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK), true);
+    fixture.view.root->area = fixture.area;
+    fixture.view.tracks.limit = 2;
+    fixture.view.tracks.weights.values[0] = 3;
+    fixture.view.accordion_padding = 20;
+    char preview[] = "--preview-template\0desk\0--match\0nearest\0";
+    enum view_type layouts[] = {VIEW_STACK, VIEW_COLUMNS, VIEW_ROWS, VIEW_ACCORDION_HORIZONTAL, VIEW_ACCORDION_VERTICAL};
+    for (unsigned i = 0; i < array_count(layouts); ++i) {
+        fixture.view.layout = layouts[i];
+        TEST_CHECK(message_test_layout_history_response(save, NULL), true);
+        NSDictionary *report = message_test_template_preview(preview);
+        TEST_CHECK([report[@"windows"] isEqual:(@[@12300, @12301, @12302])], true);
+        TEST_CHECK([report[@"applicable"] boolValue], true);
+        TEST_CHECK(fixture.view.root->has_window_areas, false);
+    }
+    TEST_CHECK(fixture.updates, 1U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_invalid_option,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    char absent[] = "--apply-template\0desk\0--match\0";
+    char unknown[] = "--preview-template\0desk\0--match\0random\0";
+    char duplicate[] = "--apply-template\0desk\0--match\0strict\0--match\0recent\0";
+    char wrong_command[] = "--save-template\0desk\0--match\0recent\0";
+    TEST_CHECK(message_test_layout_history_response(absent, "expected --match"), true);
+    TEST_CHECK(message_test_layout_history_response(unknown, "expected --match"), true);
+    TEST_CHECK(message_test_layout_history_response(duplicate, "unexpected"), true);
+    TEST_CHECK(message_test_layout_history_response(wrong_command, "unexpected"), true);
+    TEST_CHECK(fixture.updates, 1U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    strcpy(fixture.windows[2].mark, "other");
+    char strict[] = "--apply-template\0desk\0";
+    char preview[] = "--preview-template\0desk\0--partial\0";
+    char apply[] = "--apply-template\0desk\0--partial\0--if-sid\0" "987654\0";
+    char undo[] = "--undo\0";
+    char redo[] = "--redo\0";
+    TEST_CHECK(message_test_layout_history_response(strict, "unmatched"), true);
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"partial"] boolValue], true);
+    TEST_CHECK([report[@"applicable"] boolValue], true);
+    TEST_CHECK([report[@"missing"] isEqual:@[@3]], true);
+    TEST_CHECK([report[@"extra"] isEqual:@[@12302]], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12300, @12301, @12302])], true);
+    TEST_CHECK(fixture.updates, 1U);
+    layout_history_live_space = message_test_layout_unavailable;
+    TEST_CHECK(message_test_layout_history_response(apply, "preflight failed"), true);
+    TEST_CHECK(layout_history_find_journal(fixture.view.sid), NULL);
+    layout_history_live_space = message_test_layout_live_space;
+    TEST_CHECK([message_test_template_preview(apply)[@"changed"] isEqual:@YES], true);
+    TEST_CHECK(fixture.view.root->left, NULL);
+    TEST_CHECK(fixture.view.root->window_count, 3);
+    TEST_CHECK(fixture.view.root->window_order[0], 12301U);
+    TEST_CHECK(fixture.view.root->window_order[2], 12302U);
+    layout_history_live_space = message_test_layout_unavailable;
+    TEST_CHECK(message_test_layout_history_response(apply, "preflight failed"), true);
+    layout_history_live_space = message_test_layout_live_space;
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->right->window_list[0], 12302U);
+    TEST_CHECK(message_test_layout_history_response(redo, NULL), true);
+    TEST_CHECK(fixture.view.root->window_count, 3);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial_nested,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    NSDictionary *missing = @{@"slots": @[@{@"mark": @"absent"}], @"order": @[@0]};
+    NSDictionary *stack = @{@"slots": @[@{@"mark": @"shell"}, @{@"mark": @"other"}, @{@"mark": @"web"}],
+                            @"order": @[@1, @2, @0]};
+    NSDictionary *editor = @{@"slots": @[@{@"mark": @"editor"}], @"order": @[@0]};
+    NSDictionary *branch = @{@"split": @(SPLIT_X), @"ratio": @0.25, @"left": stack, @"right": editor};
+    NSDictionary *root = @{@"split": @(SPLIT_Y), @"ratio": @0.55, @"left": missing, @"right": branch};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": root};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char strict[] = "--preview-template\0desk\0";
+    char preview[] = "--preview-template\0desk\0--partial\0--match\0strict\0";
+    char apply[] = "--apply-template\0desk\0--match\0strict\0--partial\0";
+    char undo[] = "--undo\0";
+    TEST_CHECK([message_test_template_preview(strict)[@"applicable"] isEqual:@NO], true);
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"missing"] isEqual:(@[@1, @3])], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12301, @12302, @12300])], true);
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_X);
+    TEST_CHECK(fixture.view.root->ratio, 0.25f);
+    TEST_CHECK(fixture.view.root->left->window_order[0], 12302U);
+    TEST_CHECK(fixture.view.root->left->window_order[1], 12301U);
+    TEST_CHECK(fixture.view.root->right->window_list[0], 12300U);
+    TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
+    TEST_CHECK(fixture.view.root->split, SPLIT_Y);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial_extras,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    NSDictionary *leaf = @{@"slots": @[@{@"mark": @"web"}], @"order": @[@0]};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": leaf};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char strict[] = "--apply-template\0desk\0--match\0recent\0";
+    char preview[] = "--preview-template\0desk\0--match\0recent\0--partial\0";
+    char apply[] = "--apply-template\0desk\0--partial\0--match\0recent\0";
+    TEST_OVERRIDE(g_window_manager.last_window_id, 0);
+    g_window_manager.focused_window_id = 12302;
+    TEST_CHECK(message_test_layout_history_response(strict, "extra"), true);
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"extra"] isEqual:(@[@12301, @12300])], true);
+    TEST_CHECK([report[@"windows"] isEqual:(@[@12302, @12301, @12300])], true);
+    TEST_CHECK(message_test_layout_history_response(apply, NULL), true);
+    TEST_CHECK(fixture.view.root->window_count, 3);
+    TEST_CHECK(fixture.view.root->window_list[0], 12302U);
+    TEST_CHECK(fixture.view.root->window_list[2], 12300U);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial_rejects_unsafe_matches,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    char preview[] = "--preview-template\0desk\0--partial\0";
+    char apply[] = "--apply-template\0desk\0--partial\0";
+    char duplicate[] = "--apply-template\0desk\0--partial\0--partial\0";
+    char wrong_command[] = "--save-template\0desk\0--partial\0";
+    TEST_CHECK(message_test_layout_history_response(duplicate, "unexpected"), true);
+    TEST_CHECK(message_test_layout_history_response(wrong_command, "unexpected"), true);
+    strcpy(fixture.windows[0].mark, "web");
+    TEST_CHECK([message_test_template_preview(preview)[@"applicable"] isEqual:@NO], true);
+    TEST_CHECK(message_test_layout_history_response(apply, "ambiguous"), true);
+    /* Two saved slots must not fight over a single live candidate. */
+    NSDictionary *shell = @{@"mark": @"shell"};
+    NSDictionary *leaf = @{@"slots": @[shell, shell, @{@"mark": @"editor"}], @"order": @[@0, @1, @2]};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": leaf};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    strcpy(fixture.windows[0].mark, "editor");
+    TEST_CHECK([message_test_template_preview(preview)[@"ambiguous"] isEqual:(@[@1, @2])], true);
+    TEST_CHECK(message_test_layout_history_response(apply, "ambiguous"), true);
+    for (int i = 0; i < 3; ++i) strcpy(fixture.windows[i].mark, "other");
+    TEST_CHECK([message_test_template_preview(preview)[@"applicable"] isEqual:@NO], true);
+    TEST_CHECK(message_test_layout_history_response(apply, "unmatched"), true);
+    TEST_CHECK(fixture.updates, 1U);
+    TEST_CHECK(layout_history_find_journal(fixture.view.sid), NULL);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial_redacts_unmatched_selectors,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    NSDictionary *absent = @{@"bundle": @"com.example.editor", @"identifier": @"private-identifier", @"title": @"private-title"};
+    NSDictionary *leaf = @{@"slots": @[absent, @{@"mark": @"web"}], @"order": @[@1, @0]};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @YES, @"root": leaf};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char preview[] = "--preview-template\0desk\0--partial\0";
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"applicable"] boolValue], true);
+    TEST_CHECK([report[@"slots"][0][@"selector"] isEqual:@"bundle"], true);
+    TEST_CHECK([report[@"slots"][0][@"title"] boolValue], true);
+    TEST_CHECK([report[@"slots"][0][@"identifier"] boolValue], true);
+    for (NSString *value in absent.allValues) TEST_CHECK([report.description containsString:value], false);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_template_partial_capacity,
+{
+    MESSAGE_TEST_TEMPLATE_FIXTURE;
+    NSDictionary *leaf = @{@"slots": @[@{@"mark": @"editor"}], @"order": @[@0]};
+    NSDictionary *document = @{@"version": @1, @"layout": @"bsp", @"titles": @NO, @"root": leaf};
+    TEST_CHECK(template_write(@(directory), path, document), true);
+    char preview[] = "--preview-template\0desk\0--partial\0";
+    char apply[] = "--apply-template\0desk\0--partial\0";
+    struct window extra[NODE_MAX_WINDOW_COUNT - 2] = {0};
+    struct window_node *left = fixture.view.root->left;
+    for (unsigned i = 0; i < array_count(extra); ++i) {
+        struct window *window = &extra[i];
+        window->application = &fixture.application;
+        window->id = 12400 + i;
+        window->id_ptr = &window->id;
+        snprintf(window->mark, sizeof(window->mark), "extra%u", i);
+        TEST_CHECK(window_manager_add_window(&g_window_manager, window), true);
+        TEST_CHECK(table_try_add(&g_window_manager.managed_window, &window->id, &fixture.view), true);
+        left->window_list[left->window_count] = left->window_order[left->window_count] = window->id;
+        ++left->window_count;
+        if (left->window_count == NODE_MAX_WINDOW_COUNT - 1)
+            TEST_CHECK([message_test_template_preview(preview)[@"applicable"] boolValue], true);
+    }
+    NSDictionary *report = message_test_template_preview(preview);
+    TEST_CHECK([report[@"applicable"] isEqual:@NO], true);
+    TEST_CHECK([report[@"reason"] isEqual:@"capacity"], true);
+    TEST_CHECK(message_test_layout_history_response(apply, "extra windows exceed"), true);
+    TEST_CHECK(fixture.updates, 1U);
+    TEST_CHECK(layout_history_find_journal(fixture.view.sid), NULL);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    rmdir(directory);
+});
+
+TEST_FUNC(message_workspace_preferences,
+{
+    const char *json = "{\"version\":1,\"display_preferences\":{\"desk\":[{\"name\":\"Wide\"},{\"builtin\":true,\"min_width\":800}]},"
+                       "\"rules\":[{\"match\":{\"app\":{\"pattern\":\"Editor\"}},\"effects\":{\"display\":{\"preference\":\"desk\"}}}]}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "prefs.jsonc", &model, &error), true);
+    if (model) {
+        struct declarative_topology_display displays[] = {
+            {.did=1, .facts.builtin=DECLARATIVE_DISPLAY_YES, .facts.logical_size.width=1280}, {.did=2, .name="Wide"}
+        };
+        struct declarative_topology topology = {.displays=displays, .display_count=2};
+        TEST_CHECK(preferred_display(model->preferences, &topology), 2U);
+        topology.display_count = 1;
+        TEST_CHECK(preferred_display(model->preferences, &topology), 1U);
+        topology.display_count = 0;
+        TEST_CHECK(preferred_display(model->preferences, &topology), 0U);
+        struct declarative_config_model without = *model;
+        without.preference_count = 0;
+        struct declarative_reload_summary summary;
+        declarative_reload_summary_build(&summary, &without, model);
+        TEST_CHECK(summary.change_count, 1U);
+    }
+    declarative_config_destroy(model);
+});
+
+TEST_FUNC(message_workspace_mark,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    FILE *out = tmpfile();
+    char first[] = "12300\0--mark\0editor\0";
+    char second[] = "12301\0--mark\0editor\0";
+    handle_domain_window(out, message_test_token("window"), first);
+    TEST_CHECK(ftell(out), 0L);
+    handle_domain_window(out, message_test_token("window"), second);
+    TEST_CHECK(ftell(out) > 0, true);
+    char selector[] = "mark:editor\0";
+    char *ptr = selector;
+    TEST_CHECK(parse_window_selector(out, &ptr, NULL, false).window, &fixture.windows[0]);
+    char clear[] = "mark:editor\0--unmark\0";
+    handle_domain_window(out, message_test_token("window"), clear);
+    ptr = selector;
+    TEST_CHECK(parse_window_selector(out, &ptr, NULL, false).window, NULL);
+    TEST_CHECK(fixture.flushes, 0);
+    fclose(out);
+});
+
+TEST_FUNC(message_workspace_inspection,
+{
+    MESSAGE_TEST_LAYOUT_FIXTURE;
+    char explain[] = "--explain\0";
+    TEST_CHECK(message_test_layout_history_response(explain, "\"layout\":{\"value\":\"bsp\""), true);
+    FILE *response = tmpfile();
+    char wire[] = "--tree\0";
+    handle_domain_query(response, message_test_token("query"), wire, sizeof(wire));
+    rewind(response);
+    char output[4096] = {0};
+    fread(output, 1, sizeof(output)-1, response);
+    fclose(response);
+    NSDictionary *tree = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:output length:strlen(output)] options:0 error:NULL];
+    TEST_CHECK([tree[@"root"][@"children"] count], 2);
+    TEST_CHECK(fixture.flushes, 0);
+});
+
 TEST_FUNC(message_layout_history_rejects_invalid_tree_before_replacing_root,
 {
     MESSAGE_TEST_LAYOUT_FIXTURE;

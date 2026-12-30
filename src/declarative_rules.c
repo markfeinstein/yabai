@@ -375,6 +375,7 @@ static bool declarative_rule_clone(const struct rule *source, struct rule *desti
     destination->owner = source->owner;
     destination->source_rule_index = source->source_rule_index;
     destination->generation = source->generation;
+    strcpy(destination->display_preference, source->display_preference);
     destination->target_unavailable = source->target_unavailable;
     destination->space_by_uuid = source->space_by_uuid;
     destination->expected_space_kind = source->expected_space_kind;
@@ -416,6 +417,7 @@ static enum declarative_rule_prepare_result declarative_rule_from_model(const st
     rule->owner = RULE_OWNER_NATIVE;
     rule->source_rule_index = (uint32_t) model_index;
     rule->generation = generation;
+    if (!model->space_present) strcpy(rule->display_preference, model->display_preference);
     rule->target_unavailable = target_unavailable;
     if (model->label && !(rule->label = declarative_rule_strdup(model->label))) goto allocation_failure;
     for (int i = 0; i < 5; ++i) {
@@ -540,7 +542,7 @@ enum declarative_rule_prepare_result declarative_prepare_rules(const struct decl
         const struct declarative_rule_display_entry *display = NULL;
         const struct declarative_rule_space_entry *space = NULL;
         bool target_unavailable = false;
-        if (models[i].display_present && models[i].display_index <= 0) {
+        if (models[i].display_present && !models[i].display_preference[0] && models[i].display_index <= 0) {
             result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY;
             break;
         }
@@ -567,11 +569,11 @@ enum declarative_rule_prepare_result declarative_prepare_rules(const struct decl
                 }
                 if (!space) { result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY; break; }
             }
-            if (space && models[i].display_present && (size_t) models[i].display_index <= snapshot->display_count) {
+            if (space && models[i].display_present && !models[i].display_preference[0] && (size_t) models[i].display_index <= snapshot->display_count) {
                 display = ordered[models[i].display_index - 1];
                 if (!display) { result = DECLARATIVE_RULE_PREPARE_INVALID_TOPOLOGY; break; }
             }
-        } else if (!models[i].space_present && models[i].display_present) {
+        } else if (!models[i].space_present && models[i].display_present && !models[i].display_preference[0]) {
             if ((size_t) models[i].display_index > snapshot->display_count) {
                 target_unavailable = true;
             } else {

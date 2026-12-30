@@ -1,0 +1,16 @@
+const assert = require('node:assert/strict');
+const {importTree, swap, template} = require('./editor.js');
+const leaf = (...windows) => ({windows, order: windows.toReversed(), children: []});
+const root = {split:'vertical', ratio:.36, children:[leaf(4,9),leaf(7)]};
+const bundle = (root,layout='bsp') => ({version:1,tree:{status:'ok',data:{root,layout}}});
+const plan = importTree(bundle(root));
+swap(plan,4,7);
+const saved = template(plan);
+assert.equal(saved.root.split,1);
+assert.equal(saved.root.ratio,.36);
+assert.deepEqual(saved.root.left,{slots:[{mark:'slot-7'},{mark:'slot-9'}],order:[1,0]});
+assert.deepEqual(saved.root.right.slots,[{mark:'slot-4'}]);
+assert.equal(template(importTree(bundle(leaf(12),'columns'))).layout,'columns');
+for (const bad of [null, leaf(), leaf(1,1), leaf(-1), {...leaf(4),order:[5]}, {...root,ratio:.99}, {...root,children:[leaf(7),leaf(7)]}]) assert.throws(()=>importTree(bundle(bad)));
+assert.throws(()=>importTree(bundle(root,'rows')));
+console.log('workspace editor tests passed');

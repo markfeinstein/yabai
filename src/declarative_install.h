@@ -34,6 +34,7 @@ void declarative_mode_snapshot_destroy(struct declarative_mode_snapshot *snapsho
 /* Worker-thread helpers; message grammar is intentionally separate. */
 bool declarative_mode_activate(const char *name, struct declarative_modes_error *error);
 bool declarative_mode_deactivate(struct declarative_modes_error *error);
+bool declarative_config_preview(FILE *response);
 bool declarative_config_reload(FILE *response);
 bool declarative_config_reload_with_summary(FILE *response,
                                             struct declarative_reload_summary *summary);

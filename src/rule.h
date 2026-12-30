@@ -120,6 +120,7 @@ struct rule
     enum rule_owner owner;
     uint32_t source_rule_index;
     uint64_t generation;
+    char display_preference[64];
     bool target_unavailable;
     bool space_by_uuid;
     char *display_uuid;

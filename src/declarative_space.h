@@ -64,9 +64,14 @@ struct declarative_space_defaults
 
 struct declarative_space_effective
 {
+    uint32_t policy_index[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
+    enum declarative_setting_source policy_source[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
     enum view_type inherited_layout; /* before the runtime Space override */
     struct declarative_runtime_cell fields[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
 };
+
+uint32_t resolve_display_preference(const char *name);
+void declarative_space_read_view(const struct view *view, struct declarative_space_effective *effective);
 
 struct declarative_space_target
 {

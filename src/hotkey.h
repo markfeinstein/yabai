@@ -57,8 +57,22 @@ enum hotkey_direction
     HOTKEY_DIRECTION_EAST
 };
 
+#define WINDOW_MARK_CAPACITY 64
+static inline bool window_mark_valid(const char *name)
+{
+    if (!name || !*name) return false;
+    for (unsigned i = 0; name[i]; ++i) {
+        char c = name[i];
+        if (i >= WINDOW_MARK_CAPACITY-1 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
 enum hotkey_action_type
 {
+    HOTKEY_ACTION_FOCUS_MARK,
+    HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE,
     HOTKEY_ACTION_FOCUS_WINDOW,
     HOTKEY_ACTION_WARP_WINDOW,
     HOTKEY_ACTION_RESIZE_WINDOW,
@@ -156,6 +170,8 @@ struct hotkey_action
 {
     enum hotkey_action_type type;
     union {
+        char mark[WINDOW_MARK_CAPACITY];
+        char preference[64];
         struct { enum hotkey_direction direction; bool robust; } focus_window;
         struct { enum hotkey_direction direction; } warp_window;
         struct { uint8_t handle; float dx; float dy; } resize_window;

@@ -171,7 +171,9 @@ The reader opens the selected path once with \f(CRO_RDONLY | O_CLOEXEC | O_NONBL
 .sp
 Raw NUL bytes, malformed UTF\-8, a BOM away from byte zero, UTF\-16 or UTF\-32 input, unpaired Unicode surrogates, and decoded U+0000 in any key or string are rejected. Decoded object keys must be unique within their object. Unknown keys and \f(CRnull\fP are rejected. Diagnostic JSON paths use known schema names, array indices and fixed placeholders; unknown or duplicate key text is not repeated.
 .sp
-Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplays\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. \f(CRversion\fP is required and must have the mathematical integer value 1, 2 or 3; \f(CRmodes\fP and \f(CRactive_mode\fP are rejected in version 1, and \f(CRkeyboard\fP is rejected before version 3. All other fields shown here are optional:
+For completion and validation, associate \f(CRyabai.jsonc\fP with \f(CRschema/yabai.schema.json\fP in your editor settings. See \f(CRschema/README.md\fP for examples and version\-specific schemas. Do not add a \f(CR$schema\fP field to the file. Use \fB\-\-check\-config\fP for the full native checks.
+.sp
+Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplay_preferences\fP, \f(CRdisplays\fP, \f(CRspaces\fP and \f(CRrules\fP. Version 2 accepts those fields plus \f(CRmodes\fP and \f(CRactive_mode\fP. Version 3 additionally accepts \f(CRkeyboard\fP. Only \f(CRversion\fP is required. It must have the mathematical integer value 1, 2 or 3:
 .sp
 .if n .RS 4
 .nf
@@ -179,6 +181,7 @@ Version 1 accepts \f(CRversion\fP, \f(CRconfig\fP, \f(CRdisplays\fP, \f(CRspaces
 {
   "version": 3,
   "config": {},
+  "display_preferences": { "desk": [{ "builtin": false }, { "main": true }] },
   "displays": [],
   "spaces": [],
   "modes": [
@@ -234,6 +237,17 @@ nesting depth: 64 containers;
 .  IP \(bu 2.3
 .\}
 members in one object: 256;
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.  sp -1
+.  IP \(bu 2.3
+.\}
+display preferences: 64 names, each with 1 to 16 display matchers;
 .RE
 .sp
 .RS 4
@@ -924,6 +938,8 @@ All selectors in an entry must match the display containing the Desktop:
 Matching policies overlay the global settings field by field in file order. Later matching entries override only the fields they set. Missing display facts do not match, even for \f(CRfalse\fP selectors. When a Desktop moves, a display reconnects, or the primary display or geometry changes, yabai recomputes these settings from the current display; a policy that no longer matches stops contributing. Reload applies the new display policies, and omission is equivalent to an empty array. System and native\-fullscreen Spaces are not affected.
 .sp
 If any display policy uses a \f(CRname\fP selector, yabai must verify the localized name of every connected display during topology reconciliation. If any name cannot be verified, the entire reconciliation stays pending, including updates to policies that use \f(CRuuid\fP selectors. The previous policies stay in effect while reconciliation is pending. To avoid this dependency, replace all \f(CRname\fP selectors; use \f(CRuuid\fP to target a specific display.
+.sp
+\f(CRdisplay_preferences\fP names ordered lists of display matchers for rule targets and keyboard actions. Each name contains 1 to 63 ASCII letters, digits, underscores or hyphens. The first choice with a match selects the first matching display in topology order. For example, the \f(CRdesk\fP preference above tries an external display before falling back to the main display.
 .SS "Space policy"
 .sp
 Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRtrack_limit\fP, \f(CRtrack_weights\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
@@ -945,9 +961,9 @@ built\-in < native global < native display < native Space < selected mode < runt
 A successful imperative \f(CRconfig\fP command owns the field at its runtime layer. Runtime ownership survives topology reconciliation, Space remapping, mode activation and mode deactivation, then clears only after a successful JSONC reload. When an installed policy has a scaffold, successful imperative global or scoped layout changes request coalesced reconciliation so a BSP scaffold is restored after a stack\-to\-BSP transition without changing inventory or runtime ownership. \f(CRspace \-\-layout\fP uses runtime Space ownership. For \f(CRwindow_focus_fallback\fP, this means \f(CRyabai \-m config window_focus_fallback recent\fP overrides the native value until a successful reload clears runtime ownership and reapplies the native candidate; omitting it from that candidate restores the built\-in \f(CRoff\fP value. Imperative \f(CRspace \-\-padding\fP, \f(CRspace \-\-gap\fP and their toggles do not create declarative ownership; a later native reconciliation may overwrite their numeric result.
 .SS "Named modes"
 .sp
-Version 2 may declare up to 64 uniquely named modes in source order. A mode is an exact object containing \f(CRname\fP (a nonempty UTF\-8 string of at most 1,024 bytes) and \f(CRspaces\fP (an array using the version 2 Space\-policy form). Base \f(CRspaces\fP are evaluated first, then the selected mode\(cqs policies overlay them in declaration order. Thus later matching mode fields override native base fields while runtime global and runtime Space ownership still have higher precedence.
+Versions 2 and 3 may declare up to 64 uniquely named modes in source order. A mode is an exact object containing \f(CRname\fP (a nonempty UTF\-8 string of at most 1,024 bytes) and \f(CRspaces\fP (an array using the version 2 Space\-policy form). Base \f(CRspaces\fP are evaluated first, then the selected mode\(cqs policies overlay them in declaration order. Thus later matching mode fields override native base fields while runtime global and runtime Space ownership still have higher precedence.
 .sp
-Every base or mode Space policy requires \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. For scaffold specifically, omission from a policy that has \f(CRsettings\fP means inherit the last matching base or earlier mode scaffold, while \f(CR"scaffold": []\fP explicitly clears it. A nonempty mode scaffold replaces the earlier scaffold. Missing applications simply leave their scaffold primary slots vacant; mode selection never launches applications.
+Every base or mode Space policy requires \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. For scaffold specifically, omission from a policy that has \f(CRsettings\fP means inherit the last matching base or earlier mode scaffold, while \f(CR"scaffold": []\fP explicitly clears it. An empty scaffold is valid in mode policies in versions 2 and 3, but in top\-level \f(CRspaces\fP only in version 2. A nonempty mode scaffold replaces the earlier scaffold. Missing applications simply leave their scaffold primary slots vacant; mode selection never launches applications.
 .sp
 \f(CRactive_mode\fP, when present, must exactly name a declared mode and selects it during startup and every successful reload. At runtime, \f(CRyabai \-m mode \-\-activate <name>\fP selects an overlay and \f(CR\-\-deactivate\fP selects base policies only; deactivation does not restore the file\(cqs \f(CRactive_mode\fP and does not clear imperative runtime overrides. Reload selects the newly authored \f(CRactive_mode\fP (or no mode when omitted) and, like every successful reload, clears runtime setting ownership under the normal reload contract.
 .sp
@@ -964,7 +980,7 @@ A binding contains exactly one \f(CRkey\fP or \f(CRkeycode\fP, an optional exact
 .sp
 A case may contain an exact \f(CRapplication\fP object with \f(CRbundle_id\fP, \f(CRname\fP, or both. Bundle identifiers are preferred; when both fields are authored, both must match. A case may also contain a \f(CRwindow\fP object with exactly one nonempty selector: \f(CRtitle\fP for an exact focused\-window title or \f(CRtitle_prefix\fP for a prefix match. Application and window conditions on the same case must both match. Put more\-specific window cases before general application cases. A case with neither condition is the optional wildcard and must be unique and last. The required \f(CRdisposition\fP is \f(CRconsume\fP, \f(CRconsume_only\fP, \f(CRpass_through\fP or \f(CRremap\fP. \f(CRconsume\fP requires an \f(CRaction\fP, a \f(CRtransition\fP, or both. \f(CRconsume_only\fP and \f(CRpass_through\fP allow neither. \f(CRremap\fP requires exactly one \f(CRsynthesize_key\fP action. Bindings with the same physical keycode and modifiers conflict within one input mode, so application and window alternatives belong in one binding\(cqs \f(CRcases\fP array.
 .sp
-An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are \f(CRfocus_window\fP, \f(CRwarp_window\fP, \f(CRresize_window\fP, \f(CRchange_window_ratio\fP, \f(CRadaptive_resize\fP, \f(CRtoggle_floating\fP, \f(CRtoggle_zoom_fullscreen\fP, \f(CRrotate_space\fP, \f(CRset_space_layout\fP, \f(CRbalance_space\fP, \f(CRfocus_space\fP, \f(CRfocus_recent_space\fP, \f(CRfocus_occupied_space\fP, \f(CRmove_window_to_space\fP, \f(CRclose_window\fP, \f(CRclose_other_windows\fP, \f(CRcycle_space_layout\fP, \f(CRreload_configuration\fP, \f(CRrestart_service\fP, \f(CRfocus_or_launch\fP, \f(CRfocus_or_hide\fP, \f(CRcycle\fP, \f(CRsummon\fP, \f(CRnew_window\fP, \f(CRyabai_command\fP and \f(CRsynthesize_key\fP. \f(CRyabai_command.arguments\fP executes an ordinary message in process, beginning with its domain, without spawning a client. The complete field schema and full skhd\-parity configuration are in \f(CRdoc/native_hotkeys.md\fP and \f(CRexamples/native\-hotkeys.jsonc\fP.
+An action is one typed object or an ordered array of up to 16 typed objects. Arrays stop at the first failed action. Supported action types are \f(CRfocus_display_preference\fP, \f(CRfocus_mark\fP, \f(CRfocus_window\fP, \f(CRwarp_window\fP, \f(CRresize_window\fP, \f(CRchange_window_ratio\fP, \f(CRadaptive_resize\fP, \f(CRtoggle_floating\fP, \f(CRtoggle_zoom_fullscreen\fP, \f(CRrotate_space\fP, \f(CRset_space_layout\fP, \f(CRbalance_space\fP, \f(CRfocus_space\fP, \f(CRfocus_recent_space\fP, \f(CRfocus_occupied_space\fP, \f(CRmove_window_to_space\fP, \f(CRclose_window\fP, \f(CRclose_other_windows\fP, \f(CRcycle_space_layout\fP, \f(CRreload_configuration\fP, \f(CRrestart_service\fP, \f(CRfocus_or_launch\fP, \f(CRfocus_or_hide\fP, \f(CRcycle\fP, \f(CRsummon\fP, \f(CRnew_window\fP, \f(CRyabai_command\fP and \f(CRsynthesize_key\fP. \f(CRyabai_command.arguments\fP executes an ordinary message in process, beginning with its domain, without spawning a client. See \f(CRschema/yabai.schema.json\fP for action fields, \f(CRdoc/native_hotkeys.md\fP and \f(CRdoc/workspace_tools.md\fP for usage, and \f(CRexamples/native\-hotkeys.jsonc\fP for the full skhd\-parity configuration.
 .sp
 Application actions take only \f(CRtype\fP and an exact, case\-sensitive \f(CRbundle_id\fP, for example \f(CR{ "type": "focus_or_launch", "bundle_id": "com.apple.Safari" }\fP. Focus prefers the current Space, then another visible Space, then other Spaces. \f(CRfocus_or_launch\fP queues a launch only if the app is not running; later actions do not wait for it. \f(CRfocus_or_hide\fP hides the frontmost matching app and otherwise focuses it. \f(CRcycle\fP visits eligible windows in window\-ID order with wraparound. \f(CRsummon\fP brings an eligible window to the active user Desktop and verifies the move before focusing. \f(CRnew_window\fP asks the running app to create a window; it requires app support and an existing macOS Automation grant separate from Accessibility. Without confirmed permission, it fails without prompting or retrying. Only \f(CRfocus_or_launch\fP can launch a missing app.
 .sp
@@ -1010,7 +1026,7 @@ Synthetic key events carry a private event\-source tag and bypass matching, prev
 The active keyboard engine uses the stable signed yabai application\(cqs Accessibility grant; it does not require the separate Input Monitoring grant used for listen\-only event access. Accessibility is also required for window operations and synthetic event posting. The scripting addition is not required. Secure Input temporarily suspends global keyboard taps, and \f(CRyabai \-\-doctor\fP reports its current state. Yabai logs binding/action diagnostics only; it does not log typed text or unrelated keyboard activity.
 .SS "Managed scaffold"
 .sp
-An optional Space \f(CRscaffold\fP is an array of one to three app matchers. Each entry is an exact object with required nonempty \f(CRpattern\fP and optional boolean \f(CRexclude\fP, using POSIX extended regular expressions. A scaffold is active only while the effective Space layout is \f(CRbsp\fP; changing the Space to another layout suspends it until BSP becomes effective again.
+A nonempty Space \f(CRscaffold\fP is an array of one to three app matchers. Each entry is an exact object with required nonempty \f(CRpattern\fP and optional boolean \f(CRexclude\fP, using POSIX extended regular expressions. A scaffold is active only while the effective Space layout is \f(CRbsp\fP; changing the Space to another layout suspends it until BSP becomes effective again.
 .sp
 The first matching scaffold entry owns a window, so overlapping expressions resolve in array order. The lowest nonzero window ID matching each present entry is its primary window. Other windows from that application and windows matching no entry remain ordinary BSP overflow windows.
 .sp
@@ -1120,7 +1136,7 @@ Each \f(CRrules\fP entry accepts exactly \f(CRlabel\fP, \f(CRone_shot\fP, \f(CRm
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRdisplay\fP: exact object \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP;
+\f(CRdisplay\fP: exactly one of \f(CR{ "index": n }\fP, where \f(CRn\fP is \f(CR1...INT_MAX\fP, or \f(CR{ "preference": "desk" }\fP, where \f(CRdesk\fP names a declared display preference;
 .RE
 .sp
 .RS 4
@@ -1342,7 +1358,7 @@ EASING\&      := ease_in_sine\&  | ease_out_sine\&  | ease_in_out_sine\&  |
 .sp
 yabai \-m mode \-\-activate \fI<name>\fP
 .RS 4
-Select exactly one declared version 2 mode. The command accepts one name and no trailing token. Unknown names are terminal; other activation failures advise retry only after asynchronous reconciliation settles.
+Select exactly one declared Space\-policy mode (version 2 or 3). The command accepts one name and no trailing token. Unknown names are terminal; other activation failures advise retry only after asynchronous reconciliation settles.
 .RE
 .sp
 yabai \-m mode \-\-deactivate

@@ -131,6 +131,11 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
         [HOTKEY_SPACE_LAYOUT_COLUMNS] = @"columns", [HOTKEY_SPACE_LAYOUT_ROWS] = @"rows"
     };
     switch (action->type) {
+    case HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE: {
+        return @{@"type": @"focus_display_preference", @"preference": @(action->data.preference)};
+    }
+    case HOTKEY_ACTION_FOCUS_MARK:
+        return @{@"type": @"focus_mark", @"mark": @(action->data.mark)};
     case HOTKEY_ACTION_FOCUS_WINDOW:
         return @{@"type": @"focus_window", @"direction": directions[action->data.focus_window.direction],
                  @"robust": @(action->data.focus_window.robust)};

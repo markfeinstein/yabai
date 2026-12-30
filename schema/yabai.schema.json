@@ -1,0 +1,655 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "yabai native JSONC configuration",
+  "description": "Choose version 1, 2 or 3. Run yabai --check-config to check references, regular expressions, byte limits and keyboard conflicts.",
+  "oneOf": [
+    { "$ref": "#/definitions/v1" },
+    { "$ref": "#/definitions/v2" },
+    { "$ref": "#/definitions/v3" }
+  ],
+  "definitions": {
+    "v1": {
+      "title": "Version 1: settings and policies",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": 1 },
+        "config": { "$ref": "#/definitions/config" },
+        "display_preferences": { "$ref": "#/definitions/displayPreferences" },
+        "displays": { "$ref": "#/definitions/displays" },
+        "spaces": { "$ref": "#/definitions/baseSpaces" },
+        "rules": { "$ref": "#/definitions/rules" }
+      }
+    },
+    "v2": {
+      "title": "Version 2: named Space modes",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": 2 },
+        "config": { "$ref": "#/definitions/config" },
+        "display_preferences": { "$ref": "#/definitions/displayPreferences" },
+        "displays": { "$ref": "#/definitions/displays" },
+        "spaces": { "$ref": "#/definitions/spaces" },
+        "rules": { "$ref": "#/definitions/rules" },
+        "modes": { "$ref": "#/definitions/modes" },
+        "active_mode": { "$ref": "#/definitions/activeMode" }
+      },
+      "dependencies": { "active_mode": { "$ref": "#/definitions/hasModes" } }
+    },
+    "v3": {
+      "title": "Version 3: native keyboard bindings",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": 3 },
+        "config": { "$ref": "#/definitions/config" },
+        "display_preferences": { "$ref": "#/definitions/displayPreferences" },
+        "displays": { "$ref": "#/definitions/displays" },
+        "spaces": { "$ref": "#/definitions/baseSpaces" },
+        "rules": { "$ref": "#/definitions/rules" },
+        "modes": { "$ref": "#/definitions/modes" },
+        "active_mode": { "$ref": "#/definitions/activeMode" },
+        "keyboard": { "$ref": "#/definitions/keyboard" }
+      },
+      "dependencies": { "active_mode": { "$ref": "#/definitions/hasModes" } }
+    },
+    "text": { "type": "string", "minLength": 1, "maxLength": 1024, "not": { "pattern": "\\u0000" } },
+    "identifier": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,63}$" },
+    "index": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "signed": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+    "nonnegative": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "positiveUint32": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+    "uint32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 },
+    "positiveUnit": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+    "nonnegativeFloat": { "type": "number", "minimum": 0, "maximum": 3.4028234663852886e38 },
+    "positiveFloat": { "type": "number", "exclusiveMinimum": 0, "maximum": 3.4028234663852886e38 },
+    "layout": { "enum": ["bsp", "stack", "float", "accordion_horizontal", "accordion_vertical", "columns", "rows"] },
+    "config": {
+      "description": "Global settings. Omitted values revert to built-in defaults on reload.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "debug_output": { "type": "boolean" },
+        "mouse_follows_focus": { "type": "boolean" },
+        "manage": { "type": "boolean" },
+        "window_sublayer_auto": { "type": "boolean" },
+        "focus_follows_mouse": { "enum": ["off", "autofocus", "autoraise"] },
+        "display_arrangement_order": { "enum": ["default", "horizontal", "vertical"] },
+        "window_origin_display": { "enum": ["default", "focused", "cursor"] },
+        "window_focus_fallback": { "enum": ["off", "recent"] },
+        "window_placement": { "enum": ["first_child", "second_child"] },
+        "window_insertion_point": { "enum": ["focused", "first", "last"] },
+        "window_zoom_persist": { "type": "boolean" },
+        "window_opacity": { "type": "boolean" },
+        "window_opacity_duration": { "type": "number", "minimum": 0, "maximum": 2147483.647 },
+        "window_animation_duration": { "$ref": "#/definitions/nonnegativeFloat" },
+        "window_animation_easing": {
+          "enum": [
+            "ease_in_sine", "ease_out_sine", "ease_in_out_sine",
+            "ease_in_quad", "ease_out_quad", "ease_in_out_quad",
+            "ease_in_cubic", "ease_out_cubic", "ease_in_out_cubic",
+            "ease_in_quart", "ease_out_quart", "ease_in_out_quart",
+            "ease_in_quint", "ease_out_quint", "ease_in_out_quint",
+            "ease_in_expo", "ease_out_expo", "ease_in_out_expo",
+            "ease_in_circ", "ease_out_circ", "ease_in_out_circ"
+          ]
+        },
+        "window_shadow": { "enum": ["off", "float", "on"] },
+        "menubar": { "enum": ["off", "on"] },
+        "menubar_interface": { "enum": ["menu", "panel", "auto"] },
+        "menubar_style": { "enum": ["automatic", "compact", "expanded"] },
+        "menubar_space_filter": { "enum": ["occupied", "all"] },
+        "menubar_opacity": { "$ref": "#/definitions/unit" },
+        "active_window_opacity": { "$ref": "#/definitions/positiveUnit" },
+        "normal_window_opacity": { "$ref": "#/definitions/positiveUnit" },
+        "inactive_window_dim": { "$ref": "#/definitions/unit" },
+        "inactive_window_opacity": { "$ref": "#/definitions/positiveUnit" },
+        "active_window_highlight": { "type": "boolean" },
+        "active_window_highlight_color": { "$ref": "#/definitions/positiveUint32" },
+        "active_window_highlight_radius": { "$ref": "#/definitions/nonnegativeFloat" },
+        "active_window_highlight_width": { "$ref": "#/definitions/positiveFloat" },
+        "insert_feedback_color": { "$ref": "#/definitions/positiveUint32" },
+        "insert_feedback_radius": { "$ref": "#/definitions/nonnegativeFloat" },
+        "insert_feedback_width": { "$ref": "#/definitions/positiveFloat" },
+        "native_edge_resize": { "type": "boolean" },
+        "mouse_bsp_live_resize": { "type": "boolean" },
+        "mouse_modifier": { "enum": ["alt", "shift", "cmd", "ctrl", "fn"] },
+        "mouse_action1": { "enum": ["move", "resize"] },
+        "mouse_action2": { "enum": ["move", "resize"] },
+        "mouse_drop_action": { "enum": ["swap", "stack"] },
+        "external_bar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "top_padding", "bottom_padding"],
+          "properties": {
+            "mode": { "enum": ["off", "main", "all"] },
+            "top_padding": { "$ref": "#/definitions/signed" },
+            "bottom_padding": { "$ref": "#/definitions/signed" }
+          }
+        },
+        "direct_space_switch": { "type": "boolean" },
+        "skip_window_focus_animation": { "type": "boolean" },
+        "minimum_tile_width": { "$ref": "#/definitions/nonnegative" },
+        "minimum_tile_height": { "$ref": "#/definitions/nonnegative" },
+        "split_overflow": { "enum": ["split", "stack"] },
+        "top_padding": { "$ref": "#/definitions/signed" },
+        "bottom_padding": { "$ref": "#/definitions/signed" },
+        "left_padding": { "$ref": "#/definitions/signed" },
+        "right_padding": { "$ref": "#/definitions/signed" },
+        "layout": { "$ref": "#/definitions/layout" },
+        "window_gap": { "$ref": "#/definitions/signed" },
+        "accordion_padding": { "$ref": "#/definitions/nonnegative" },
+        "single_window_max_width": { "$ref": "#/definitions/nonnegative" },
+        "single_window_min_width": { "$ref": "#/definitions/nonnegative" },
+        "single_window_width_ratio": { "$ref": "#/definitions/positiveUnit" },
+        "split_ratio": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+        "split_type": { "enum": ["vertical", "horizontal", "auto"] },
+        "auto_balance": { "enum": ["off", "on", "x-axis", "y-axis"] },
+        "track_limit": { "$ref": "#/definitions/nonnegative" },
+        "track_weights": {
+          "description": "Use default or up to 32 comma-separated positive 32-bit weights, e.g. 3,2,1.",
+          "type": "string",
+          "pattern": "^(default|[ \\t]*0*[1-9][0-9]{0,9}[ \\t]*(,[ \\t]*0*[1-9][0-9]{0,9}[ \\t]*){0,31})$"
+        }
+      }
+    },
+    "settings": {
+      "description": "Overrides for matching displays or Spaces, applied in file order.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "top_padding": { "$ref": "#/definitions/signed" },
+        "bottom_padding": { "$ref": "#/definitions/signed" },
+        "left_padding": { "$ref": "#/definitions/signed" },
+        "right_padding": { "$ref": "#/definitions/signed" },
+        "layout": { "$ref": "#/definitions/layout" },
+        "window_gap": { "$ref": "#/definitions/signed" },
+        "accordion_padding": { "$ref": "#/definitions/nonnegative" },
+        "single_window_max_width": { "$ref": "#/definitions/nonnegative" },
+        "single_window_min_width": { "$ref": "#/definitions/nonnegative" },
+        "single_window_width_ratio": { "$ref": "#/definitions/positiveUnit" },
+        "split_ratio": { "$ref": "#/definitions/config/properties/split_ratio" },
+        "split_type": { "$ref": "#/definitions/config/properties/split_type" },
+        "auto_balance": { "$ref": "#/definitions/config/properties/auto_balance" },
+        "track_limit": { "$ref": "#/definitions/nonnegative" },
+        "track_weights": { "$ref": "#/definitions/config/properties/track_weights" }
+      }
+    },
+    "displayMatch": {
+      "description": "All selectors must match. Widths are inclusive logical display points.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "builtin": { "type": "boolean" },
+        "main": { "type": "boolean" },
+        "uuid": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "min_width": { "$ref": "#/definitions/index" },
+        "max_width": { "$ref": "#/definitions/index" },
+        "orientation": { "enum": ["landscape", "portrait"] }
+      }
+    },
+    "displayPreferences": {
+      "description": "Name each ordered list of display choices using letters, digits, '-' or '_'.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/definitions/identifier" },
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "maxItems": 16,
+        "items": { "$ref": "#/definitions/displayMatch" }
+      }
+    },
+    "displays": {
+      "type": "array", "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["match", "settings"],
+        "properties": {
+          "match": { "$ref": "#/definitions/displayMatch" },
+          "settings": { "$ref": "#/definitions/settings" }
+        }
+      }
+    },
+    "spaceTarget": {
+      "description": "Select one Mission Control index, Space UUID or the last ordinary Desktop.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "index": { "$ref": "#/definitions/index" },
+        "uuid": { "$ref": "#/definitions/text" },
+        "slot": { "const": "last" }
+      }
+    },
+    "matcher": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pattern"],
+      "properties": {
+        "pattern": { "description": "POSIX extended regular expression.", "type": "string", "minLength": 1, "maxLength": 4096, "not": { "pattern": "\\u0000" } },
+        "exclude": { "type": "boolean", "default": false }
+      }
+    },
+    "spaces": {
+      "type": "array", "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["match"],
+        "anyOf": [{ "required": ["settings"] }, { "required": ["scaffold"] }],
+        "properties": {
+          "match": { "$ref": "#/definitions/spaceTarget" },
+          "settings": { "$ref": "#/definitions/settings" },
+          "scaffold": {
+            "description": "Ordered application matchers for BSP primary slots.",
+            "type": "array", "maxItems": 3,
+            "items": { "$ref": "#/definitions/matcher" }
+          }
+        }
+      }
+    },
+    "baseSpaces": {
+      "$comment": "convert_root allows an empty scaffold in mode policies and version 2 base policies only.",
+      "allOf": [
+        { "$ref": "#/definitions/spaces" },
+        { "items": { "properties": { "scaffold": { "minItems": 1 } } } }
+      ]
+    },
+    "modes": {
+      "description": "Named Space-policy overlays, independent of keyboard modes.",
+      "type": "array", "maxItems": 64, "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "spaces"],
+        "properties": {
+          "name": { "$ref": "#/definitions/text" },
+          "spaces": { "$ref": "#/definitions/spaces" }
+        }
+      }
+    },
+    "activeMode": {
+      "description": "Name of a declared Space mode to activate at startup and reload.",
+      "allOf": [{ "$ref": "#/definitions/text" }]
+    },
+    "hasModes": { "required": ["modes"], "properties": { "modes": { "minItems": 1 } } },
+    "rules": {
+      "type": "array", "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["match"],
+        "properties": {
+          "label": { "$ref": "#/definitions/text" },
+          "one_shot": { "type": "boolean", "default": false },
+          "match": { "$ref": "#/definitions/ruleMatch" },
+          "effects": { "$ref": "#/definitions/effects" }
+        }
+      }
+    },
+    "ruleMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "app": { "$ref": "#/definitions/matcher" },
+        "title": { "$ref": "#/definitions/matcher" },
+        "role": { "$ref": "#/definitions/matcher" },
+        "subrole": { "$ref": "#/definitions/matcher" },
+        "identifier": { "$ref": "#/definitions/matcher" }
+      }
+    },
+    "keyboard": {
+      "description": "The default input mode and optional transient keyboard modes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "bindings": { "$ref": "#/definitions/bindings" },
+        "modes": {
+          "type": "array", "maxItems": 32, "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "allOf": [{ "$ref": "#/definitions/inputMode" }], "not": { "const": "default" } },
+              "capture_unbound": { "type": "boolean", "default": false },
+              "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 },
+              "bindings": { "$ref": "#/definitions/bindings" }
+            }
+          }
+        }
+      }
+    },
+    "inputMode": { "type": "string", "minLength": 1, "maxLength": 128, "not": { "pattern": "\\u0000" } },
+    "bindings": {
+      "description": "Use one binding per chord. Put application and window alternatives in cases.",
+      "type": "array", "maxItems": 512, "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cases"],
+        "oneOf": [{ "required": ["key"] }, { "required": ["keycode"] }],
+        "properties": {
+          "key": { "$ref": "#/definitions/key" },
+          "keycode": { "$ref": "#/definitions/keycode" },
+          "modifiers": { "$ref": "#/definitions/modifiers" },
+          "repeat": { "type": "boolean", "default": true },
+          "cases": {
+            "description": "Order specific cases first. Only the last case can omit both conditions.",
+            "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+            "items": { "$ref": "#/definitions/case" }
+          }
+        }
+      }
+    },
+    "key": {
+      "description": "One layout-dependent character or a case-insensitive special key name.",
+      "type": "string",
+      "anyOf": [
+        { "minLength": 1, "maxLength": 1, "not": { "pattern": "\\u0000" } },
+        { "enum": [
+          "space", "return", "enter", "tab", "escape", "backspace", "delete", "left", "right",
+          "up", "down", "home", "end", "page_up", "page_down", "f1", "f2", "f3", "f4", "f5",
+          "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20",
+          "keypad_0", "keypad_1", "keypad_2", "keypad_3", "keypad_4", "keypad_5", "keypad_6", "keypad_7",
+          "keypad_8", "keypad_9", "keypad_decimal", "keypad_multiply", "keypad_plus", "keypad_clear",
+          "keypad_divide", "keypad_enter", "keypad_minus", "keypad_equals"
+        ] },
+        { "pattern": "^[Ff]([1-9]|1[0-9]|20)$" },
+        { "pattern": "^([Ss][Pp][Aa][Cc][Ee]|[Rr][Ee][Tt][Uu][Rr][Nn]|[Ee][Nn][Tt][Ee][Rr]|[Tt][Aa][Bb]|[Ee][Ss][Cc][Aa][Pp][Ee]|[Bb][Aa][Cc][Kk][Ss][Pp][Aa][Cc][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee])$" },
+        { "pattern": "^([Ll][Ee][Ff][Tt]|[Rr][Ii][Gg][Hh][Tt]|([Pp][Aa][Gg][Ee]_)?([Uu][Pp]|[Dd][Oo][Ww][Nn])|[Hh][Oo][Mm][Ee]|[Ee][Nn][Dd])$" },
+        { "pattern": "^[Kk][Ee][Yy][Pp][Aa][Dd]_([0-9]|[Dd][Ee][Cc][Ii][Mm][Aa][Ll]|[Mm][Uu][Ll][Tt][Ii][Pp][Ll][Yy]|[Pp][Ll][Uu][Ss]|[Cc][Ll][Ee][Aa][Rr]|[Dd][Ii][Vv][Ii][Dd][Ee]|[Ee][Nn][Tt][Ee][Rr]|[Mm][Ii][Nn][Uu][Ss]|[Ee][Qq][Uu][Aa][Ll][Ss])$" }
+      ]
+    },
+    "keycode": {
+      "description": "Physical keycode, e.g. 4 or 0x04.",
+      "oneOf": [
+        { "type": "integer", "minimum": 0, "maximum": 65535 },
+        { "type": "string", "pattern": "^0x0*[0-9A-Fa-f]{1,4}$" }
+      ]
+    },
+    "modifiers": {
+      "type": "array", "maxItems": 5, "uniqueItems": true,
+      "items": { "enum": [
+        "cmd", "ctrl", "alt", "shift", "fn", "hyper", "left_cmd", "right_cmd", "left_ctrl", "right_ctrl",
+        "left_alt", "right_alt", "left_shift", "right_shift"
+      ] },
+      "allOf": [
+        { "if": { "contains": { "const": "hyper" } }, "then": { "items": { "enum": ["hyper", "fn"] } } },
+        { "if": { "contains": { "const": "cmd" } }, "then": { "items": { "not": { "enum": ["left_cmd", "right_cmd"] } } } },
+        { "if": { "contains": { "const": "ctrl" } }, "then": { "items": { "not": { "enum": ["left_ctrl", "right_ctrl"] } } } },
+        { "if": { "contains": { "const": "alt" } }, "then": { "items": { "not": { "enum": ["left_alt", "right_alt"] } } } },
+        { "if": { "contains": { "const": "shift" } }, "then": { "items": { "not": { "enum": ["left_shift", "right_shift"] } } } },
+        { "if": { "contains": { "const": "left_cmd" } }, "then": { "items": { "not": { "const": "right_cmd" } } } },
+        { "if": { "contains": { "const": "left_ctrl" } }, "then": { "items": { "not": { "const": "right_ctrl" } } } },
+        { "if": { "contains": { "const": "left_alt" } }, "then": { "items": { "not": { "const": "right_alt" } } } },
+        { "if": { "contains": { "const": "left_shift" } }, "then": { "items": { "not": { "const": "right_shift" } } } }
+      ]
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["disposition"],
+      "properties": {
+        "application": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "bundle_id": { "$ref": "#/definitions/text" },
+            "name": { "$ref": "#/definitions/text" }
+          }
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1, "maxProperties": 1,
+          "properties": {
+            "title": { "$ref": "#/definitions/text" },
+            "title_prefix": { "$ref": "#/definitions/text" }
+          }
+        },
+        "disposition": { "enum": ["consume", "consume_only", "pass_through", "remap"] },
+        "action": {
+          "oneOf": [
+            { "$ref": "#/definitions/action" },
+            { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/definitions/action" } }
+          ]
+        },
+        "transition": { "$ref": "#/definitions/inputMode" }
+      },
+      "oneOf": [
+        {
+          "properties": { "disposition": { "const": "consume" } },
+          "anyOf": [{ "required": ["action"] }, { "required": ["transition"] }]
+        },
+        {
+          "properties": { "disposition": { "enum": ["consume_only", "pass_through"] }, "action": false, "transition": false }
+        },
+        {
+          "required": ["action"],
+          "properties": {
+            "disposition": { "const": "remap" },
+            "transition": false,
+            "action": {
+              "oneOf": [
+                { "$ref": "#/definitions/synthesizeKey" },
+                { "type": "array", "minItems": 1, "maxItems": 1, "items": { "$ref": "#/definitions/synthesizeKey" } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "synthesizeKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "oneOf": [{ "required": ["key"] }, { "required": ["keycode"] }],
+      "properties": {
+        "type": { "const": "synthesize_key" },
+        "key": { "$ref": "#/definitions/key" },
+        "keycode": { "$ref": "#/definitions/keycode" },
+        "modifiers": {
+          "allOf": [{ "$ref": "#/definitions/modifiers" }],
+          "items": { "enum": ["cmd", "ctrl", "alt", "shift", "fn", "hyper"] }
+        }
+      }
+    },
+    "direction": { "enum": ["west", "south", "north", "east"] },
+    "resizeDelta": { "type": "number", "minimum": -10000, "maximum": 10000 },
+    "action": {
+      "type": "object",
+      "required": ["type"],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": [
+              "toggle_floating", "toggle_zoom_fullscreen", "balance_space", "focus_recent_space",
+              "close_window", "close_other_windows", "cycle_space_layout", "reload_configuration"
+            ] }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["preference"],
+          "properties": {
+            "type": { "const": "focus_display_preference" },
+            "preference": { "$ref": "#/definitions/identifier" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["mark"],
+          "properties": {
+            "type": { "const": "focus_mark" },
+            "mark": { "$ref": "#/definitions/identifier" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["direction"],
+          "properties": {
+            "type": { "const": "focus_window" },
+            "direction": { "$ref": "#/definitions/direction" },
+            "robust": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["direction"],
+          "properties": {
+            "type": { "const": "warp_window" },
+            "direction": { "$ref": "#/definitions/direction" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["handle", "dx", "dy"],
+          "properties": {
+            "type": { "const": "resize_window" },
+            "handle": { "enum": ["top", "bottom", "left", "right", "top_left", "top_right", "bottom_left", "bottom_right"] },
+            "dx": { "$ref": "#/definitions/resizeDelta" },
+            "dy": { "$ref": "#/definitions/resizeDelta" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["delta"],
+          "properties": {
+            "type": { "const": "change_window_ratio" },
+            "delta": { "type": "number", "minimum": -1, "maximum": 1, "not": { "const": 0 } }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["direction"],
+          "properties": {
+            "type": { "const": "adaptive_resize" },
+            "direction": { "enum": ["shrink", "grow", "west", "south", "north", "east"] }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["degrees"],
+          "properties": {
+            "type": { "const": "rotate_space" },
+            "degrees": { "enum": [90, 180, 270] }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["layout"],
+          "properties": {
+            "type": { "const": "set_space_layout" },
+            "layout": { "$ref": "#/definitions/layout" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["index"],
+          "properties": {
+            "type": { "const": "focus_space" },
+            "index": { "$ref": "#/definitions/index" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["index"],
+          "properties": {
+            "type": { "const": "move_window_to_space" },
+            "index": { "$ref": "#/definitions/index" },
+            "follow": { "enum": ["never", "always", "if_visible"], "default": "never" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["direction"],
+          "properties": {
+            "type": { "const": "focus_occupied_space" },
+            "direction": { "enum": ["previous", "next"] }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["label"],
+          "properties": {
+            "type": { "const": "restart_service" },
+            "label": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,127}$" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["arguments"],
+          "properties": {
+            "type": { "const": "yabai_command" },
+            "arguments": {
+              "description": "Message arguments starting with the domain, not the executable or -m.",
+              "type": "array", "minItems": 1, "maxItems": 64,
+              "items": { "type": "string", "minLength": 1, "maxLength": 1022, "not": { "pattern": "\\u0000" } }
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["bundle_id"],
+          "properties": {
+            "type": { "enum": ["focus_or_launch", "focus_or_hide", "cycle", "summon", "new_window"] },
+            "bundle_id": { "type": "string", "maxLength": 255, "pattern": "^[.-]*[A-Za-z0-9][A-Za-z0-9.-]*$" }
+          }
+        },
+        { "$ref": "#/definitions/synthesizeKey" }
+      ]
+    },
+    "effects": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": { "required": ["scratchpad", "manage"] },
+      "dependencies": { "follow": { "anyOf": [{ "required": ["display"] }, { "required": ["space"] }] } },
+      "properties": {
+        "display": {
+          "description": "Select a display by index or a declared display preference.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1, "maxProperties": 1,
+          "properties": {
+            "index": { "$ref": "#/definitions/index" },
+            "preference": { "$ref": "#/definitions/identifier" }
+          }
+        },
+        "space": { "$ref": "#/definitions/spaceTarget" },
+        "follow": { "type": "boolean" },
+        "grid": {
+          "description": "Rows, columns, x, y, width and height.",
+          "type": "array", "minItems": 6, "maxItems": 6,
+          "items": [
+            { "$ref": "#/definitions/positiveUint32" }, { "$ref": "#/definitions/positiveUint32" },
+            { "$ref": "#/definitions/uint32" }, { "$ref": "#/definitions/uint32" },
+            { "$ref": "#/definitions/uint32" }, { "$ref": "#/definitions/uint32" }
+          ]
+        },
+        "opacity": { "$ref": "#/definitions/unit" },
+        "manage": { "type": "boolean" },
+        "sticky": { "type": "boolean" },
+        "mouse_follows_focus": { "type": "boolean" },
+        "sub_layer": { "enum": ["below", "normal", "above", "auto"] },
+        "native_fullscreen": { "type": "boolean" },
+        "scratchpad": {
+          "allOf": [{ "$ref": "#/definitions/text" }],
+          "not": { "enum": ["float", "sticky", "shadow", "split", "zoom-parent", "zoom-fullscreen", "windowed-fullscreen", "native-fullscreen", "expose", "pip", "recover"] }
+        }
+      }
+    }
+  }
+}

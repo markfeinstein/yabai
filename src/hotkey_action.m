@@ -446,6 +446,15 @@ static bool hotkey_execute_yabai_command(const struct hotkey_action *action)
     return success;
 }
 
+static struct window *window_for_mark(const char *mark)
+{
+    if (!window_mark_valid(mark)) return NULL;
+    table_for (struct window *candidate, g_window_manager.window, {
+        if (!strcmp(mark, candidate->mark)) return candidate;
+    });
+    return NULL;
+}
+
 static bool hotkey_execute_action(const struct hotkey_action *action)
 {
 #ifdef TESTS
@@ -454,6 +463,17 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
     uint64_t sid;
     struct window *window;
     switch (action->type) {
+    case HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE: {
+        uint32_t did = resolve_display_preference(action->data.preference);
+        if (!did || !(sid = display_space_id(did))) return false;
+        display_manager_focus_display(did, sid);
+        return true;
+    }
+    case HOTKEY_ACTION_FOCUS_MARK:
+        window = window_for_mark(action->data.mark);
+        if (!window) return false;
+        hotkey_raise(&window->application->psn, window->id, window->ref);
+        return true;
     case HOTKEY_ACTION_FOCUS_WINDOW:
         return action->data.focus_window.robust
              ? hotkey_robust_focus_window_direction(action->data.focus_window.direction)

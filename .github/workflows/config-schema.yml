@@ -1,0 +1,25 @@
+name: Native config schema
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  parser-parity:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the native config checker
+        run: make debug
+      - name: Compare editor schemas with --check-config
+        run: |
+          python3 -m venv "$RUNNER_TEMP/schema-venv"
+          source "$RUNNER_TEMP/schema-venv/bin/activate"
+          python -m pip install --disable-pip-version-check jsonschema==4.26.0
+          python tests/config_schema_test.py -v

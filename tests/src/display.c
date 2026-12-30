@@ -103,6 +103,20 @@ static CFUUIDRef display_label_test_uuid(uint32_t did)
     return did == 41 || did == 43 ? CFUUIDCreateFromString(NULL, CFSTR("00000000-0000-0000-0000-000000000041")) : NULL;
 }
 
+TEST_FUNC(display_label_precedes_preference,
+{
+    TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_label_test_uuid);
+    TEST_OVERRIDE(display_label_test_id_reused, false);
+    TEST_OVERRIDE(g_display_manager.labels, NULL);
+    char *label = strdup("pref:desk");
+    if (!display_manager_set_label_for_display(&g_display_manager, 41, label)) { free(label); return false; }
+    char wire[] = "pref:desk\0";
+    char *ptr = wire;
+    TEST_CHECK(parse_display_selector(NULL, &ptr, 0, false).did, 41U);
+    display_manager_remove_label_for_display(&g_display_manager, 41);
+    buf_free(g_display_manager.labels);
+});
+
 TEST_FUNC(display_label_assignment_requires_uuid_and_replaces_same_physical_display,
 {
     TEST_OVERRIDE(test_space_platform.copy_display_uuid, display_label_test_uuid);

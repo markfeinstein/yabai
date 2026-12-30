@@ -8,6 +8,18 @@ permissions:
   contents: read
 
 jobs:
+  workspace-clients:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Offline workspace clients and editor
+        run: |
+          python3 -B -m unittest discover -s tests -p 'workspace_*_test.py'
+          node --check examples/workspace/app.js
+          node examples/workspace/editor.test.cjs
+      - name: Capture, verify and reduce BSP decisions
+        run: python3 -B tests/layout_decision_test.py
+
   macos-offline:
     # Both previous jobs used this image. A job cancelled before runner
     # acquisition still failed the workflow even when its duplicate passed.
@@ -101,18 +113,23 @@ jobs:
 
   ci-result:
     name: ci result
-    needs: macos-offline
+    needs: [macos-offline, workspace-clients]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require a passing macOS run
+      - name: Require passing macOS and workspace runs
         env:
           MACOS_RESULT: ${{ needs.macos-offline.result }}
+          CLIENT_RESULT: ${{ needs.workspace-clients.result }}
         run: |
           set -euo pipefail
           if [ "$MACOS_RESULT" != success ]; then
             printf 'macOS offline CI did not pass (%s).\n' "$MACOS_RESULT" >&2
             exit 1
           fi
-          echo "Passed on the macOS 27 runner." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CLIENT_RESULT" != success ]; then
+            printf 'Workspace clients did not pass (%s).\n' "$CLIENT_RESULT" >&2
+            exit 1
+          fi
+          echo "Passed macOS and workspace client checks." >> "$GITHUB_STEP_SUMMARY"

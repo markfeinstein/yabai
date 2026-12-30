@@ -280,7 +280,11 @@ static struct selector parse_display_selector(FILE *rsp, char **message, uint32_
     struct selector result = { .token = get_token(message), .did_parse = true };
 
     struct token_value value = token_to_value(result.token);
-    if (value.type == TOKEN_TYPE_INT && value.int_value > 0) {
+    if (result.token.length > 5 && !strncmp(result.token.text, "pref:", 5)) {
+        struct display_label *label = display_manager_get_display_for_label(&g_display_manager, result.token.text);
+        result.did = label ? label->did : resolve_display_preference(result.token.text + 5);
+        if (!result.did) daemon_fail(rsp, "no display matches this preference.\n");
+    } else if (value.type == TOKEN_TYPE_INT && value.int_value > 0) {
         uint32_t did = display_manager_arrangement_display_id(value.int_value);
         if (did) {
             result.did = did;
@@ -492,6 +496,11 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
     struct selector result = { .token = get_token(message), .did_parse = true };
 
     uint32_t wid;
+    if (result.token.length >= 5 && !strncmp(result.token.text, "mark:", 5)) {
+        result.window = window_for_mark(result.token.text + 5);
+        if (!result.window) daemon_fail(rsp, "unknown window mark.\n");
+        return result;
+    }
     if (parse_window_id(result.token, &wid)) {
         result.window = window_manager_find_window(&g_window_manager, wid);
         if (!result.window) {
@@ -1062,6 +1071,11 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
         command = get_token(&message);
     }
 
+    if (token_equals(command, "--preview-reload")) {
+        if (sel_sid || token_is_valid(get_token(&message))) daemon_fail(rsp, "preview requires an unscoped standalone command.\n");
+        else declarative_config_preview(rsp);
+        return;
+    }
     if (token_equals(command, COMMAND_CONFIG_RELOAD)) {
         struct token trailing = get_token(&message);
         if (sel_sid || token_is_valid(trailing)) {
@@ -1078,7 +1092,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
      * later command position without allowing an earlier mutation. */
     char *preflight_message = message;
     for (struct token preflight_command = command; token_is_valid(preflight_command); preflight_command = get_token(&preflight_message)) {
-        if (token_equals(preflight_command, COMMAND_CONFIG_RELOAD)) {
+        if (token_equals(preflight_command, COMMAND_CONFIG_RELOAD) || token_equals(preflight_command, "--preview-reload")) {
             daemon_fail(rsp, "config reload must be unscoped and contain no trailing commands.\n");
             return;
         }
@@ -1511,6 +1525,37 @@ static void handle_space_layout_history(FILE *rsp, uint64_t sid, struct token co
     }
 }
 
+#include "workspace_inspect.c"
+
+#ifdef TESTS
+static NSString *layout_template_directory;
+#endif
+
+enum template_match { TEMPLATE_MATCH_STRICT, TEMPLATE_MATCH_RECENT, TEMPLATE_MATCH_NEAREST };
+
+struct template_options
+{
+    bool save, preview, titles, partial, guarded;
+    enum template_match match;
+};
+
+static void layout_template_command(FILE *rsp, uint64_t sid, const char *name, struct template_options options);
+
+static bool template_check_sid(FILE *rsp, struct token token, uint64_t sid)
+{
+    errno = 0;
+    uint64_t expected = strtoull(token.text, NULL, 10);
+    if (errno || !expected || !token_is_decimal(token) || token.text[0] == '+' || token.text[0] == '-') {
+        daemon_fail(rsp, "invalid Space ID for --if-sid.\n");
+        return false;
+    }
+    if (expected != sid) {
+        daemon_fail(rsp, "Space ID mismatch; no changes made.\n");
+        return false;
+    }
+    return true;
+}
+
 static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 {
     TIME_FUNCTION;
@@ -1532,7 +1577,57 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
     }
 
     for (; token_is_valid(command); command = get_token(&message)) {
-        if (token_equals(command, COMMAND_SPACE_FOCUS)) {
+        if (token_equals(command, "--save-template") || token_equals(command, "--preview-template") ||
+            token_equals(command, "--apply-template")) {
+            struct template_options options = {.save = token_equals(command, "--save-template"),
+                                               .preview = token_equals(command, "--preview-template")};
+            struct token name = get_token(&message);
+            if (!layout_history_name_is_valid(name.text, (size_t)name.length)) {
+                daemon_fail(rsp, "invalid template name.\n");
+                return;
+            }
+            struct token option = get_token(&message);
+            if (options.save && token_equals(option, "--titles")) {
+                options.titles = true;
+                option = get_token(&message);
+            }
+            bool has_match = false;
+            while (!options.save && token_is_valid(option)) {
+                if (!options.partial && token_equals(option, "--partial")) {
+                    options.partial = true;
+                } else if (!has_match && token_equals(option, "--match")) {
+                    struct token mode = get_token(&message);
+                    if (token_equals(mode, "strict")) options.match = TEMPLATE_MATCH_STRICT;
+                    else if (token_equals(mode, "recent")) options.match = TEMPLATE_MATCH_RECENT;
+                    else if (token_equals(mode, "nearest")) options.match = TEMPLATE_MATCH_NEAREST;
+                    else {
+                        daemon_fail(rsp, "expected --match strict|recent|nearest.\n");
+                        return;
+                    }
+                    has_match = true;
+                } else break;
+                option = get_token(&message);
+            }
+            if (token_equals(command, "--apply-template") && token_equals(option, "--if-sid")) {
+                if (!template_check_sid(rsp, get_token(&message), acting_sid)) return;
+                options.guarded = true;
+                option = get_token(&message);
+            }
+            if (token_is_valid(option)) {
+                daemon_fail(rsp, "unexpected template argument.\n");
+                return;
+            }
+            @autoreleasepool {
+                layout_template_command(rsp, acting_sid, name.text, options);
+            }
+            return;
+        }
+        if (token_equals(command, "--explain")) {
+            struct view *view = space_manager_lookup_view(&g_space_manager, acting_sid);
+            if (!view || token_is_valid(get_token(&message))) daemon_fail(rsp, "expected an existing Space and no extra arguments.\n");
+            else workspace_explain(rsp, view);
+            return;
+        } else if (token_equals(command, COMMAND_SPACE_FOCUS)) {
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
             if (selector.did_parse && selector.sid) {
                 enum space_op_error result = space_manager_focus_space(selector.sid);
@@ -1857,6 +1952,18 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             return;
         }
 
+        if (token_equals(command, "--mark") || token_equals(command, "--unmark")) {
+            bool clear = token_equals(command, "--unmark");
+            const char *name = clear ? "" : get_token(&message).text;
+            if ((!clear && !window_mark_valid(name)) || token_is_valid(get_token(&message))) {
+                daemon_fail(rsp, "expected --mark <name> or --unmark.\n");
+                return;
+            }
+            struct window *owner = window_for_mark(name);
+            if (owner && owner != acting_window) daemon_fail(rsp, "window mark already assigned.\n");
+            else strcpy(acting_window->mark, name);
+            return;
+        }
         if (token_equals(command, COMMAND_WINDOW_EXPLAIN)) {
             if (token_is_valid(get_token(&message))) {
                 daemon_fail(rsp, "window --explain does not take arguments.\n");
@@ -2299,7 +2406,22 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message, s
 
     char *wire = message;
     struct token command = get_token(&message);
-    if (token_equals(command, COMMAND_QUERY_KEYBOARD_MODE)) {
+    if (token_equals(command, "--tree")) {
+        uint64_t sid = message_space_active();
+        struct token option = get_token(&message);
+        if (token_is_valid(option)) {
+            if (!token_equals(option, ARGUMENT_QUERY_SPACE)) {
+                daemon_fail(rsp, "expected --tree [--space <selector>].\n");
+                return;
+            }
+            struct selector sel = parse_space_selector(rsp, &message, sid, false);
+            if (!sel.did_parse || !sel.sid || query_reject_trailing_arguments(rsp, &message)) return;
+            sid = sel.sid;
+        }
+        struct view *view = space_manager_lookup_view(&g_space_manager, sid);
+        if (!view) daemon_fail(rsp, "could not locate the Space.\n");
+        else workspace_tree(rsp, view);
+    } else if (token_equals(command, COMMAND_QUERY_KEYBOARD_MODE)) {
         static const char exact[] = COMMAND_QUERY_KEYBOARD_MODE "\0";
         if (message_length != sizeof(exact) || memcmp(wire, exact, sizeof(exact)) != 0) {
             daemon_fail(rsp, "query --keyboard-mode does not accept trailing arguments.\n");

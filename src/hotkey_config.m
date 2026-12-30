@@ -240,7 +240,23 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "missing or invalid action type");
 
     const char *common_keys[] = {"type"};
-    if ([type isEqualToString:@"focus_window"]) {
+    if ([type isEqualToString:@"focus_display_preference"]) {
+        const char *keys[] = {"type", "preference"};
+        if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
+        NSString *name = action[@"preference"];
+        if (![name isKindOfClass:[NSString class]] || !window_mark_valid(name.UTF8String))
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "invalid display preference");
+        out->type = HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE;
+        strcpy(out->data.preference, name.UTF8String);
+    } else if ([type isEqualToString:@"focus_mark"]) {
+        const char *keys[] = {"type", "mark"};
+        if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
+        NSString *name = action[@"mark"];
+        if (![name isKindOfClass:[NSString class]] || !window_mark_valid(name.UTF8String))
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "invalid window mark");
+        out->type = HOTKEY_ACTION_FOCUS_MARK;
+        strcpy(out->data.mark, name.UTF8String);
+    } else if ([type isEqualToString:@"focus_window"]) {
         const char *keys[] = {"type", "direction", "robust"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 3, base)) return false;
         json_path_format(path, sizeof(path), "%s.direction", base);

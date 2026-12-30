@@ -3,3 +3,4 @@
 /tests/integration/bin
 /archive
 /release
+__pycache__/

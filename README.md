@@ -42,6 +42,8 @@ This fork of [yabai](https://github.com/asmvik/yabai) tiles windows on native ma
 
 The menu-bar panel shows your Spaces. For ordinary tiling and native shortcuts, start with Accessibility permission and leave SIP enabled. Some features, including scripting-addition window opacity, require the optional Dock scripting addition. Window animations also require Screen Recording. See [requirements](#requirements-and-caveats) before enabling either.
 
+See [workspace commands](doc/workspace_tools.md) for marks, display fallback chains, Space policy explanations, tree queries, reload previews and persistent layout templates. [Workspace diagnostics](doc/workspace_trace.md) covers redacted bundles and offline event replay. [Portable geometry tests](tests/portable/README.md) run without macOS frameworks.
+
 ### Try it
 
 With this fork running, inspect a shortcut without sending a key, then compare the focused window's recorded placement with what the current rules would do:
@@ -58,7 +60,7 @@ Watch focus and Space changes in another terminal. The first line is the current
 yabai -m subscribe window_focused space_changed
 ```
 
-For a laptop and a wide monitor, use a display policy instead of hard-coding monitor numbers. This example uses BSP by default and switches to columns on external displays at least 2560 logical points wide:
+For a laptop and a wide monitor, use a display policy instead of hard-coding monitor numbers. This example uses BSP by default and gives external displays at least 2560 logical points wide three columns. The middle column gets twice the width of either side, and extra windows stack in the last column:
 
 ```json
 {
@@ -67,13 +69,27 @@ For a laptop and a wide monitor, use a display policy instead of hard-coding mon
   "displays": [
     {
       "match": { "builtin": false, "min_width": 2560 },
-      "settings": { "layout": "columns" }
+      "settings": { "layout": "columns", "track_limit": 3, "track_weights": "1,2,1" }
     }
   ]
 }
 ```
 
 Validate your file with `yabai --check-config ~/.config/yabai/yabai.jsonc`. Run `yabai --doctor` to check the installation without changing it.
+
+[Docking profiles](doc/workspace_profiles.md) can preview or apply templates after a display change, including a bounded wait for missing windows. The [live state feed](doc/workspace_trace.md#live-state-feed) turns subscription events into inventory updates for scripts and status bars.
+
+See [editor schema setup](schema/README.md) for native JSONC completion and validation. For geometry regressions, [capture and replay BSP decisions](doc/layout_decisions.md) separately from workspace diagnostics.
+
+### Edit a workspace offline
+
+Open [the workspace editor](examples/workspace/index.html) locally. Import a [redacted bundle](doc/workspace_trace.md) with a nonempty, template-compatible tree, swap slots, drag BSP dividers and export a version 1 template. The sample works without a daemon. The drawing is schematic: stacked and accordion members appear side by side or in a list, and display presets change the aspect ratio, not the live policy.
+
+Export uses synthetic marks (`slot-42` for window 42), not app identities. Assign the corresponding marks to your intended windows using `yabai -m window 42 --mark slot-42` (this replaces any previous mark). Save the download under a new name such as `edited.json` in `~/Library/Application Support/yabai/templates/`, then use `yabai -m space --preview-template edited` before [applying](doc/workspace_tools.md). The editor never executes commands.
+
+### Preview scrolling layouts
+
+Open the [scrolling lab](examples/scrolling/README.md) locally to try focus-following scrolling, width presets and stacks on a simulated display. It doesn't move real windows. Scrolling is a prototype, not a daemon layout setting.
 
 ## Building from Source
 

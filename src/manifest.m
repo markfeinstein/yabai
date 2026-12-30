@@ -160,6 +160,7 @@
 #include "window_animation.c"
 #include "window_manager.c"
 #include "layout_history.c"
+#include "layout_template.m"
 #include "rule_explain.m"
 #include "mouse_handler.c"
 #include "declarative_runtime.c"

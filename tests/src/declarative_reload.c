@@ -1497,6 +1497,42 @@ TEST_FUNC(declarative_reload_stage_failure_matrix_preserves_installed_state,
     TEST_CHECK(declarative_install_test_outstanding_allocations(), 0U);
 });
 
+static bool reload_preview_worker(void *context)
+{
+    char wire[] = "--preview-reload\0";
+    handle_domain_config(context, message_test_token("config"), wire);
+    return true;
+}
+
+TEST_FUNC(declarative_reload_preview_is_read_only,
+{
+    struct declarative_reload_fixture fixture = {
+        .json = "{\"version\":1,\"config\":{\"window_gap\":37}}", .path = "/tmp/reload-preview.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    if (!declarative_reload_test_setup(&fixture, &saved)) return false;
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    declarative_reload_test_set_message_ops(&ops);
+    uint64_t generation = declarative_installed.generation, sid = 11;
+    struct view *view = table_find(&g_space_manager.view, &sid);
+    struct window_node *root = view->root;
+    int gap = view->window_gap;
+    FILE *response = tmpfile();
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, reload_preview_worker, response), true);
+    rewind(response);
+    char out[8192] = {0};
+    fread(out, 1, sizeof(out)-1, response);
+    fclose(response);
+    TEST_CHECK(strstr(out, "\"window_gap\":37") != NULL, true);
+    TEST_CHECK(strstr(out, "\"changed\":[") != NULL, true);
+    TEST_CHECK(strstr(out, "\"unmatched_displays\":[]") != NULL, true);
+    TEST_CHECK(declarative_installed.generation, generation);
+    TEST_CHECK(view->window_gap, gap);
+    TEST_CHECK(view->root, root);
+    declarative_reload_test_set_message_ops(NULL);
+    declarative_reload_test_teardown(&fixture, &saved);
+});
+
 TEST_FUNC(declarative_reload_success_is_synchronous_atomic_and_rearms_rules,
 {
     static const char candidate_json[] =

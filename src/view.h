@@ -1,10 +1,9 @@
 #ifndef VIEW_H
 #define VIEW_H
 
-#include <math.h>
-
 #include "declarative_runtime_types.h"
 #include "declarative_space_identity.h"
+#include "view_geometry.h"
 #include "view_track_settings.h"
 #include "window_corner_geometry.h"
 
@@ -44,14 +43,6 @@ static char *space_property_str[] =
 #define SPACE_PROPERTY_ENTRY(n, p, v) n,
     SPACE_PROPERTY_LIST
 #undef SPACE_PROPERTY_ENTRY
-};
-
-struct area
-{
-    float x;
-    float y;
-    float w;
-    float h;
 };
 
 struct window;
@@ -132,14 +123,6 @@ static const char *window_node_child_str[] =
     "first_child"
 };
 
-enum window_node_split
-{
-    SPLIT_NONE,
-    SPLIT_Y,
-    SPLIT_X,
-    SPLIT_AUTO
-};
-
 static const char *window_node_split_str[] =
 {
     "none",
@@ -147,31 +130,6 @@ static const char *window_node_split_str[] =
     "horizontal",
     "auto"
 };
-
-static inline void area_split_pair(enum window_node_split split, int gap, float ratio,
-                                   const struct area *parent_area,
-                                   struct area *left_area, struct area *right_area)
-{
-    *left_area = *parent_area;
-    *right_area = *parent_area;
-
-    float parent_extent = fmaxf(0.0f, split == SPLIT_Y ? parent_area->w : parent_area->h);
-    float effective_gap = gap > 0 ? fminf((float) gap, parent_extent) : (float) gap;
-    float available_extent = fmaxf(0.0f, parent_extent - effective_gap);
-    float left_extent = available_extent * ratio;
-    float right_extent = available_extent * (1.0f - ratio);
-    float right_offset = truncf(left_extent + 0.5f) + effective_gap;
-
-    if (split == SPLIT_Y) {
-        left_area->w = truncf(left_extent);
-        right_area->w = truncf(right_extent);
-        right_area->x += right_offset;
-    } else {
-        left_area->h = truncf(left_extent);
-        right_area->h = truncf(right_extent);
-        right_area->y += right_offset;
-    }
-}
 
 static const char *auto_balance_str[] = {
     "off",
@@ -243,11 +201,6 @@ static inline bool view_layout_is_valid(int layout)
     return layout >= VIEW_BSP && layout < VIEW_LAYOUT_COUNT;
 }
 
-static inline double view_padding_sum(int first, int second)
-{
-    return (double) first + (double) second;
-}
-
 static inline bool view_layout_is_accordion(enum view_type layout)
 {
     return layout == VIEW_ACCORDION_HORIZONTAL || layout == VIEW_ACCORDION_VERTICAL;
@@ -316,6 +269,8 @@ struct view
     uint64_t scaffold_fingerprint;
     uint32_t scaffold_primary[3];
     uint64_t flags;
+    uint32_t policy_index[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
+    enum declarative_setting_source policy_source[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
     struct declarative_runtime_cell runtime_ownership[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT];
 };
 

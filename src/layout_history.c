@@ -7,6 +7,7 @@ extern int g_connection;
 struct layout_history_entry
 {
     struct layout_history_image before, after;
+    bool restore_template_order;
 };
 
 struct layout_history_journal
@@ -581,7 +582,8 @@ static enum layout_history_result layout_history_step(uint64_t sid, bool redo)
     const struct layout_history_image *target = redo ? &entry->after : &entry->before;
     /* Undo a track edit, not the focus changes made since it was recorded.
      * Track layouts always use one flat root. Named restores remain explicit. */
-    bool keep_focus = view_layout_is_tracks(current.layout) && view_layout_is_tracks(target->layout);
+    bool keep_focus = !entry->restore_template_order && view_layout_is_tracks(current.layout) &&
+                      view_layout_is_tracks(target->layout);
     enum layout_history_result result = layout_history_apply(view, &current, target,
         keep_focus ? current.window_order : target->window_order);
     if (result == LAYOUT_HISTORY_OK) {

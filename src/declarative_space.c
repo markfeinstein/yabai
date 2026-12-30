@@ -116,22 +116,24 @@ static void declarative_space_set_value(struct declarative_space_effective *effe
 
 static void declarative_space_set_native(struct declarative_space_effective *effective,
                                          const struct declarative_value *settings,
-                                         enum declarative_setting_source source)
+                                         enum declarative_setting_source source, uint32_t index)
 {
     for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
         int field = declarative_space_field_for_id(id);
         if (field >= 0 && settings[id].present) {
+            effective->policy_index[field] = index;
+            effective->policy_source[field] = source;
             declarative_space_set_value(effective, field, source,
                                         declarative_space_scalar(id, &settings[id]));
         }
     }
 }
 
-static void declarative_space_set_current_non_user(const struct view *view,
+void declarative_space_read_view(const struct view *view,
                                                    struct declarative_space_effective *effective)
 {
     union declarative_runtime_scalar value = { 0 };
-    value.integer = VIEW_FLOAT;
+    value.integer = view->layout;
     declarative_space_set_value(effective, DECLARATIVE_RUNTIME_SPACE_LAYOUT,
                                 DECLARATIVE_SETTING_BUILTIN, value);
 #define SET_CURRENT(field, member, scalar_member) do { \
@@ -175,6 +177,29 @@ static bool declarative_display_policy_matches(const struct declarative_display_
         if (policy->orientation != orientation) return false;
     }
     return true;
+}
+
+static uint32_t preferred_display(const struct display_preference *pref, const struct declarative_topology *topology)
+{
+    for (size_t i = 0; i < pref->count; ++i)
+        for (size_t j = 0; j < topology->display_count; ++j)
+            if (declarative_display_policy_matches(&pref->choices[i], &topology->displays[j]))
+                return topology->displays[j].did;
+    return 0;
+}
+
+uint32_t resolve_display_preference(const char *name)
+{
+    const struct display_preference *pref = find_display_preference(declarative_installed_model(), name);
+    if (!pref) return 0;
+    struct declarative_topology_bounds_config bounds = { .capture_display_facts = true };
+    for (size_t i = 0; i < pref->count; ++i)
+        if (pref->choices[i].name) bounds.capture_display_names = true;
+    struct declarative_topology topology = {0};
+    if (!declarative_topology_capture_system(&bounds, &topology)) return 0;
+    uint32_t did = preferred_display(pref, &topology);
+    declarative_topology_destroy(&topology);
+    return did;
 }
 
 static bool declarative_space_policy_matches(const struct declarative_space_policy *policy,
@@ -223,22 +248,23 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
                                 (union declarative_runtime_scalar) { .track_weights = {0} });
 
     if (!target->is_user_space) {
-        declarative_space_set_current_non_user(target->view, out);
+        declarative_space_read_view(target->view, out);
+        out->fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer = VIEW_FLOAT;
         return true;
     }
 
     if (native) {
-        declarative_space_set_native(out, native->config, DECLARATIVE_SETTING_NATIVE_GLOBAL);
+        declarative_space_set_native(out, native->config, DECLARATIVE_SETTING_NATIVE_GLOBAL, 0);
         for (size_t i = 0; i < native->display_count; ++i) {
             const struct declarative_display_policy *policy = &native->displays[i];
             if (declarative_display_policy_matches(policy, target->display)) {
-                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_DISPLAY);
+                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_DISPLAY, (uint32_t)i + 1);
             }
         }
         for (size_t i = 0; i < policy_count; ++i) {
             const struct declarative_space_policy *policy = &policies[i];
             if (declarative_space_policy_matches(policy, target)) {
-                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_SPACE);
+                declarative_space_set_native(out, policy->settings, DECLARATIVE_SETTING_NATIVE_SPACE, (uint32_t)i + 1);
             }
         }
     }
@@ -2669,7 +2695,11 @@ static bool declarative_space_transition_commit_impl(struct declarative_space_tr
             (target->final_scaffold_fingerprint &&
              view->split_ratio != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO].value.real);
         if (target->changed) view->root = target->final_root;
-        if (!p->imperative_layout) view->declarative_identity = target->target.identity;
+        if (!p->imperative_layout) {
+            view->declarative_identity = target->target.identity;
+            memcpy(view->policy_index, target->effective.policy_index, sizeof(view->policy_index));
+            memcpy(view->policy_source, target->effective.policy_source, sizeof(view->policy_source));
+        }
         view->layout = declarative_space_final_layout(target);
         view->top_padding = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer;
         view->bottom_padding = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_BOTTOM_PADDING].value.integer;

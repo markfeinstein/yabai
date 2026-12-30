@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scrolling layout lab</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.45 system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #121720; color: #f0f3f9; }
+    main { max-width: 76rem; margin: auto; padding: clamp(.8rem, 3vw, 2rem); }
+    h1 { margin: 0; }
+    p { margin: .3rem 0 1rem; }
+    p, .hint, legend { color: #b8c5d9; }
+    button, select, input { font: inherit; }
+    button, select { border: 1px solid #586b88; border-radius: .35rem; background: #202d40; color: inherit; }
+    button { padding: .3rem .55rem; cursor: pointer; }
+    button:hover:not(:disabled, [aria-disabled="true"]) { background: #344967; }
+    button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
+    button[aria-pressed="true"] { background: #354d70; }
+    :focus-visible { outline: 2px solid #ffe29e; outline-offset: 2px; }
+    #controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+    fieldset { border: 1px solid #3e4c62; border-radius: .5rem; margin: 0; padding: .35rem .55rem .55rem; min-width: 0; }
+    .group { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+    .display { margin-top: .65rem; }
+    .size { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
+    input[type="range"] { width: 7.5rem; }
+    #fixed-width { width: 7ch; }
+    output { font-variant-numeric: tabular-nums; min-width: 4ch; }
+    #viewport, #overview { position: relative; overflow: clip; border-radius: .5rem; background: #0b111b; }
+    #viewport { width: 100%; margin: .65rem auto; box-shadow: 0 0 0 1px #62748d; }
+    #viewport > .hint { position: absolute; inset: 0; display: grid; place-items: center; }
+    .column { position: absolute; top: 1%; bottom: 1%; display: flex; flex-direction: column; overflow: hidden;
+      border: 1px solid #5b708d; border-radius: .5rem; background: #1b293b; }
+    .column.focused { border-color: #80c9ff; box-shadow: inset 0 0 0 1px #80c9ff; }
+    .column.cut-left { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+    .column.cut-right { border-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+    .column button:focus-visible { outline-offset: -3px; }
+    .tabs { display: flex; gap: .25rem; overflow: auto; padding: .35rem; }
+    .tabs button { white-space: nowrap; }
+    .window { flex: 1; min-height: 0; min-width: 0; margin: .35rem; overflow: hidden; white-space: nowrap;
+      text-overflow: ellipsis; border: 0; background: transparent; font-size: clamp(.9rem, 2vw, 1.4rem); }
+    .preview .window { margin: 0; padding: .15rem; }
+    #overview { height: 1.45rem; outline: 1px solid #3e4c62; }
+    .tile, .view-box { position: absolute; inset-block: .2rem; border-radius: .15rem; background: #465a77; }
+    .tile.focused { background: #80c9ff; }
+    .view-box { inset-block: 0; border: 1px solid #ffe29e; background: none; }
+    #readout { margin: .45rem 0 .15rem; }
+    .hint, legend { font-size: .875rem; }
+  </style>
+  <script src="layout.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Scrolling layout lab</h1>
+  <p>Focus a window to move the display across a ribbon of mock columns.</p>
+  <div id="controls">
+    <fieldset>
+      <legend>Simulated Space</legend>
+      <label>Show
+        <select id="space">
+          <option value="0">Space 1</option>
+          <option value="1">Space 2</option>
+        </select>
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>Focus</legend>
+      <div class="group">
+        <button data-action="focus-column" data-delta="-1">← Column</button>
+        <button data-action="focus-column" data-delta="1">Column →</button>
+        <button data-action="focus-tab" data-delta="-1">↑ Tab</button>
+        <button data-action="focus-tab" data-delta="1">Tab ↓</button>
+        <label>Scroll
+          <select id="policy">
+            <option value="reveal">Reveal</option>
+            <option value="center">Center</option>
+            <option value="center-on-overflow">Center on overflow</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="center-single"> Center single column</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Column width</legend>
+      <div class="group">
+        <button data-action="set-preset" data-preset="third">⅓</button>
+        <button data-action="set-preset" data-preset="half">½</button>
+        <button data-action="set-preset" data-preset="two-thirds">⅔</button>
+        <button data-action="toggle-expand" aria-pressed="false">Fit display</button>
+        <form id="fixed-width-form" class="group">
+          <label>Width (px) <input id="fixed-width" type="number" min="1" max="65535" step="1" required></label>
+          <button type="submit">Set width</button>
+        </form>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Arrange columns</legend>
+      <div class="group">
+        <button data-action="move-column" data-delta="-1">Move left</button>
+        <button data-action="move-column" data-delta="1">Move right</button>
+        <button data-action="stack" data-delta="-1">Stack left</button>
+        <button data-action="stack" data-delta="1">Stack right</button>
+        <button data-action="split" data-delta="-1">Split left</button>
+        <button data-action="split" data-delta="1">Split right</button>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Windows</legend>
+      <div class="group">
+        <button data-action="insert">New window</button>
+        <button data-action="remove">Close window</button>
+        <button data-action="reset">Reset lab</button>
+      </div>
+    </fieldset>
+  </div>
+  <fieldset class="display">
+    <legend>Simulated display</legend>
+    <div class="group">
+      <label class="size" for="width">Width <input type="range" id="width" min="400" max="1800" step="10"></label>
+      <output id="width-value" for="width"></output>
+      <label class="size" for="height">Height <input type="range" id="height" min="240" max="900" step="10"></label>
+      <output id="height-value" for="height"></output>
+    </div>
+  </fieldset>
+  <p id="readout" role="status"></p>
+  <div id="viewport" role="region" aria-label="Simulated display" aria-describedby="keyboard-hint" tabindex="0"></div>
+  <div id="overview" aria-hidden="true"></div>
+  <p class="hint" id="keyboard-hint">The outline on the map shows the simulated display. In the display, use ←/→ for columns and ↑/↓ for stack tabs.</p>
+  <noscript>The lab requires JavaScript.</noscript>
+</main>
+</body>
+</html>

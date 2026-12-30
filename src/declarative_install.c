@@ -377,6 +377,8 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
             return false;
         }
         if (!target.is_user_space) continue;
+        memcpy(view->policy_source, effective.policy_source, sizeof(view->policy_source));
+        memcpy(view->policy_index, effective.policy_index, sizeof(view->policy_index));
         bool was_tracks = view_layout_is_tracks(view->layout);
         struct area area = was_tracks ? area_from_cgrect(entries[i].display->bounds) : view->root->area;
         if (!was_tracks) {
@@ -1596,7 +1598,17 @@ void declarative_configuration_request_display_reconcile(void)
     (void) event_loop_try_post(&g_event_loop, CONFIGURATION_RECONCILE, NULL, 0);
 }
 
-static bool declarative_config_reload_with_ops(FILE *response,
+static void preview_space_fields(FILE *response, const struct declarative_space_effective *settings)
+{
+    fputc('{', response);
+    for (int i = 0; i < DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT; ++i) {
+        fprintf(response, "%s\"%s\":", i ? "," : "", workspace_keys[i]);
+        workspace_field_value(response, i, settings->fields[i].value);
+    }
+    fputc('}', response);
+}
+
+static bool declarative_config_reload_with_ops(FILE *response, bool preview,
                                                const struct declarative_reload_ops *ops,
                                                struct declarative_reload_summary *summary)
 {
@@ -1640,6 +1652,65 @@ static bool declarative_config_reload_with_ops(FILE *response,
 #ifdef TESTS
     if (declarative_reload_prepublication_test_hook) declarative_reload_prepublication_test_hook();
 #endif
+    if (preview) {
+        struct declarative_space_preparation plan;
+        bool prepared = declarative_reload_validate_refresh_plan(&transaction) &&
+            declarative_space_prepare_effective(transaction.targets, transaction.target_count,
+                transaction.space_topology, transaction.target_count, &g_space_manager.view, &view_contract,
+                &g_window_manager.managed_window, &managed_contract, transaction.candidate.model,
+                transaction.bundle.composition.spaces, transaction.bundle.composition.space_count,
+                transaction.generation, &g_declarative_runtime_state, &defaults,
+                DECLARATIVE_SPACE_CLEAR_RUNTIME_FOR_RELOAD, &capture, false, VIEW_DEFAULT, &plan);
+        bool valid = prepared && (!capture.topology_still_current || capture.topology_still_current(capture.topology_context));
+        if (valid) {
+            const struct declarative_config_model *candidate = transaction.candidate.model;
+            const char *changes[RELOAD_CHANGE_LIMIT];
+            size_t count = reload_changes(declarative_installed.model, candidate, changes);
+            fputs("{\"changed\":[", response);
+            for (size_t i = 0; i < count; ++i)
+                fprintf(response, "%s\"%s\"", i ? "," : "", changes[i]);
+            fputs("],\"unmatched_displays\":[", response);
+            bool comma = false;
+            for (size_t i = 0; i < candidate->display_count; ++i) {
+                const struct declarative_topology *topology = &transaction.candidate.topology;
+                bool matched = false;
+                for (size_t j = 0; j < topology->display_count && !matched; ++j)
+                    matched = declarative_display_policy_matches(&candidate->displays[i], &topology->displays[j]);
+                if (!matched) {
+                    fprintf(response, "%s%zu", comma ? "," : "", i + 1);
+                    comma = true;
+                }
+            }
+            fprintf(response, "],\"rules_before\":%zu,\"rules_after\":%zu,\"spaces\":[",
+                    declarative_installed.model ? declarative_installed.model->rule_count : 0,
+                    transaction.candidate.model->rule_count);
+            for (size_t i = 0; i < plan.target_count; ++i) {
+                struct declarative_space_prepared_target *item = &plan.targets[i];
+                struct view *view = item->target.view;
+                struct declarative_space_effective before = {0};
+                declarative_space_read_view(view, &before);
+                item->effective.fields[DECLARATIVE_RUNTIME_SPACE_LAYOUT].value.integer = declarative_space_final_layout(item);
+                fprintf(response, "%s{\"sid\":%" PRIu64 ",\"cleared_overrides\":[", i ? "," : "", view->sid);
+                bool have_override = false;
+                for (int j = 0; j < DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT; ++j) {
+                    if (!view->runtime_ownership[j].present) continue;
+                    fprintf(response, "%s\"%s\"", have_override ? "," : "", workspace_keys[j]);
+                    have_override = true;
+                }
+                fputs("],\"before\":", response);
+                preview_space_fields(response, &before);
+                fputs(",\"after\":", response);
+                preview_space_fields(response, &item->effective);
+                fputc('}', response);
+            }
+            fputs("]}\n", response);
+        } else {
+            daemon_fail(response, "reload preview failed: stale topology or invalid layout plan.\n");
+        }
+        if (prepared) declarative_space_preparation_destroy(&plan);
+        declarative_reload_transaction_destroy(&transaction);
+        return valid;
+    }
     bool refresh_plan_valid = declarative_reload_validate_refresh_plan(&transaction);
     if (!refresh_plan_valid) {
         declarative_report_runtime_client(response, "runtime", transaction.candidate.path, "$", 0, 0,
@@ -1692,14 +1763,14 @@ static bool declarative_config_reload_with_ops(FILE *response,
     return result;
 }
 
-bool declarative_config_reload_with_summary(FILE *response,
+static bool declarative_config_run(FILE *response, bool preview,
                                             struct declarative_reload_summary *summary)
 {
 #ifdef TESTS
     if (declarative_reload_message_test_ops) {
         struct declarative_reload_ops test_ops =
             declarative_reload_ops_from_test(declarative_reload_message_test_ops);
-        return declarative_config_reload_with_ops(response, &test_ops, summary);
+        return declarative_config_reload_with_ops(response, preview, &test_ops, summary);
     }
 #endif
     const struct declarative_reload_ops ops = {
@@ -1711,7 +1782,17 @@ bool declarative_config_reload_with_summary(FILE *response,
         .refresh_active_window_highlight = declarative_reload_refresh_active_window_highlight,
         .refresh_insert_feedback = declarative_reload_refresh_insert_feedback
     };
-    return declarative_config_reload_with_ops(response, &ops, summary);
+    return declarative_config_reload_with_ops(response, preview, &ops, summary);
+}
+
+bool declarative_config_preview(FILE *response)
+{
+    return declarative_config_run(response, true, NULL);
+}
+
+bool declarative_config_reload_with_summary(FILE *response, struct declarative_reload_summary *summary)
+{
+    return declarative_config_run(response, false, summary);
 }
 
 bool declarative_config_reload(FILE *response)
@@ -2058,7 +2139,7 @@ bool declarative_config_reload_with_test_ops(FILE *response,
 {
     if (!test_ops) return false;
     struct declarative_reload_ops ops = declarative_reload_ops_from_test(test_ops);
-    return declarative_config_reload_with_ops(response, &ops, NULL);
+    return declarative_config_reload_with_ops(response, false, &ops, NULL);
 }
 
 bool declarative_configuration_reconcile_with_test_ops(const struct declarative_reload_test_ops *test_ops)

@@ -115,6 +115,8 @@ struct numeric_offsets {
     size_t version;
     size_t config[DECLARATIVE_CONFIG_COUNT];
     size_t external_bar[2];
+    NSArray *preference_names; /* borrowed in the parser autorelease pool */
+    size_t preference_start;
     size_t slots[];
 };
 static size_t *numeric_mode_prefixes(struct numeric_offsets *offsets) { return offsets->slots; }
@@ -341,7 +343,7 @@ static bool schema_known_key(const uint8_t *key, size_t length) {
                                   "modifiers", "repeat", "cases", "application", "bundle_id", "disposition",
                                   "action", "transition", "type", "direction", "robust", "handle", "dx", "dy",
                                   "delta", "degrees", "layout", "label", "arguments",
-                                  "displays", "builtin", "main", "min_width", "max_width", "orientation"};
+                                  "display_preferences", "preference", "displays", "builtin", "main", "min_width", "max_width", "orientation"};
     for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
         if (strlen(fixed[i]) == length && !memcmp(key, fixed[i], length))
             return true;
@@ -392,7 +394,17 @@ static bool parse_object(struct structural_parser *p, const char *path) {
         }
         skip_ws(p);
         char child[256];
-        if (schema_known_key(key, length))
+        if (p->numeric_offsets && !strcmp(path, "$.display_preferences")) {
+            // Keep user-chosen names out of diagnostics. Use the same indices as conversion.
+            NSArray *names = p->numeric_offsets->preference_names;
+            NSUInteger i = 0;
+            for (NSString *name in names) {
+                const char *utf8 = name.UTF8String;
+                if (strlen(utf8) == length && !memcmp(utf8, key, length)) break;
+                ++i;
+            }
+            json_path_format(child, sizeof(child), "$.display_preferences[%zu]", (size_t)i);
+        } else if (schema_known_key(key, length))
             json_path_format(child, sizeof(child), "%s.%.*s", path, (int)length, key);
         else
             json_path_format(child, sizeof(child), "%s.<unknown>", path);
@@ -493,6 +505,15 @@ static size_t *numeric_offset_for_path(struct numeric_offsets *offsets, const ch
     }
     size_t index = 0;
     int consumed = 0;
+    size_t choice = 0;
+    if (sscanf(path, "$.display_preferences[%zu][%zu].%n", &index, &choice, &consumed) == 2 &&
+        consumed > 0 && index < offsets->preference_names.count && choice < 16) {
+        size_t *widths = offsets->slots + offsets->preference_start + (index * 16 + choice) * 2;
+        if (!strcmp(path + consumed, "min_width")) return &widths[0];
+        if (!strcmp(path + consumed, "max_width")) return &widths[1];
+        return NULL;
+    }
+    consumed = 0;
     if (sscanf(path, "$.displays[%zu].%n", &index, &consumed) == 1 && consumed > 0 && index < offsets->display_count) {
         const char *tail = path + consumed;
         size_t *display = numeric_display_slots(offsets) + index * (DECLARATIVE_CONFIG_COUNT + 2);
@@ -807,6 +828,10 @@ static struct numeric_offsets *numeric_offsets_create(id root, const uint8_t *so
         !checked_size_add(slot_count, display_slots, &slot_count) ||
         !checked_size_add(slot_count, rule_slots, &slot_count))
         goto overflow;
+    NSDictionary *prefs = [root isKindOfClass:[NSDictionary class]] ? root[@"display_preferences"] : nil;
+    NSArray *names = [prefs isKindOfClass:[NSDictionary class]] && prefs.count <= 64 ? prefs.allKeys : nil;
+    size_t preference_start = slot_count;
+    if (!checked_size_add(slot_count, names.count * 16 * 2, &slot_count)) goto overflow;
     size_t slot_bytes, bytes;
     if (!checked_size_mul(slot_count, sizeof(size_t), &slot_bytes) ||
         !checked_size_add(sizeof(struct numeric_offsets), slot_bytes, &bytes))
@@ -816,6 +841,8 @@ static struct numeric_offsets *numeric_offsets_create(id root, const uint8_t *so
         set_error(error, DECLARATIVE_ERROR_ALLOCATION, 0, 0, "$", "allocation failed");
         return NULL;
     }
+    offsets->preference_names = names;
+    offsets->preference_start = preference_start;
     offsets->display_count = displays;
     offsets->space_count = spaces;
     offsets->mode_count = modes;
@@ -1417,6 +1444,13 @@ static bool builder_space_slot_is_last(struct model_builder *b, id value, const 
     return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "Space slot must be 'last'");
 }
 
+static const struct display_preference *find_display_preference(const struct declarative_config_model *model, const char *name)
+{
+    for (size_t i = 0; model && i < model->preference_count; ++i)
+        if (!strcmp(model->preferences[i].name, name)) return &model->preferences[i];
+    return NULL;
+}
+
 static bool convert_rules(struct model_builder *b, id object) {
     if (![object isKindOfClass:[NSArray class]])
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.rules", "expected rules array");
@@ -1530,6 +1564,15 @@ static bool convert_rules(struct model_builder *b, id object) {
             if (fid == DECLARATIVE_RULE_FIELD_DISPLAY || fid == DECLARATIVE_RULE_FIELD_SPACE) {
                 if (![o isKindOfClass:[NSDictionary class]])
                     return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "target must be an object");
+                if (fid == DECLARATIVE_RULE_FIELD_DISPLAY && o[@"preference"]) {
+                    NSString *name = o[@"preference"];
+                    if ([o count] != 1 || ![name isKindOfClass:[NSString class]] ||
+                        !find_display_preference(b->model, name.UTF8String))
+                        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "unknown or conflicting display preference");
+                    strcpy(r->display_preference, name.UTF8String);
+                    r->display_present = true;
+                    continue;
+                }
                 for (NSString *tk in o)
                     if (!([tk isEqualToString:@"index"] ||
                           (fid == DECLARATIVE_RULE_FIELD_SPACE &&
@@ -1686,6 +1729,32 @@ static bool convert_display_match(struct model_builder *b, id object, struct dec
     return true;
 }
 
+static bool convert_preferences(struct model_builder *b, NSDictionary *preferences)
+{
+    const char *base = "$.display_preferences";
+    if (![preferences isKindOfClass:[NSDictionary class]] || preferences.count > 64)
+        return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "expected up to 64 named preferences");
+    if (!preferences.count) return true;
+    b->model->preferences = model_alloc(b, preferences.count * sizeof(struct display_preference));
+    if (!b->model->preferences) return false;
+    for (NSString *name in b->numeric_offsets->preference_names) {
+        NSArray *list = preferences[name];
+        if (!window_mark_valid(name.UTF8String) || ![list isKindOfClass:[NSArray class]] || !list.count || list.count > 16)
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "expected a short identifier and 1-16 matchers");
+        struct display_preference *pref = &b->model->preferences[b->model->preference_count++];
+        strcpy(pref->name, name.UTF8String);
+        pref->choices = model_alloc(b, list.count * sizeof(*pref->choices));
+        if (!pref->choices) return false;
+        pref->count = list.count;
+        for (size_t j = 0; j < pref->count; ++j) {
+            char path[128];
+            json_path_format(path, sizeof(path), "$.display_preferences[%zu][%zu]", b->model->preference_count - 1, j);
+            if (!convert_display_match(b, list[j], &pref->choices[j], path)) return false;
+        }
+    }
+    return true;
+}
+
 static bool convert_displays(struct model_builder *b, id list)
 {
     if (![list isKindOfClass:[NSArray class]])
@@ -1821,7 +1890,7 @@ static bool convert_root(id root, struct model_builder *b) {
     for (NSString *k in d)
         if (!([k isEqualToString:@"version"] || [k isEqualToString:@"config"] || [k isEqualToString:@"spaces"] ||
               [k isEqualToString:@"modes"] || [k isEqualToString:@"active_mode"] || [k isEqualToString:@"rules"] ||
-              [k isEqualToString:@"keyboard"] || [k isEqualToString:@"displays"]))
+              [k isEqualToString:@"keyboard"] || [k isEqualToString:@"display_preferences"] || [k isEqualToString:@"displays"]))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.<unknown>", "unknown top-level field");
     int version;
     if (!d[@"version"])
@@ -1836,6 +1905,7 @@ static bool convert_root(id root, struct model_builder *b) {
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, "$.keyboard", "field requires version 3");
     if (d[@"config"] && !convert_config_object(b, d[@"config"], b->model->config, false, "$.config"))
         return false;
+    if (d[@"display_preferences"] && !convert_preferences(b, d[@"display_preferences"])) return false;
     if (d[@"displays"] && !convert_displays(b, d[@"displays"])) return false;
     size_t total = 0;
     if (d[@"spaces"]) {
@@ -1986,6 +2056,15 @@ void declarative_config_destroy(struct declarative_config_model *m) {
         return;
     void (*release)(void *) = m->allocator_free ? m->allocator_free : default_model_free;
     release(m->config[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights);
+    for (size_t i = 0; i < m->preference_count; ++i) {
+        struct display_preference *pref = &m->preferences[i];
+        for (size_t j = 0; j < pref->count; ++j) {
+            release(pref->choices[j].uuid);
+            release(pref->choices[j].name);
+        }
+        release(pref->choices);
+    }
+    release(m->preferences);
     if (m->displays) {
         for (size_t i = 0; i < m->display_count; ++i) {
             release(m->displays[i].uuid);

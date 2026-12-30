@@ -42,17 +42,36 @@ static bool declarative_reload_settings_equal(const struct declarative_value *a,
     return true;
 }
 
+static bool reload_display_equal(const struct declarative_display_policy *x, const struct declarative_display_policy *y)
+{
+    if (x->builtin != y->builtin || x->main != y->main || x->orientation != y->orientation ||
+        x->min_width != y->min_width || x->max_width != y->max_width ||
+        !declarative_reload_string_equal(x->uuid, y->uuid) ||
+        !declarative_reload_string_equal(x->name, y->name) ||
+        !declarative_reload_settings_equal(x->settings, y->settings)) return false;
+    return true;
+}
+
+static bool reload_preferences_equal(const struct declarative_config_model *a, const struct declarative_config_model *b)
+{
+    if (a->preference_count != b->preference_count) return false;
+    for (size_t i = 0; i < a->preference_count; ++i) {
+        const struct display_preference *x = &a->preferences[i];
+        const struct display_preference *y = find_display_preference(b, x->name);
+        if (!y || x->count != y->count) return false;
+        for (size_t j = 0; j < x->count; ++j)
+            if (!reload_display_equal(&x->choices[j], &y->choices[j])) return false;
+    }
+    return true;
+}
+
 static bool declarative_reload_displays_equal(const struct declarative_config_model *a,
                                               const struct declarative_config_model *b)
 {
     if (a->display_count != b->display_count) return false;
     for (size_t i = 0; i < a->display_count; ++i) {
         const struct declarative_display_policy *x = &a->displays[i], *y = &b->displays[i];
-        if (x->builtin != y->builtin || x->main != y->main || x->orientation != y->orientation ||
-            x->min_width != y->min_width || x->max_width != y->max_width ||
-            !declarative_reload_string_equal(x->uuid, y->uuid) ||
-            !declarative_reload_string_equal(x->name, y->name) ||
-            !declarative_reload_settings_equal(x->settings, y->settings)) return false;
+        if (!reload_display_equal(x, y)) return false;
     }
     return true;
 }
@@ -108,7 +127,7 @@ static bool declarative_reload_rule_equal(const struct declarative_rule_model *a
 {
     if (!declarative_reload_string_equal(a->label, b->label) ||
         a->one_shot != b->one_shot ||
-        a->display_present != b->display_present || a->display_index != b->display_index ||
+        strcmp(a->display_preference, b->display_preference) || a->display_present != b->display_present || a->display_index != b->display_index ||
         a->space_present != b->space_present || a->space_index != b->space_index ||
         a->space_by_last != b->space_by_last ||
         !declarative_reload_string_equal(a->space_uuid, b->space_uuid) ||
@@ -152,6 +171,11 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
 {
     if (a->type != b->type) return false;
     switch (a->type) {
+    case HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE: {
+        return strcmp(a->data.preference, b->data.preference) == 0;
+    }
+    case HOTKEY_ACTION_FOCUS_MARK:
+        return strcmp(a->data.mark, b->data.mark) == 0;
     case HOTKEY_ACTION_FOCUS_WINDOW:
         return a->data.focus_window.direction == b->data.focus_window.direction &&
                a->data.focus_window.robust == b->data.focus_window.robust;
@@ -263,18 +287,11 @@ static void declarative_reload_summary_append(struct declarative_reload_summary 
     *length += (size_t) written < available ? (size_t) written : available - 1;
 }
 
-void declarative_reload_summary_build(struct declarative_reload_summary *summary,
-                                      const struct declarative_config_model *previous,
-                                      const struct declarative_config_model *current)
+#define RELOAD_CHANGE_LIMIT (DECLARATIVE_CONFIG_COUNT + 8)
+static size_t reload_changes(const struct declarative_config_model *previous,
+                             const struct declarative_config_model *current, const char **changes)
 {
-    if (!summary) return;
-    memset(summary, 0, sizeof(*summary));
-    if (!previous || !current) {
-        snprintf(summary->text, sizeof(summary->text), "Configuration reloaded.");
-        return;
-    }
-
-    const char *changes[DECLARATIVE_CONFIG_COUNT + 7];
+    if (!previous) { changes[0] = "initial"; return 1; }
     size_t count = 0;
     if (previous->version != current->version) changes[count++] = "version";
     for (int id = 0; id < DECLARATIVE_CONFIG_COUNT; ++id) {
@@ -291,6 +308,23 @@ void declarative_reload_summary_build(struct declarative_reload_summary *summary
     if (!declarative_reload_rules_equal(previous, current)) changes[count++] = "rules";
     if (!declarative_reload_hotkeys_equal(&previous->keyboard, &current->keyboard)) changes[count++] = "hotkeys";
 
+    if (!reload_preferences_equal(previous, current)) changes[count++] = "display_preferences";
+    return count;
+}
+
+void declarative_reload_summary_build(struct declarative_reload_summary *summary,
+                                      const struct declarative_config_model *previous,
+                                      const struct declarative_config_model *current)
+{
+    if (!summary) return;
+    memset(summary, 0, sizeof(*summary));
+    if (!previous || !current) {
+        snprintf(summary->text, sizeof(summary->text), "Configuration reloaded.");
+        return;
+    }
+
+    const char *changes[RELOAD_CHANGE_LIMIT];
+    size_t count = reload_changes(previous, current, changes);
     summary->change_count = count;
     if (!count) {
         snprintf(summary->text, sizeof(summary->text), "Configuration reloaded. No changes detected.");
