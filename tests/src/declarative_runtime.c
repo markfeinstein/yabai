@@ -190,7 +190,7 @@ static union declarative_runtime_scalar declarative_test_expected_scalar(enum de
     case DECLARATIVE_VALUE_INT: expected.integer = value->integer; break;
     case DECLARATIVE_VALUE_UINT: expected.u32 = value->u32; break;
     case DECLARATIVE_VALUE_FLOAT: expected.real = value->real; break;
-    case DECLARATIVE_VALUE_TRACK_WEIGHTS: break;
+    case DECLARATIVE_VALUE_TRACK_WEIGHTS: expected.track_weights = *value->track_weights; break;
     case DECLARATIVE_VALUE_STRUCTURED:
         expected.external_bar = (struct declarative_runtime_external_bar) { value->external_bar.mode, value->external_bar.top_padding, value->external_bar.bottom_padding };
         break;
@@ -336,7 +336,7 @@ static void declarative_test_tracks_update(struct view *view, void *context)
     struct declarative_test_track_redraw *track = context;
     if (track->expected != view) return;
     ++track->updates;
-    view_update_tracks(view, &g_space_manager.tracks);
+    view_update_tracks(view);
 }
 
 static void declarative_test_tracks_flush(struct window_node *root, void *context)
@@ -440,6 +440,61 @@ static char *declarative_test_run_scoped_config(const char *command, const char 
     fclose(rsp);
     return output;
 }
+
+TEST_FUNC(weighted_tracks_config_queries_and_sets_the_selected_space,
+{
+    TEST_OVERRIDE(g_space_manager.view, ((struct table) {0}));
+    TEST_OVERRIDE(g_space_manager.last_space_id, 11ULL);
+    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) {0}));
+    TEST_SAVE(g_declarative_runtime_state);
+    table_init(&g_space_manager.view, 8, hash_view, compare_view);
+    struct window_node root = { .area = { 0, 0, 800, 600 }, .window_count = 3 };
+    struct view columns = { .sid = 11, .root = &root, .layout = VIEW_COLUMNS };
+    struct window_node other_root = { .area = { 0, 0, 800, 600 }, .window_count = 3 };
+    struct view rows = { .sid = 12, .root = &other_root, .layout = VIEW_ROWS };
+    table_add(&g_space_manager.view, &columns.sid, &columns);
+    table_add(&g_space_manager.view, &rows.sid, &rows);
+    struct declarative_test_track_redraw redraw = { .expected = &columns, .visible = true };
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .space_is_visible = declarative_test_tracks_visible, .update_windows = declarative_test_tracks_update,
+        .flush_windows = declarative_test_tracks_flush, .context = &redraw
+    }));
+
+    char *out = declarative_test_run_scoped_config("track_limit", "2");
+    TEST_CHECK(strcmp(out, ""), 0);
+    free(out);
+    out = declarative_test_run_scoped_config("track_weights", "3,1");
+    TEST_CHECK(strcmp(out, ""), 0);
+    free(out);
+    TEST_CHECK(root.window_area[0].w, 600.0f);
+    TEST_CHECK(root.window_area[2].w, 200.0f);
+
+    out = declarative_test_run_config("track_limit", "1");
+    TEST_CHECK(strcmp(out, ""), 0);
+    free(out);
+    out = declarative_test_run_config("track_weights", "2,1");
+    TEST_CHECK(strcmp(out, ""), 0);
+    free(out);
+    out = declarative_test_run_scoped_config("track_limit", NULL);
+    TEST_CHECK(strcmp(out, "2\n"), 0);
+    free(out);
+    out = declarative_test_run_scoped_config("track_weights", NULL);
+    TEST_CHECK(strcmp(out, "3,1\n"), 0);
+    free(out);
+    TEST_CHECK(redraw.updates, 2U);
+    TEST_CHECK(view_track_count(&columns), 2);
+    TEST_CHECK(view_track_count(&rows), 1);
+
+    out = declarative_test_run_scoped_config("track_weights", "1,0");
+    TEST_CHECK(strstr(out, "unknown value") != NULL, true);
+    free(out);
+    out = declarative_test_run_scoped_config("track_weights", "default");
+    TEST_CHECK(strcmp(out, ""), 0);
+    free(out);
+    TEST_CHECK(root.window_area[0].w, 400.0f);
+    TEST_CHECK(root.window_area[2].w, 400.0f);
+    table_free(&g_space_manager.view);
+})
 
 static struct declarative_value declarative_test_value(enum declarative_config_id id)
 {

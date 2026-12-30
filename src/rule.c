@@ -438,6 +438,7 @@ void rule_apply(struct rule *rule, const struct rule_fold_context *context)
                     rule_report_fold_warning(rule, fold);
                     folded = true;
                 }
+                placement_rule(window, "rule_apply", rule, -1);
                 window_manager_apply_manage_rule_effects_to_window(&g_space_manager, &g_window_manager, window, &effects);
 
                 if (window_manager_is_window_eligible(window)) {

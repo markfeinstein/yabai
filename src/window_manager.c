@@ -247,6 +247,8 @@ static const char *window_manager_rule_role_mismatch(struct rule *rule, char *ro
 
 void window_manager_apply_manage_rule_effects_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects)
 {
+    if (effects->manage != RULE_PROP_UD)
+        placement_record(window, effects->manage == RULE_PROP_ON ? "manage_on" : "manage_off", 0, 0);
     if (effects->manage == RULE_PROP_ON) {
         window_clear_flag(window, WINDOW_FLOAT_MANAGE_DEFAULT);
         window_clear_flag(window, WINDOW_MANAGED_EXPLICIT);
@@ -289,19 +291,22 @@ static uint64_t window_manager_apply_rule_effects_to_window_with_context(struct 
 
     uint64_t applied_rule_sid = 0;
     if (effects->sid || effects->did) {
+        struct placement_entry *target = placement_record(window, "rule_target", effects->sid, 0);
+        if (target) target->did = effects->did;
         if (!window_manager_rule_window_is_fullscreen(window) &&
             !window_manager_rule_space_is_fullscreen(window_manager_rule_window_space(window->id))) {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
             if (!effects->space_by_last || rule_last_desktop_target_is_live(sid)) {
                 bool moved = window_manager_rule_send_window_to_space(sm, wm, window, sid, true);
                 if (moved) applied_rule_sid = sid;
+                placement_record(window, moved ? "move_accepted" : "move_failed", sid, 0);
                 bool follow = (!suppress_rule_follow && rule_effects_check_flag(effects, RULE_FOLLOW_SPACE)) ||
                               effects->fullscreen == RULE_PROP_ON;
                 if (follow && (!effects->space_by_last || (moved && rule_last_desktop_target_is_live(sid)))) {
                     window_manager_rule_focus_space(sid);
                 }
-            }
-        }
+            } else placement_record(window, "stale_target", sid, 0);
+        } else placement_record(window, "fullscreen_skip", effects->sid, 0);
     }
 
     if (effects->sticky == RULE_PROP_ON) {
@@ -377,6 +382,7 @@ void window_manager_apply_manage_rules_to_window(struct space_manager *sm, struc
                 enum rule_fold_result fold = rule_combine_rule_effects(&wm->rules[i], &effects, NULL);
                 if (fold == RULE_FOLD_RESOURCE) continue;
                 match = true;
+                placement_rule(window, "manage_match", &wm->rules[i], i);
                 rule_report_fold_warning(&wm->rules[i], fold);
 
                 if (rule_check_flag(&wm->rules[i], RULE_ONE_SHOT)) {
@@ -406,6 +412,7 @@ static uint64_t window_manager_apply_rules_to_window_with_context(struct space_m
                 enum rule_fold_result fold = rule_combine_rule_effects(&wm->rules[i], &effects, NULL);
                 if (fold == RULE_FOLD_RESOURCE) continue;
                 match = true;
+                placement_rule(window, "effects_match", &wm->rules[i], i);
                 rule_report_fold_warning(&wm->rules[i], fold);
 
                 if (rule_check_flag(&wm->rules[i], RULE_ONE_SHOT)) {
@@ -557,7 +564,9 @@ void window_manager_remove_managed_window(struct window_manager *wm, uint32_t wi
     struct view *owner = table_find(&wm->managed_window, &wid);
     if (owner && wm == &g_window_manager) {
         layout_history_clear_space(owner->sid);
-        event_loop_cancel_managed_window_correction(window_manager_find_window(wm, wid));
+        struct window *window = window_manager_find_window(wm, wid);
+        placement_record(window, "untiled", owner->sid, owner->layout);
+        event_loop_cancel_managed_window_correction(window);
     }
     table_remove(&wm->managed_window, &wid);
     if (owner && wm == &g_window_manager && declarative_installed_has_scaffold()) {
@@ -572,6 +581,7 @@ bool window_manager_add_managed_window(struct window_manager *wm, struct window 
 
     struct view *old_view = table_find(&wm->managed_window, &window->id);
     if (!old_view || !table_replace(&wm->managed_window, &window->id, view)) return false;
+    placement_record(window, "reassigned", view->sid, view->layout);
     window_manager_purify_window(wm, window);
     if (old_view != view && wm == &g_window_manager) {
         layout_history_clear_space(old_view->sid);
@@ -726,6 +736,7 @@ static enum managed_window_result window_manager_admit_window_to_view(struct spa
         goto failed;
     }
     if (!view_find_window_node(view, window->id) || !table_replace(&wm->managed_window, &window->id, view)) goto failed;
+    placement_record(window, flush_node ? "fullscreen_slot_restored" : "tiled", sid, view->layout);
 
     if (finish_exit) {
         window_manager_finish_fullscreen_exit(window);
@@ -744,6 +755,7 @@ static enum managed_window_result window_manager_admit_window_to_view(struct spa
     return MANAGED_WINDOW_SUCCESS;
 
 failed:
+    placement_record(window, "admission_failed", sid, view->layout);
     table_remove(&wm->managed_window, &window->id);
     return MANAGED_WINDOW_FAILED;
 }
@@ -2360,7 +2372,10 @@ static uint64_t window_manager_ax_generation;
 bool window_manager_add_window(struct window_manager *wm, struct window *window)
 {
     if (!window || !table_try_add(&wm->window, &window->id, window)) return false;
-    if (wm == &g_window_manager) window->ax_generation = ++window_manager_ax_generation;
+    if (wm == &g_window_manager) {
+        window->ax_generation = ++window_manager_ax_generation;
+        placement_record(window, "tracked", 0, 0);
+    }
     return true;
 }
 
@@ -2486,6 +2501,7 @@ bool window_manager_replace_window_ref(struct window_manager *wm, struct window 
     if (wm == &g_window_manager) {
         layout_history_window_retired(window->id);
         window->ax_generation = ++window_manager_ax_generation;
+        placement_record(window, "element_replaced", 0, 0);
     }
     if (window->ref) CFRelease(window->ref);
     window->ref = window_ref;

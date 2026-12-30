@@ -5,7 +5,8 @@ static const enum declarative_config_id declarative_space_test_field_ids[DECLARA
     DECLARATIVE_CONFIG_ACCORDION_PADDING, DECLARATIVE_CONFIG_SINGLE_WINDOW_MAX_WIDTH,
     DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH,
     DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO, DECLARATIVE_CONFIG_SPLIT_RATIO,
-    DECLARATIVE_CONFIG_SPLIT_TYPE, DECLARATIVE_CONFIG_AUTO_BALANCE
+    DECLARATIVE_CONFIG_SPLIT_TYPE, DECLARATIVE_CONFIG_AUTO_BALANCE,
+    DECLARATIVE_CONFIG_TRACK_LIMIT, DECLARATIVE_CONFIG_TRACK_WEIGHTS
 };
 
 static const uint64_t declarative_space_test_legacy_flags[DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT] = {
@@ -64,7 +65,11 @@ TEST_FUNC(declarative_space_generated_precedence_matrix_covers_all_fields_and_la
                 if ((field + lower + upper) & 1) policy.uuid = "matrix-901";
                 else { policy.by_index = true; policy.index = 9; }
                 int values[5];
-                for (int layer = 0; layer < 5; ++layer) values[layer] = declarative_space_test_layer_value(field, layer);
+                struct view_track_weights weights[5] = {0};
+                for (int layer = 0; layer < 5; ++layer) {
+                    values[layer] = declarative_space_test_layer_value(field, layer);
+                    weights[layer].values[0] = (uint32_t) values[layer];
+                }
                 switch (field) {
                 case DECLARATIVE_RUNTIME_SPACE_LAYOUT: defaults.layout = values[0]; break;
                 case DECLARATIVE_RUNTIME_SPACE_TOP_PADDING: defaults.top_padding = values[0]; break;
@@ -92,6 +97,11 @@ TEST_FUNC(declarative_space_generated_precedence_matrix_covers_all_fields_and_la
                         if (layer == 2) policy.settings[id].real = (float) values[layer] / 10000.0f;
                         if (layer == 3) runtime.global[id].value.real = (float) values[layer] / 10000.0f;
                         if (layer == 4) view.runtime_ownership[field].value.real = (float) values[layer] / 10000.0f;
+                    } else if (id == DECLARATIVE_CONFIG_TRACK_WEIGHTS) {
+                        if (layer == 1) native.config[id].track_weights = &weights[layer];
+                        if (layer == 2) policy.settings[id].track_weights = &weights[layer];
+                        if (layer == 3) runtime.global[id].value.track_weights = weights[layer];
+                        if (layer == 4) view.runtime_ownership[field].value.track_weights = weights[layer];
                     }
                 }
                 struct declarative_space_effective effective;
@@ -101,6 +111,8 @@ TEST_FUNC(declarative_space_generated_precedence_matrix_covers_all_fields_and_la
                 if (field == DECLARATIVE_RUNTIME_SPACE_SINGLE_WINDOW_WIDTH_RATIO ||
                     field == DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO) {
                     TEST_CHECK(effective.fields[field].value.real, (float) values[upper] / 10000.0f);
+                } else if (field == DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS) {
+                    TEST_CHECK(effective.fields[field].value.track_weights.values[0], weights[upper].values[0]);
                 } else {
                     TEST_CHECK(effective.fields[field].value.integer, values[upper]);
                 }
@@ -122,6 +134,7 @@ TEST_FUNC(declarative_space_generated_full_chain_and_native_overlap_are_fieldwis
     policies[0].by_index = true; policies[0].index = 12;
     policies[1].uuid = "chain-902";
     struct declarative_config_model native = { .spaces = policies, .space_count = 2 };
+    struct view_track_weights weights[5] = {0};
     for (int field = 0; field < DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT; ++field) {
         enum declarative_config_id id = declarative_space_test_field_ids[field];
         int base = declarative_space_test_layer_value(field, 0);
@@ -152,6 +165,12 @@ TEST_FUNC(declarative_space_generated_full_chain_and_native_overlap_are_fieldwis
             owner->settings[id].real = (float) declarative_space_test_layer_value(field, 2) / 10000.0f;
             runtime.global[id].value.real = (float) declarative_space_test_layer_value(field, 3) / 10000.0f;
             view.runtime_ownership[field].value.real = (float) declarative_space_test_layer_value(field, 4) / 10000.0f;
+        } else if (id == DECLARATIVE_CONFIG_TRACK_WEIGHTS) {
+            for (int layer = 1; layer < 5; ++layer) weights[layer].values[0] = (uint32_t) declarative_space_test_layer_value(field, layer);
+            native.config[id].track_weights = &weights[1];
+            owner->settings[id].track_weights = &weights[2];
+            runtime.global[id].value.track_weights = weights[3];
+            view.runtime_ownership[field].value.track_weights = weights[4];
         }
     }
     /* A later UUID policy overlaps an index policy and wins only the overlapping field. */
@@ -168,6 +187,10 @@ TEST_FUNC(declarative_space_generated_full_chain_and_native_overlap_are_fieldwis
             if (field == DECLARATIVE_RUNTIME_SPACE_SINGLE_WINDOW_WIDTH_RATIO ||
                 field == DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO) {
                 TEST_CHECK(effective.fields[field].value.real, (float) expected / 10000.0f);
+            } else if (field == DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS) {
+                TEST_CHECK(effective.fields[field].value.track_weights.values[0], weights[winner].values[0]);
+            } else if (field == DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT && winner == 0) {
+                TEST_CHECK(effective.fields[field].value.integer, 0);
             } else {
                 TEST_CHECK(effective.fields[field].value.integer, expected);
             }
@@ -247,9 +270,12 @@ TEST_FUNC(declarative_space_generated_ownership_matrix_preserves_clears_and_dete
         view.runtime_ownership[field].value.integer ^= 0x55;
         TEST_CHECK(declarative_space_view_ownership_before_matches(&view, &preserve.targets[0].ownership_before), false);
         view.runtime_ownership[field] = preserve.targets[0].ownership_before.view[field];
-        view.flags ^= declarative_space_test_legacy_flags[field];
-        TEST_CHECK(declarative_space_view_ownership_before_matches(&view, &preserve.targets[0].ownership_before), false);
-        view.flags ^= declarative_space_test_legacy_flags[field];
+        uint64_t flag = declarative_space_test_legacy_flags[field];
+        if (flag) {
+            view.flags ^= flag;
+            TEST_CHECK(declarative_space_view_ownership_before_matches(&view, &preserve.targets[0].ownership_before), false);
+            view.flags ^= flag;
+        }
     }
     uint64_t operational[] = { VIEW_ENABLE_PADDING, VIEW_ENABLE_GAP };
     for (size_t i = 0; i < sizeof(operational) / sizeof(operational[0]); ++i) {

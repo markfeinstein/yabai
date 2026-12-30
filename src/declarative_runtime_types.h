@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "view_track_settings.h"
+
 enum declarative_setting_source
 {
     DECLARATIVE_SETTING_BUILTIN,
@@ -29,6 +31,8 @@ enum declarative_runtime_space_field
     DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO,
     DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE,
     DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE,
+    DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT,
+    DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS,
     DECLARATIVE_RUNTIME_SPACE_FIELD_COUNT
 };
 
@@ -46,6 +50,7 @@ union declarative_runtime_scalar
     uint32_t u32;
     float real;
     struct declarative_runtime_external_bar external_bar;
+    struct view_track_weights track_weights;
 };
 
 struct declarative_runtime_cell

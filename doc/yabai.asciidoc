@@ -221,14 +221,14 @@ Numeric fields are:
 * `insert_feedback_width`: finite display points greater than zero, default 2; rendering clamps it to half the feedback frame's shorter dimension;
 * `top_padding`, `bottom_padding`, `left_padding`, `right_padding`, `window_gap`: mathematical integer `INT_MIN...INT_MAX`;
 * `accordion_padding`: mathematical integer `0...INT_MAX`, default 30 display points;
-* `track_limit`: global mathematical integer `0...INT_MAX`, default 0 (no additional cap);
+* `track_limit`: mathematical integer `0...INT_MAX`, default 0 (no additional cap);
 * `single_window_max_width`: mathematical integer `0...INT_MAX`, default 0 (no ceiling);
 * `single_window_min_width`: mathematical integer `0...INT_MAX`, default 0 (no floor);
 * `single_window_width_ratio`: finite float greater than zero and at most 1, default 1;
 * `minimum_tile_width`, `minimum_tile_height`: global mathematical integers `0...INT_MAX` in logical points, default 0;
 * `split_ratio`: `0.1...0.9`.
 
-`track_weights` is a global string: use `"default"` for equal weights or a comma-separated list of up to 32 positive integers through `UINT32_MAX`, such as `"3,2,1"`.
+`track_weights` is a string: use `"default"` for equal weights or a comma-separated list of up to 32 positive integers through `UINT32_MAX`, such as `"3,2,1"`.
 
 `external_bar` is an exact object. All three fields are required: `mode` is `off`, `main` or `all`, while `top_padding` and `bottom_padding` are mathematical integers in `INT_MIN...INT_MAX`.
 
@@ -268,7 +268,7 @@ If any display policy uses a `name` selector, yabai must verify the localized na
 Space policy
 ~~~~~~~~~~~~
 
-Each `spaces` entry is an exact object with required `match` and at least one of `settings` or `scaffold`. `match` contains exactly one selector: a positive global one-based Mission Control `index`, a nonempty exact `uuid`, or `{ "slot": "last" }`. When present, `settings` must contain at least one of `layout`, `top_padding`, `bottom_padding`, `left_padding`, `right_padding`, `window_gap`, `accordion_padding`, `single_window_width_ratio`, `single_window_min_width`, `single_window_max_width`, `split_ratio`, `split_type` and `auto_balance`, using the types and ranges above. A Space `split_ratio` uses the existing `0.1...0.9` range and controls the default ratio for new BSP splits on that Space.
+Each `spaces` entry is an exact object with required `match` and at least one of `settings` or `scaffold`. `match` contains exactly one selector: a positive global one-based Mission Control `index`, a nonempty exact `uuid`, or `{ "slot": "last" }`. When present, `settings` must contain at least one of `layout`, `top_padding`, `bottom_padding`, `left_padding`, `right_padding`, `window_gap`, `accordion_padding`, `track_limit`, `track_weights`, `single_window_width_ratio`, `single_window_min_width`, `single_window_max_width`, `split_ratio`, `split_type` and `auto_balance`, using the types and ranges above. A Space `split_ratio` uses the existing `0.1...0.9` range and controls the default ratio for new BSP splits on that Space.
 
 Yabai evaluates Space entries in file order and resolves each setting separately. Later matching entries win within the native Space layer. A positive index that is not present in the current valid topology is accepted and its policy remains dormant. An index follows its Mission Control slot, so reconciliation automatically applies that policy if the slot later appears; a UUID follows the captured identity when macOS remaps its runtime Space ID. System and native-fullscreen Spaces remain floating.
 
@@ -395,22 +395,25 @@ Weighted columns and rows
 
 `columns` tiles left to right; `rows` tiles top to bottom. Both use the selected Space's padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. To swap slots, use `mouse_modifier` with a button configured for `move` to drag one managed window onto another in the same Space. An ordinary title-bar drag does not swap slots.
 
-By default, each managed window gets an equal track. Set global `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
+By default, each managed window gets an equal track. Set `track_limit` to a positive integer to stack overflow windows on the final track. A limit of `1` stacks all managed windows; `0` applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. `stack.*` window selectors address only members of that stack.
 
 Lowering `track_limit` stacks windows without removing them. When a `columns` or `rows` Space is full, additional windows stay untiled. On reload or reconciliation, yabai keeps eligible managed windows and fills any free slots with managed transfers before admitting new windows. If a transfer would displace a managed window, or switching from a non-track layout would exceed the 32-window limit, the change fails without replacing the current layout.
 
-Set global `track_weights` to assign relative sizes. For `"3,2,1"`, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight `1`; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+Set `track_weights` to assign relative sizes. For `"3,2,1"`, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight `1`; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+
+Both settings follow the Space policy precedence above and resolve independently. Set them in `config` for a global default, or under matching `displays`, `spaces` or named mode Space policies. A value of `0` for `track_limit` or `"default"` for `track_weights` overrides the inherited value; omit the setting to inherit. Display selectors are re-evaluated when a Desktop moves or display topology changes. `yabai -m config --space <SPACE_SEL> track_weights` reads the selected Space's effective weights; adding a value sets a runtime Space override. Omitting `--space` reads or sets the global value. Runtime overrides survive topology and mode changes and clear only on a successful native reload.
 
 Select either layout with `yabai -m space --layout columns`, a declarative `layout` setting, or a native `set_space_layout` action such as `{ "type": "set_space_layout", "layout": "rows" }`. The existing native `cycle_space_layout` sequence does not include `columns` or `rows`.
 
-For example, to use two weighted columns on Mission Control Space 9, with later windows stacked in the second column:
+For example, to use two weighted columns only on Mission Control Space 9, with later windows stacked in the second column:
 
 [source,jsonc]
 ----
 {
   "version": 1,
-  "config": { "track_limit": 2, "track_weights": "3,2" },
-  "spaces": [{ "match": { "index": 9 }, "settings": { "layout": "columns" } }]
+  "spaces": [
+    { "match": { "index": 9 }, "settings": { "layout": "columns", "track_limit": 2, "track_weights": "3,2" } }
+  ]
 }
 ----
 
@@ -760,12 +763,6 @@ Global Settings
     Stroke width in display points for insert feedback. Must be finite and greater than zero. +
     Rendering clamps the width to half the shorter feedback-frame dimension. (default: 2)
 
-*track_limit* ['<nonnegative integer number>']::
-    Set the maximum number of tracks on every `columns` and `rows` Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
-
-*track_weights* ['default|<weight>[,<weight>...]']::
-    Set relative sizes for `columns` and `rows` tracks. Each weight must be a positive integer through `UINT32_MAX`; at most 32 weights can be given. Missing weights are `1`. Use `default` to reset to equal weights. (default: default)
-
 *split_ratio* ['<SPLIT_RATIO_SEL>']::
     Set the default size distribution for new BSP splits on Spaces without a higher-precedence scoped value.
 
@@ -830,6 +827,12 @@ Space Settings
 
 *accordion_padding* ['<nonnegative integer number>']::
     Requested exposed strip size for accordion layouts. The default is 30 display points. Other layouts are unaffected.
+
+*track_limit* ['<nonnegative integer number>']::
+    Set the maximum number of tracks on a `columns` or `rows` Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
+
+*track_weights* ['default|<weight>[,<weight>...]']::
+    Set relative sizes for `columns` and `rows` tracks. Each weight must be a positive integer through `UINT32_MAX`; at most 32 weights can be given. Missing weights are `1`. Use `default` to set equal weights. (default: default)
 
 *single_window_max_width* ['<nonnegative integer number>']::
     Optional absolute ceiling in display points when the selected Space contains exactly one managed window. Zero disables the ceiling. Multiple managed windows retain ordinary layout geometry.
@@ -995,6 +998,18 @@ COMMAND
 
 *--focus-robust* 'west|south|north|east'::
     Attempt ordinary managed-window directional focus, verify the focused window ID, then fall back to the nearest visible non-minimized window across displays by directional geometry. If direct focus still fails, activate the target window's owning application and verify the ID again. An unconfirmed attempt reports failure. No matching target is a quiet no-op. This command exposes the same native operation used by declarative robust-focus hotkeys.
+
+*--explain*::
+    Print the selected window's current eligibility, managed Space ID and recent
+    placement history as JSON. For example: `yabai -m window 123 --explain`.
+    Unlike `rule --explain`, this does not evaluate today's rules. It reports
+    observed registration, rule matches by pass, requested management, target
+    moves, tile admission, reassignment and removal, oldest first. A match is
+    not necessarily the winning effect; move acceptance is not verification.
+    Rule indices refer to the list at the time. Labels longer than 95 bytes
+    are omitted. No titles are recorded. The daemon retains the most recent
+    2048 records across all windows in memory. History starts over when the
+    tracked Accessibility element changes or the daemon restarts.
 
 *--close* ['<WINDOW_SEL>']::
     Close the given window. +
@@ -1384,6 +1399,18 @@ DATAFORMAT
 
 Signal
 ~~~~~~
+
+*yabai -m subscribe* ['<event>' ...]::
+    Stream newline-delimited JSON until interrupted. Omit filters for all signal types.
+    For example, `yabai -m subscribe window_focused space_changed` first prints a
+    `snapshot` with the focused window, current Space and display IDs (zero if
+    unknown), then matching events. Each line has an `event` and per-connection
+    `sequence` starting at zero. Window, Space, display and application events
+    include the corresponding `window`, `space`, `display` or `pid` ID, not a
+    title or Mission Control index. Space and display switches include `previous`.
+    Other events are notifications only. The daemon permits 32 streams and
+    disconnects slow readers when the socket queue fills. On disconnect the
+    command exits unsuccessfully; reconnect for a new snapshot, not replay.
 
 A signal is a simple way for the user to react to some event that has been processed. +
 Arguments are passed through environment variables.

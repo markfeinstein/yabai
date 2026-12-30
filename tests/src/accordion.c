@@ -312,11 +312,11 @@ TEST_FUNC(weighted_tracks_geometry_normalizes_present_weights_and_stacks_overflo
     struct window_node root = { .window_count = 4, .window_list = { 1, 2, 3, 4 } };
     struct view view = { .root = &root, .layout = VIEW_COLUMNS, .window_gap = 10,
                          .flags = VIEW_ENABLE_PADDING | VIEW_ENABLE_GAP,
-                         .left_padding = 10, .right_padding = 20, .top_padding = 8, .bottom_padding = 9 };
-    struct view_track_settings tracks = { .limit = 2, .weights = { .values = { 2, 1, 20 } } };
+                         .left_padding = 10, .right_padding = 20, .top_padding = 8, .bottom_padding = 9,
+                         .tracks = { .limit = 2, .weights.values = { 2, 1, 20 } } };
     CGRect bounds = CGRectMake(-100, 20, 330, 207);
     root.area = view_layout_area(&view, bounds);
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     TEST_CHECK(root.has_window_areas, true);
     TEST_CHECK(root.window_area[0].x, -90.0f);
     TEST_CHECK(root.window_area[0].w, 193.0f);
@@ -327,7 +327,7 @@ TEST_FUNC(weighted_tracks_geometry_normalizes_present_weights_and_stacks_overflo
     TEST_CHECK(memcmp(&root.window_area[1], &root.window_area[3], sizeof(struct area)), 0);
 
     view.layout = VIEW_ROWS;
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     TEST_CHECK(root.window_area[0].y, 28.0f);
     TEST_CHECK(root.window_area[0].h, 120.0f);
     TEST_CHECK(root.window_area[0].w, 300.0f);
@@ -335,9 +335,9 @@ TEST_FUNC(weighted_tracks_geometry_normalizes_present_weights_and_stacks_overflo
     TEST_CHECK(root.window_area[1].h, 60.0f);
     TEST_CHECK(memcmp(&root.window_area[1], &root.window_area[3], sizeof(struct area)), 0);
 
-    tracks = (struct view_track_settings) {0};
+    view.tracks = (struct view_track_settings) {0};
     view.layout = VIEW_COLUMNS;
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     const float origins[] = { -90.0f, -12.0f, 65.0f, 143.0f };
     const float widths[] = { 68.0f, 67.0f, 68.0f, 67.0f };
     for (int i = 0; i < root.window_count; ++i) {
@@ -345,18 +345,18 @@ TEST_FUNC(weighted_tracks_geometry_normalizes_present_weights_and_stacks_overflo
         TEST_CHECK(root.window_area[i].w, widths[i]);
     }
     view_clear_flag(&view, VIEW_ENABLE_GAP);
-    tracks.weights.values[0] = 3;
-    view_update_tracks(&view, &tracks);
+    view.tracks.weights.values[0] = 3;
+    view_update_tracks(&view);
     TEST_CHECK(root.window_area[0].w, 150.0f);
     TEST_CHECK(root.window_area[1].w, 50.0f);
     TEST_CHECK(root.window_area[3].x + root.window_area[3].w, 210.0f);
-    tracks.limit = 1;
-    view_update_tracks(&view, &tracks);
+    view.tracks.limit = 1;
+    view_update_tracks(&view);
     for (int i = 0; i < root.window_count; ++i) {
         TEST_CHECK(memcmp(&root.area, &root.window_area[i], sizeof(struct area)), 0);
     }
     root.window_count = 0;
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     TEST_CHECK(root.has_window_areas, false);
 })
 
@@ -364,10 +364,8 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
 {
     struct window_node root = { .area = { 0, 0, 800, 600 }, .window_count = 3,
                                 .window_list = { 11, 12, 13 }, .window_order = { 11, 12, 13 } };
-    struct view view = { .root = &root, .layout = VIEW_COLUMNS };
+    struct view view = { .root = &root, .layout = VIEW_COLUMNS, .tracks.limit = 3 };
     struct window add = { .id = 14 }, remove = { .id = 12 };
-    struct view_track_settings tracks = { .limit = 3 };
-    TEST_OVERRIDE(g_space_manager.tracks, tracks);
     TEST_OVERRIDE(g_window_manager.focused_window_id, 12);
     TEST_CHECK(window_node_make_window_order_head(&root, 12), true);
     TEST_CHECK(view_add_window_node_with_insertion_point(&view, &add, 11), &root);
@@ -378,11 +376,11 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
     TEST_CHECK(root.window_list[3], 14U);
     TEST_CHECK(root.window_order[0], 12U);
     TEST_CHECK(view_track_top_window(&view, 2), 13U);
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     TEST_CHECK(root.window_area[2].x, 533.0f);
     TEST_CHECK(root.window_area[3].x, 533.0f);
     TEST_CHECK(view_remove_window_node(&view, &remove), NULL);
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     TEST_CHECK(root.window_count, 3);
     TEST_CHECK(root.window_list[0], 11U);
     TEST_CHECK(root.window_list[1], 13U);
@@ -396,9 +394,8 @@ TEST_FUNC(weighted_tracks_append_after_focus_and_fill_vacated_slots_in_order,
 
 TEST_FUNC(weighted_tracks_query_reports_type_and_first_and_last_track,
 {
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
     struct window_node root = { .window_count = 4, .window_list = { 1, 2, 3, 4 }, .window_order = { 1, 4, 3, 2 } };
-    struct view view = { .root = &root, .layout = VIEW_ROWS };
+    struct view view = { .root = &root, .layout = VIEW_ROWS, .tracks.limit = 2 };
     char *output = NULL;
     size_t length = 0;
     FILE *rsp = open_memstream(&output, &length);
@@ -441,10 +438,10 @@ TEST_FUNC(weighted_tracks_view_update_and_frame_correction_use_window_areas,
     }));
     TEST_OVERRIDE(g_display_manager.mode, EXTERNAL_BAR_OFF);
     TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {0}));
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2, .weights.values = { 1, 2 } }));
     struct window_node root = { .window_count = 3, .window_list = { 11, 12, 13 }, .window_order = { 13, 12, 11 } };
     struct view view = { .root = &root, .layout = VIEW_ROWS, .flags = VIEW_ENABLE_GAP | VIEW_ENABLE_PADDING,
-        .left_padding = 10, .right_padding = 20, .top_padding = 30, .bottom_padding = 40, .window_gap = 12 };
+        .left_padding = 10, .right_padding = 20, .top_padding = 30, .bottom_padding = 40, .window_gap = 12,
+        .tracks = { .limit = 2, .weights.values = { 1, 2 } } };
     view_update(&view);
     TEST_CHECK(view_is_invalid(&view), false);
     TEST_CHECK(view_is_dirty(&view), true);
@@ -461,11 +458,11 @@ TEST_FUNC(weighted_tracks_geometry_handles_extreme_padding_gaps_and_weights,
     struct window_node root = { .window_count = NODE_MAX_WINDOW_COUNT };
     struct view view = { .root = &root, .layout = VIEW_COLUMNS, .window_gap = INT_MAX,
                          .flags = VIEW_ENABLE_PADDING | VIEW_ENABLE_GAP,
-                         .left_padding = INT_MAX, .right_padding = INT_MIN, .top_padding = INT_MIN };
-    struct view_track_settings tracks = { .limit = INT_MAX, .weights = { .values = { UINT32_MAX, 1 } } };
+                         .left_padding = INT_MAX, .right_padding = INT_MIN, .top_padding = INT_MIN,
+                         .tracks = { .limit = INT_MAX, .weights.values = { UINT32_MAX, 1 } } };
     CGRect bounds = CGRectMake(-500, 100, 400, 250);
     root.area = view_layout_area(&view, bounds);
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     for (int i = 0; i < root.window_count; ++i) {
         TEST_CHECK(root.window_area[i].x, -100.0f);
         TEST_CHECK(root.window_area[i].w, 0.0f);
@@ -474,7 +471,7 @@ TEST_FUNC(weighted_tracks_geometry_handles_extreme_padding_gaps_and_weights,
     }
     view_clear_flag(&view, VIEW_ENABLE_PADDING);
     root.area = view_layout_area(&view, bounds);
-    view_update_tracks(&view, &tracks);
+    view_update_tracks(&view);
     for (int i = 0; i < root.window_count; ++i) {
         struct area area = root.window_area[i];
         TEST_CHECK(isfinite(area.w) && area.w >= 0.9999f, true);
@@ -492,8 +489,8 @@ TEST_FUNC(weighted_tracks_geometry_handles_extreme_padding_gaps_and_weights,
     root.area = (struct area) { .x = 2147483648.0f, .w = 300, .h = 250 };
     root.window_count = 3;
     view_clear_flag(&view, VIEW_ENABLE_GAP);
-    tracks = (struct view_track_settings) {0};
-    view_update_tracks(&view, &tracks);
+    view.tracks = (struct view_track_settings) {0};
+    view_update_tracks(&view);
     double edge = root.area.x;
     for (int i = 0; i < root.window_count; ++i) {
         struct area area = root.window_area[i];

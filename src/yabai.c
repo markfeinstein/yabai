@@ -89,6 +89,33 @@ static int client_read_response_fd(int sockfd, FILE *standard_output, FILE *stan
     return result;
 }
 
+// Wait indefinitely between events, not within a frame. Buffer one complete
+// notification so a disconnected slow reader never prints a partial JSON line.
+static int client_read_subscription(int fd, FILE *out, FILE *errors)
+{
+    for (bool first = true; ; first = false) {
+        if (!first) {
+            struct pollfd peer = { .fd = fd, .events = POLLIN };
+            int ready;
+            do { ready = poll(&peer, 1, -1); } while (ready < 0 && errno == EINTR);
+            if (ready < 1) return EXIT_FAILURE;
+        }
+        struct daemon_response_frame frame;
+        char line[4096];
+        uint64_t deadline = socket_io_deadline_after_ms(CLIENT_RESPONSE_INACTIVITY_TIMEOUT_MS);
+        if (!socket_io_read_exact_until(fd, &frame, sizeof(frame), deadline) ||
+            !daemon_response_frame_is_valid(&frame) || !frame.length || frame.length > sizeof(line) ||
+            !socket_io_read_exact_until(fd, line, frame.length, deadline)) return EXIT_FAILURE;
+        if (frame.failed) {
+            size_t skip = line[0] == FAILURE_MESSAGE[0];
+            fwrite(line + skip, 1, frame.length - skip, errors);
+            return EXIT_FAILURE;
+        }
+        if (line[frame.length - 1] != '\n' || fwrite(line, 1, frame.length, out) != frame.length ||
+            fflush(out) != 0) return EXIT_FAILURE;
+    }
+}
+
 static int client_send_message(int argc, char **argv)
 {
     if (argc <= 1) {
@@ -141,11 +168,12 @@ static int client_send_message(int argc, char **argv)
         error("yabai-msg: failed to send data..\n");
     }
 
-    shutdown(sockfd, SHUT_WR);
+    bool streaming = strcmp(argv[1], "subscribe") == 0;
+    if (!streaming) shutdown(sockfd, SHUT_WR);
     free(message);
 
-    int result = client_read_response_fd(sockfd, stdout, stderr,
-                                         CLIENT_RESPONSE_INACTIVITY_TIMEOUT_MS);
+    int result = streaming ? client_read_subscription(sockfd, stdout, stderr)
+                           : client_read_response_fd(sockfd, stdout, stderr, CLIENT_RESPONSE_INACTIVITY_TIMEOUT_MS);
     socket_close(sockfd);
     return result;
 }

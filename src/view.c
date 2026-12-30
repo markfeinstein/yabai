@@ -863,6 +863,7 @@ bool window_node_make_window_order_head(struct window_node *node, uint32_t windo
 
 void window_node_swap_window_slots(struct window_node *node, uint32_t first, uint32_t second, bool swap_order)
 {
+    uint32_t prev_order_head = node->window_order[0];
     for (int i = 0; i < node->window_count; ++i) {
         if (node->window_list[i] == first) node->window_list[i] = second;
         else if (node->window_list[i] == second) node->window_list[i] = first;
@@ -870,6 +871,7 @@ void window_node_swap_window_slots(struct window_node *node, uint32_t first, uin
         if (node->window_order[i] == first) node->window_order[i] = second;
         else if (node->window_order[i] == second) node->window_order[i] = first;
     }
+    if (swap_order) insert_feedback_rekey(node, prev_order_head);
 }
 
 void window_node_swap_window_list(struct window_node *a_node, struct window_node *b_node)
@@ -2192,14 +2194,16 @@ bool view_track_weights_parse(const char *text, size_t length, struct view_track
     return false;
 }
 
-static int view_track_count_with_limit(const struct window_node *root, int limit)
+bool view_track_settings_equal(const struct view_track_settings *a, const struct view_track_settings *b)
 {
-    return limit > 0 && limit < root->window_count ? limit : root->window_count;
+    return a->limit == b->limit && memcmp(a->weights.values, b->weights.values, sizeof(a->weights.values)) == 0;
 }
 
 int view_track_count(const struct view *view)
 {
-    return view_track_count_with_limit(view->root, g_space_manager.tracks.limit);
+    int limit = view->tracks.limit;
+    int count = view->root->window_count;
+    return limit > 0 && limit < count ? limit : count;
 }
 
 uint32_t view_track_top_window(const struct view *view, int track)
@@ -2239,10 +2243,11 @@ static uint32_t view_track_weight(const struct view_track_weights *weights, int 
     return weights->values[index] ? weights->values[index] : 1;
 }
 
-static void view_update_tracks(struct view *view, const struct view_track_settings *settings)
+static void view_update_tracks(struct view *view)
 {
     struct window_node *root = view->root;
-    int count = view_track_count_with_limit(root, settings->limit);
+    const struct view_track_weights *weights = &view->tracks.weights;
+    int count = view_track_count(view);
     root->has_window_areas = count > 0;
     if (!count) return;
 
@@ -2257,12 +2262,12 @@ static void view_update_tracks(struct view *view, const struct view_track_settin
                                   fmax(0.0, axis - minimum * count) / (count - 1)) : 0.0;
     double available = axis - gap * (count - 1);
     uint64_t total_weight = 0, cumulative_weight = 0;
-    for (int i = 0; i < count; ++i) total_weight += view_track_weight(&settings->weights, i);
+    for (int i = 0; i < count; ++i) total_weight += view_track_weight(weights, i);
 
     double start = 0.0;
     for (int i = 0; i < count; ++i) {
         int remaining = count - i - 1;
-        cumulative_weight += view_track_weight(&settings->weights, i);
+        cumulative_weight += view_track_weight(weights, i);
         /* Round cumulative boundaries, not individual sizes, and reserve room for later tracks. */
         double end = remaining ? fmin(available - remaining * minimum,
                                       fmax(start + minimum, round(available * (double) cumulative_weight / (double) total_weight)))
@@ -2326,7 +2331,7 @@ void view_update(struct view *view)
         if (view_layout_is_accordion(view->layout)) {
             view_update_accordion(view);
         } else if (view_layout_is_tracks(view->layout)) {
-            view_update_tracks(view, &g_space_manager.tracks);
+            view_update_tracks(view);
         } else {
             window_node_update(view, view->root);
         }
@@ -2375,6 +2380,7 @@ struct view *view_create(uint64_t sid)
         if (!view_check_flag(view, VIEW_RIGHT_PADDING))  view->right_padding  = g_space_manager.right_padding;
         if (!view_check_flag(view, VIEW_WINDOW_GAP))     view->window_gap     = g_space_manager.window_gap;
         if (!view_check_flag(view, VIEW_ACCORDION_PADDING)) view->accordion_padding = g_space_manager.accordion_padding;
+        view->tracks = g_space_manager.tracks;
         if (!view_check_flag(view, VIEW_SINGLE_WINDOW_MAX_WIDTH)) view->single_window_max_width = g_space_manager.single_window_max_width;
         if (!view_check_flag(view, VIEW_SINGLE_WINDOW_MIN_WIDTH)) view->single_window_min_width = g_space_manager.single_window_min_width;
         if (!view_check_flag(view, VIEW_SINGLE_WINDOW_WIDTH_RATIO)) view->single_window_width_ratio = g_space_manager.single_window_width_ratio;

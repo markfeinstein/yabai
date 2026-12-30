@@ -770,7 +770,7 @@ Numeric fields are:
 .  sp -1
 .  IP \(bu 2.3
 .\}
-\f(CRtrack_limit\fP: global mathematical integer \f(CR0...INT_MAX\fP, default 0 (no additional cap);
+\f(CRtrack_limit\fP: mathematical integer \f(CR0...INT_MAX\fP, default 0 (no additional cap);
 .RE
 .sp
 .RS 4
@@ -828,7 +828,7 @@ Numeric fields are:
 \f(CRsplit_ratio\fP: \f(CR0.1...0.9\fP.
 .RE
 .sp
-\f(CRtrack_weights\fP is a global string: use \f(CR"default"\fP for equal weights or a comma\-separated list of up to 32 positive integers through \f(CRUINT32_MAX\fP, such as \f(CR"3,2,1"\fP.
+\f(CRtrack_weights\fP is a string: use \f(CR"default"\fP for equal weights or a comma\-separated list of up to 32 positive integers through \f(CRUINT32_MAX\fP, such as \f(CR"3,2,1"\fP.
 .sp
 \f(CRexternal_bar\fP is an exact object. All three fields are required: \f(CRmode\fP is \f(CRoff\fP, \f(CRmain\fP or \f(CRall\fP, while \f(CRtop_padding\fP and \f(CRbottom_padding\fP are mathematical integers in \f(CRINT_MIN...INT_MAX\fP.
 .sp
@@ -926,7 +926,7 @@ Matching policies overlay the global settings field by field in file order. Late
 If any display policy uses a \f(CRname\fP selector, yabai must verify the localized name of every connected display during topology reconciliation. If any name cannot be verified, the entire reconciliation stays pending, including updates to policies that use \f(CRuuid\fP selectors. The previous policies stay in effect while reconciliation is pending. To avoid this dependency, replace all \f(CRname\fP selectors; use \f(CRuuid\fP to target a specific display.
 .SS "Space policy"
 .sp
-Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
+Each \f(CRspaces\fP entry is an exact object with required \f(CRmatch\fP and at least one of \f(CRsettings\fP or \f(CRscaffold\fP. \f(CRmatch\fP contains exactly one selector: a positive global one\-based Mission Control \f(CRindex\fP, a nonempty exact \f(CRuuid\fP, or \f(CR{ "slot": "last" }\fP. When present, \f(CRsettings\fP must contain at least one of \f(CRlayout\fP, \f(CRtop_padding\fP, \f(CRbottom_padding\fP, \f(CRleft_padding\fP, \f(CRright_padding\fP, \f(CRwindow_gap\fP, \f(CRaccordion_padding\fP, \f(CRtrack_limit\fP, \f(CRtrack_weights\fP, \f(CRsingle_window_width_ratio\fP, \f(CRsingle_window_min_width\fP, \f(CRsingle_window_max_width\fP, \f(CRsplit_ratio\fP, \f(CRsplit_type\fP and \f(CRauto_balance\fP, using the types and ranges above. A Space \f(CRsplit_ratio\fP uses the existing \f(CR0.1...0.9\fP range and controls the default ratio for new BSP splits on that Space.
 .sp
 Yabai evaluates Space entries in file order and resolves each setting separately. Later matching entries win within the native Space layer. A positive index that is not present in the current valid topology is accepted and its policy remains dormant. An index follows its Mission Control slot, so reconciliation automatically applies that policy if the slot later appears; a UUID follows the captured identity when macOS remaps its runtime Space ID. System and native\-fullscreen Spaces remain floating.
 .sp
@@ -1080,23 +1080,26 @@ To assign Mission Control Space 9 to the horizontal accordion layout with the de
 .sp
 \f(CRcolumns\fP tiles left to right; \f(CRrows\fP tiles top to bottom. Both use the selected Space\(cqs padding and window gap. Newly managed windows join at the end. Focusing a window does not move it to another track or resize any tracks. Closing or removing a window fills the vacant slot from the remaining order. To swap slots, use \f(CRmouse_modifier\fP with a button configured for \f(CRmove\fP to drag one managed window onto another in the same Space. An ordinary title\-bar drag does not swap slots.
 .sp
-By default, each managed window gets an equal track. Set global \f(CRtrack_limit\fP to a positive integer to stack overflow windows on the final track. A limit of \f(CR1\fP stacks all managed windows; \f(CR0\fP applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. \f(CRstack.*\fP window selectors address only members of that stack.
+By default, each managed window gets an equal track. Set \f(CRtrack_limit\fP to a positive integer to stack overflow windows on the final track. A limit of \f(CR1\fP stacks all managed windows; \f(CR0\fP applies no additional limit. Both layouts still support at most 32 managed windows per Space. Directional focus moves between tracks on the layout axis and selects the most recently focused window in an overflow stack. \f(CRstack.*\fP window selectors address only members of that stack.
 .sp
 Lowering \f(CRtrack_limit\fP stacks windows without removing them. When a \f(CRcolumns\fP or \f(CRrows\fP Space is full, additional windows stay untiled. On reload or reconciliation, yabai keeps eligible managed windows and fills any free slots with managed transfers before admitting new windows. If a transfer would displace a managed window, or switching from a non\-track layout would exceed the 32\-window limit, the change fails without replacing the current layout.
 .sp
-Set global \f(CRtrack_weights\fP to assign relative sizes. For \f(CR"3,2,1"\fP, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight \f(CR1\fP; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+Set \f(CRtrack_weights\fP to assign relative sizes. For \f(CR"3,2,1"\fP, two tracks split the space in a 3:2 ratio; three tracks split it in a 3:2:1 ratio. Additional tracks default to weight \f(CR1\fP; weights for absent tracks are ignored. Yabai rounds shared boundaries to display points and trims excessive gaps and padding so frames stay within the usable area. Negative gaps and padding are treated as zero in these two layouts.
+.sp
+Both settings follow the Space policy precedence above and resolve independently. Set them in \f(CRconfig\fP for a global default, or under matching \f(CRdisplays\fP, \f(CRspaces\fP or named mode Space policies. A value of \f(CR0\fP for \f(CRtrack_limit\fP or \f(CR"default"\fP for \f(CRtrack_weights\fP overrides the inherited value; omit the setting to inherit. Display selectors are re\-evaluated when a Desktop moves or display topology changes. \f(CRyabai \-m config \-\-space <SPACE_SEL> track_weights\fP reads the selected Space\(cqs effective weights; adding a value sets a runtime Space override. Omitting \f(CR\-\-space\fP reads or sets the global value. Runtime overrides survive topology and mode changes and clear only on a successful native reload.
 .sp
 Select either layout with \f(CRyabai \-m space \-\-layout columns\fP, a declarative \f(CRlayout\fP setting, or a native \f(CRset_space_layout\fP action such as \f(CR{ "type": "set_space_layout", "layout": "rows" }\fP. The existing native \f(CRcycle_space_layout\fP sequence does not include \f(CRcolumns\fP or \f(CRrows\fP.
 .sp
-For example, to use two weighted columns on Mission Control Space 9, with later windows stacked in the second column:
+For example, to use two weighted columns only on Mission Control Space 9, with later windows stacked in the second column:
 .sp
 .if n .RS 4
 .nf
 .fam C
 {
   "version": 1,
-  "config": { "track_limit": 2, "track_weights": "3,2" },
-  "spaces": [{ "match": { "index": 9 }, "settings": { "layout": "columns" } }]
+  "spaces": [
+    { "match": { "index": 9 }, "settings": { "layout": "columns", "track_limit": 2, "track_weights": "3,2" } }
+  ]
 }
 .fam
 .fi
@@ -1671,16 +1674,6 @@ Stroke width in display points for insert feedback. Must be finite and greater t
 Rendering clamps the width to half the shorter feedback\-frame dimension. (default: 2)
 .RE
 .sp
-\fBtrack_limit\fP [\fI<nonnegative integer number>\fP]
-.RS 4
-Set the maximum number of tracks on every \f(CRcolumns\fP and \f(CRrows\fP Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
-.RE
-.sp
-\fBtrack_weights\fP [\fIdefault|<weight>[,<weight>.\|.\|.]\fP]
-.RS 4
-Set relative sizes for \f(CRcolumns\fP and \f(CRrows\fP tracks. Each weight must be a positive integer through \f(CRUINT32_MAX\fP; at most 32 weights can be given. Missing weights are \f(CR1\fP. Use \f(CRdefault\fP to reset to equal weights. (default: default)
-.RE
-.sp
 \fBsplit_ratio\fP [\fI<SPLIT_RATIO_SEL>\fP]
 .RS 4
 Set the default size distribution for new BSP splits on Spaces without a higher\-precedence scoped value.
@@ -1781,6 +1774,16 @@ Size of the gap that separates windows for the selected space.
 \fBaccordion_padding\fP [\fI<nonnegative integer number>\fP]
 .RS 4
 Requested exposed strip size for accordion layouts. The default is 30 display points. Other layouts are unaffected.
+.RE
+.sp
+\fBtrack_limit\fP [\fI<nonnegative integer number>\fP]
+.RS 4
+Set the maximum number of tracks on a \f(CRcolumns\fP or \f(CRrows\fP Space. Overflow stacks in the final track. Zero applies no additional cap. (default: 0)
+.RE
+.sp
+\fBtrack_weights\fP [\fIdefault|<weight>[,<weight>.\|.\|.]\fP]
+.RS 4
+Set relative sizes for \f(CRcolumns\fP and \f(CRrows\fP tracks. Each weight must be a positive integer through \f(CRUINT32_MAX\fP; at most 32 weights can be given. Missing weights are \f(CR1\fP. Use \f(CRdefault\fP to set equal weights. (default: default)
 .RE
 .sp
 \fBsingle_window_max_width\fP [\fI<nonnegative integer number>\fP]
@@ -2010,6 +2013,20 @@ If none specified, focus the selected window instead.
 \fB\-\-focus\-robust\fP \fIwest|south|north|east\fP
 .RS 4
 Attempt ordinary managed\-window directional focus, verify the focused window ID, then fall back to the nearest visible non\-minimized window across displays by directional geometry. If direct focus still fails, activate the target window\(cqs owning application and verify the ID again. An unconfirmed attempt reports failure. No matching target is a quiet no\-op. This command exposes the same native operation used by declarative robust\-focus hotkeys.
+.RE
+.sp
+\fB\-\-explain\fP
+.RS 4
+Print the selected window\(cqs current eligibility, managed Space ID and recent
+placement history as JSON. For example: \f(CRyabai \-m window 123 \-\-explain\fP.
+Unlike \f(CRrule \-\-explain\fP, this does not evaluate today\(cqs rules. It reports
+observed registration, rule matches by pass, requested management, target
+moves, tile admission, reassignment and removal, oldest first. A match is
+not necessarily the winning effect; move acceptance is not verification.
+Rule indices refer to the list at the time. Labels longer than 95 bytes
+are omitted. No titles are recorded. The daemon retains the most recent
+2048 records across all windows in memory. History starts over when the
+tracked Accessibility element changes or the daemon restarts.
 .RE
 .sp
 \fB\-\-close\fP [\fI<WINDOW_SEL>\fP]
@@ -2559,6 +2576,20 @@ System Integrity Protection must be partially disabled.
 .fi
 .if n .RE
 .SS "Signal"
+.sp
+\fByabai \-m subscribe\fP [\fI<event>\fP .\|.\|.]
+.RS 4
+Stream newline\-delimited JSON until interrupted. Omit filters for all signal types.
+For example, \f(CRyabai \-m subscribe window_focused space_changed\fP first prints a
+\f(CRsnapshot\fP with the focused window, current Space and display IDs (zero if
+unknown), then matching events. Each line has an \f(CRevent\fP and per\-connection
+\f(CRsequence\fP starting at zero. Window, Space, display and application events
+include the corresponding \f(CRwindow\fP, \f(CRspace\fP, \f(CRdisplay\fP or \f(CRpid\fP ID, not a
+title or Mission Control index. Space and display switches include \f(CRprevious\fP.
+Other events are notifications only. The daemon permits 32 streams and
+disconnects slow readers when the socket queue fills. On disconnect the
+command exits unsuccessfully; reconnect for a new snapshot, not replay.
+.RE
 .sp
 A signal is a simple way for the user to react to some event that has been processed.
 .br

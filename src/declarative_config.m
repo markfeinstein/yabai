@@ -1920,6 +1920,7 @@ static void destroy_spaces(struct declarative_space_policy *spaces, size_t count
         return;
     for (size_t i = 0; i < count; ++i) {
         release(spaces[i].uuid);
+        release(spaces[i].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights);
         for (size_t slot = 0; slot < spaces[i].scaffold_count; ++slot)
             release(spaces[i].scaffold[slot].pattern);
     }
@@ -1989,6 +1990,7 @@ void declarative_config_destroy(struct declarative_config_model *m) {
         for (size_t i = 0; i < m->display_count; ++i) {
             release(m->displays[i].uuid);
             release(m->displays[i].name);
+            release(m->displays[i].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights);
         }
         release(m->displays);
     }

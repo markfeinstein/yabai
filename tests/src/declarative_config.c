@@ -354,12 +354,16 @@ TEST_FUNC(declarative_enums_are_runtime_values,
     for(size_t i=0;i<4;++i){char json[256];snprintf(json,sizeof(json),"{\"version\":1,\"rules\":[{\"match\":{\"app\":{\"pattern\":\"x\"}},\"effects\":{\"sub_layer\":\"%s\"}}]}",layers[i].spelling);struct declarative_config_model*m=NULL;struct declarative_error e={0};TEST_CHECK(declarative_config_parse_bytes((uint8_t*)json,strlen(json),"layer",&m,&e),true);if(m)TEST_CHECK(m->rules[0].layer,layers[i].value);declarative_config_destroy(m);}
 )
 
-TEST_FUNC(declarative_columns_and_rows_config_accepts_only_global_track_settings,
+TEST_FUNC(declarative_columns_and_rows_config_accepts_scoped_track_settings,
 {
     const char *accepted[] = {
         "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"3, 1,4294967295\"}}",
-        "{\"version\":1,\"config\":{\"track_limit\":0,\"track_weights\":\"default\"},"
-        "\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"layout\":\"rows\"}}]}"
+        "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},"
+        "\"settings\":{\"layout\":\"rows\",\"track_limit\":2,\"track_weights\":\"3,1\"}}]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"main\":true},"
+        "\"settings\":{\"track_limit\":0,\"track_weights\":\"default\"}}]}",
+        "{\"version\":2,\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":{\"slot\":\"last\"},"
+        "\"settings\":{\"track_limit\":1,\"track_weights\":\"1,3\"}}]}]}"
     };
     for (size_t i = 0; i < array_count(accepted); ++i) {
         struct declarative_config_model *model = NULL;
@@ -375,7 +379,10 @@ TEST_FUNC(declarative_columns_and_rows_config_accepts_only_global_track_settings
         "{\"version\":1,\"config\":{\"track_weights\":\"4294967296\"}}",
         "{\"version\":1,\"config\":{\"track_weights\":\"1,0\"}}",
         "{\"version\":1,\"config\":{\"track_weights\":\"1,\"}}",
-        "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"track_limit\":2}}]}"
+        "{\"version\":1,\"spaces\":[{\"match\":{\"index\":1},\"settings\":{\"track_limit\":-2}}]}",
+        "{\"version\":1,\"displays\":[{\"match\":{\"main\":true},\"settings\":{\"track_weights\":\"1,0\"}}]}",
+        "{\"version\":2,\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":{\"index\":1},"
+        "\"settings\":{\"track_weights\":[3,1]}}]}]}"
     };
     for (size_t i = 0; i < array_count(rejected); ++i) {
         struct declarative_config_model *model = NULL;

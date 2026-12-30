@@ -137,6 +137,7 @@
 #include "declarative_reload_summary.c"
 #include "declarative_modes.c"
 #include "declarative_reporter.m"
+#include "placement_history.m"
 #include "rule.c"
 #include "declarative_startup.c"
 #include "declarative_rules.c"

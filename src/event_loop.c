@@ -3992,6 +3992,8 @@ static EVENT_HANDLER(WINDOW_FOCUS_FALLBACK)
     event_loop_focus_fallback_focus(recent);
 }
 
+#include "subscription.c"
+
 static EVENT_HANDLER(DAEMON_MESSAGE)
 {
     (void) param1;
@@ -4128,6 +4130,7 @@ static struct view *event_loop_topology_create_view(const struct declarative_top
     view->right_padding = g_space_manager.right_padding;
     view->window_gap = g_space_manager.window_gap;
     view->accordion_padding = g_space_manager.accordion_padding;
+    view->tracks = g_space_manager.tracks;
     view->single_window_max_width = g_space_manager.single_window_max_width;
     view->single_window_min_width = g_space_manager.single_window_min_width;
     view->single_window_width_ratio = g_space_manager.single_window_width_ratio;
@@ -5305,6 +5308,7 @@ void event_loop_end(struct event_loop *event_loop)
     sem_post(event_loop->semaphore);
     pthread_join(event_loop->thread, NULL);
     if (event_loop == &g_event_loop) {
+        subscription_close_all();
         mission_control_session_reset();
         g_mission_control_mode = MISSION_CONTROL_MODE_INACTIVE;
     }

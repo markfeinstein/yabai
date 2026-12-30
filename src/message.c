@@ -146,6 +146,7 @@ static bool message_assign_string(char **target, char *value)
 /* --------------------------------DOMAIN WINDOW-------------------------------- */
 #define COMMAND_WINDOW_FOCUS      "--focus"
 #define COMMAND_WINDOW_FOCUS_ROBUST "--focus-robust"
+#define COMMAND_WINDOW_EXPLAIN    "--explain"
 #define COMMAND_WINDOW_CLOSE      "--close"
 #define COMMAND_WINDOW_MINIMIZE   "--minimize"
 #define COMMAND_WINDOW_DEMINIMIZE "--deminimize"
@@ -856,7 +857,7 @@ static int config_integer_current(enum declarative_config_id id, const struct vi
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_MIN_WIDTH: return view ? view->single_window_min_width : g_space_manager.single_window_min_width;
     case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: return g_space_manager.minimum_tile_width;
     case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: return g_space_manager.minimum_tile_height;
-    case DECLARATIVE_CONFIG_TRACK_LIMIT: return g_space_manager.tracks.limit;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT: return view ? view->tracks.limit : g_space_manager.tracks.limit;
     default: return 0;
     }
 }
@@ -1237,15 +1238,17 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             struct token value = get_token(&message);
             struct view_track_weights weights;
             if (!token_is_valid(value)) {
-                const uint32_t *values = g_space_manager.tracks.weights.values;
+                const struct view_track_settings *tracks = sel_sid ? &selected_view->tracks : &g_space_manager.tracks;
+                const uint32_t *values = tracks->weights.values;
                 if (!values[0]) fprintf(rsp, "default");
                 for (int i = 0; i < NODE_MAX_WINDOW_COUNT && values[i]; ++i) {
                     fprintf(rsp, "%s%" PRIu32, i ? "," : "", values[i]);
                 }
                 fprintf(rsp, "\n");
             } else if (view_track_weights_parse(value.text, (size_t) value.length, &weights)) {
-                declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS,
-                    &(struct declarative_value) { .present = true, .track_weights = &weights }, 0);
+                struct declarative_value setting = { .present = true, .track_weights = &weights };
+                if (sel_sid) apply_scoped_setting(rsp, selected_view, sel_sid, DECLARATIVE_CONFIG_TRACK_WEIGHTS, &setting, false);
+                else declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS, &setting, 0);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -1854,7 +1857,14 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             return;
         }
 
-        if (token_equals(command, COMMAND_WINDOW_FOCUS)) {
+        if (token_equals(command, COMMAND_WINDOW_EXPLAIN)) {
+            if (token_is_valid(get_token(&message))) {
+                daemon_fail(rsp, "window --explain does not take arguments.\n");
+                return;
+            }
+            placement_explain(rsp, acting_window);
+            return;
+        } else if (token_equals(command, COMMAND_WINDOW_FOCUS)) {
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
 
             if (token_is_valid(selector.token)) {

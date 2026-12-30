@@ -97,3 +97,5 @@ TEST_FUNC(drop_projection_tracks_nested_swaps_rebalance_and_empty_displays,
     TEST_RESTORE(view_test_platform_ops.update_windows);
     TEST_RESTORE(view_test_platform_ops.bsp_root_area);
 })
+
+#include "layout_properties.c"

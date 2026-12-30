@@ -456,11 +456,19 @@ void daemon_io_execute(struct daemon_io_job *job)
     if (opened) {
         job->response_owned = true;
         debug_message(__FUNCTION__, job->request);
+        if (strcmp(job->request, "subscribe") == 0) {
+            if (subscription_open(job->fd, job->request + sizeof("subscribe"), job->response.stream)) {
+                job->fd = -1;
+                daemon_io_job_destroy(job);
+                return;
+            }
+        } else {
 #ifdef TESTS
-        if (daemon_io_handle_message_test_hook) daemon_io_handle_message_test_hook(job->response.stream, job->request, job->request_length);
-        else
+            if (daemon_io_handle_message_test_hook) daemon_io_handle_message_test_hook(job->response.stream, job->request, job->request_length);
+            else
 #endif
-        handle_message(job->response.stream, job->request, job->request_length);
+            handle_message(job->response.stream, job->request, job->request_length);
+        }
 #ifdef TESTS
         bool finalized = !daemon_io_fail_response_finalize && daemon_response_buffer_finalize(&job->response);
 #else

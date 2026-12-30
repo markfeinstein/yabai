@@ -198,6 +198,7 @@ bool declarative_startup_prepare_runtime(struct declarative_startup_state *state
     /* No existing trees can be lost at bootstrap. Use available names and
      * let the observer reconcile missing names after the main queue starts. */
     bounds_config.allow_unsampled_display_names = true;
+    bounds_config.allow_sleeping_displays = true;
     struct declarative_topology_capture_ops startup_ops;
     if (ops) {
         startup_ops = *ops;

@@ -750,6 +750,53 @@ static CGError declarative_topology_test_active_display_list(uint32_t capacity, 
     return fixture->errors[call];
 }
 
+static CGError declarative_topology_test_no_active_displays(uint32_t capacity, CGDirectDisplayID *ids, uint32_t *count)
+{
+    if (capacity || ids) return kCGErrorFailure;
+    *count = 0;
+    return kCGErrorSuccess;
+}
+
+static boolean_t declarative_topology_test_asleep(CGDirectDisplayID did)
+{
+    return did == 11 || did == 22;
+}
+
+TEST_FUNC(declarative_topology_sleeping_display_startup,
+{
+    TEST_OVERRIDE(declarative_topology_active_display_list, declarative_topology_test_no_active_displays);
+    TEST_OVERRIDE(declarative_topology_online_display_list, declarative_topology_test_active_display_list);
+    TEST_OVERRIDE(declarative_topology_display_asleep, declarative_topology_test_asleep);
+    for (int scenario = 0; scenario < 6; ++scenario) {
+        declarative_topology_test_reset_allocator();
+        struct declarative_topology_bounds_config config = { .allow_sleeping_displays = scenario != 1 };
+        struct declarative_topology_active_display_list_fixture fixture = {
+            .counts = { 2, 2 }, .ids = { 11, 22 }
+        };
+        if (scenario == 2) fixture.ids[1] = 33; // online but awake
+        if (scenario == 3) fixture.errors[0] = kCGErrorFailure;
+        if (scenario == 4) fixture.counts[0] = 0;
+        if (scenario == 5) fixture.counts[1] = 1;
+        declarative_topology_active_display_list_fixture = &fixture;
+        uint32_t *ids = NULL;
+        size_t count = 0;
+        bool listed = declarative_topology_system_active_displays(&ids, &count, &config);
+        TEST_CHECK(listed, scenario == 0);
+        if (scenario == 1) TEST_CHECK(fixture.calls, 0);
+        TEST_CHECK(count, scenario == 0 ? 2U : 0U);
+        TEST_CHECK(ids != NULL, scenario == 0);
+        if (ids) {
+            TEST_CHECK(ids[0], 11U);
+            TEST_CHECK(ids[1], 22U);
+            declarative_topology_system_free_active_displays(ids, NULL);
+        }
+    }
+    declarative_topology_active_display_list_fixture = NULL;
+    TEST_RESTORE(declarative_topology_display_asleep);
+    TEST_RESTORE(declarative_topology_online_display_list);
+    TEST_RESTORE(declarative_topology_active_display_list);
+})
+
 TEST_FUNC(declarative_topology_system_active_display_count_fill_contract_is_strict,
 {
     TEST_OVERRIDE(declarative_topology_active_display_list, declarative_topology_test_active_display_list);

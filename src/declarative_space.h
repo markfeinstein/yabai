@@ -174,6 +174,7 @@ struct declarative_space_view_before_image
     int right_padding;
     int window_gap;
     int accordion_padding;
+    struct view_track_settings tracks;
     int single_window_max_width;
     int single_window_min_width;
     float single_window_width_ratio;
@@ -294,6 +295,7 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
                                                 const struct declarative_space_target *target,
                                                 enum declarative_space_ownership_mode mode,
                                                 struct declarative_space_effective *out);
+struct view_track_settings declarative_space_effective_tracks(const struct declarative_space_effective *effective);
 
 bool declarative_space_validate_targets(const struct declarative_space_target *targets,
                                         size_t target_count,

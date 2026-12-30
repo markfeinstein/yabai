@@ -58,6 +58,7 @@ struct declarative_topology_bounds_config
     bool capture_display_facts;
     bool capture_display_names;
     bool allow_unsampled_display_names;
+    bool allow_sleeping_displays;
 };
 
 enum declarative_topology_result

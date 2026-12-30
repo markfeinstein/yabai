@@ -1568,7 +1568,7 @@ static bool topology_track_visible(uint64_t sid, void *context) { return sid == 
 static void topology_track_update(struct view *view, void *context)
 {
     view->root->area = (struct area) {0, 0, 1000, 800};
-    view_update_tracks(view, &g_space_manager.tracks);
+    view_update_tracks(view);
 }
 
 static void topology_track_flush(struct window_node *root, void *context)
@@ -1582,6 +1582,22 @@ static void topology_track_inventory(void)
     uint32_t same_inventory[] = { 1234, 5678 };
     if (view) window_manager_reconcile_windows_on_space(&g_window_manager, view, same_inventory, 2, true);
 }
+
+TEST_FUNC(event_loop_topology_created_desktop_inherits_global_tracks, {
+    TEST_OVERRIDE(g_space_manager, ((struct space_manager) {
+        .layout = VIEW_ROWS, .tracks = { .limit = 2, .weights.values = { 3, 1 } }
+    }));
+    struct declarative_topology_space space = { .sid = 40, .kind = 0 };
+    struct declarative_topology_display display = { .bounds = CGRectMake(0, 0, 800, 600) };
+    struct view *view = event_loop_topology_create_view(&space, &display, CFSTR("new-track-space"));
+    TEST_CHECK(view != NULL, true);
+    if (!view) return false;
+    TEST_CHECK(view->layout, VIEW_ROWS);
+    TEST_CHECK(view->tracks.limit, 2);
+    TEST_CHECK(view->tracks.weights.values[0], 3U);
+    view_destroy(view);
+    legacy_allocation_free(view);
+});
 
 TEST_FUNC(event_loop_topology_reflows_clean_tracks_after_display_bounds_change, {
     TEST_OVERRIDE(g_space_manager, ((struct space_manager) { .current_space_id = 10 }));
@@ -1603,7 +1619,7 @@ TEST_FUNC(event_loop_topology_reflows_clean_tracks_after_display_bounds_change, 
     original->flags = VIEW_IS_VALID;
     *original->root = (struct window_node) { .area = { 0, 0, 600, 400 }, .window_count = 2,
         .window_list = { 1234, 5678 }, .window_order = { 5678, 1234 } };
-    view_update_tracks(original, &g_space_manager.tracks);
+    view_update_tracks(original);
     table_add(&g_space_manager.view, &original->sid, original);
     for (int i = 0; i < 2; ++i) table_add(&g_window_manager.managed_window, &original->root->window_list[i], original);
     TEST_CHECK(original->root->window_area[0].w, 300.0f);

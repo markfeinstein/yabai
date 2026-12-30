@@ -27,11 +27,53 @@
 
 <img align="right" width="40%" src="assets/screenshot.png" alt="Screenshot">
 
-yabai is a window management utility that is designed to work as an extension to the built-in window manager of macOS.
-yabai allows you to control your windows, spaces and displays freely using an intuitive command line interface and optionally set user-defined keyboard shortcuts using [&nearr;&nbsp;skhd][gh-skhd] and other third-party software.
+This fork of [yabai](https://github.com/asmvik/yabai) tiles windows on native macOS Spaces. It targets Apple Silicon on macOS 26 and 27. You can keep your `yabairc` and [skhd][gh-skhd] bindings, or move settings, rules and shortcuts into one [JSONC file](examples/native-hotkeys.jsonc).
 
-The primary function of yabai is tiling window management; automatically modifying your window layout using a binary space partitioning algorithm to allow you to focus on the content of your windows without distractions.
-Additional features of yabai include focus-follows-mouse, disabling animations for switching spaces, creating spaces past the limit of 16 spaces, and much more.
+### What this fork adds
+
+| If you use… | Try this in the fork |
+| --- | --- |
+| Shell commands in a hotkey daemon | [Native shortcuts](doc/native_hotkeys.md) with app-specific actions, transient modes and a shortcut inspector. |
+| A script that reapplies settings after docking | [Display and Space policies](doc/yabai.asciidoc) for weighted columns, rows, accordion layouts and BSP. |
+| Keyboard commands to rearrange BSP tiles | Drag a title bar to a tile edge to insert there. The filled preview shows the destination; outlines show other tiles that will move. |
+| A script to rebuild a layout | [Undo, redo and named recovery](doc/layout_history.md) for compatible arrangements of the same windows. |
+| Signal actions that launch a command per event | Keep one process subscribed to a stream of JSON notifications. |
+| A source build | [Nix and Home Manager](#home-manager) support source builds and pinned signed releases or nightlies. |
+
+The menu-bar panel shows your Spaces. For ordinary tiling and native shortcuts, start with Accessibility permission and leave SIP enabled. Some features, including scripting-addition window opacity, require the optional Dock scripting addition. Window animations also require Screen Recording. See [requirements](#requirements-and-caveats) before enabling either.
+
+### Try it
+
+With this fork running, inspect a shortcut without sending a key, then compare the focused window's recorded placement with what the current rules would do:
+
+```sh
+yabai -m keyboard --explain ctrl+h
+yabai -m window --explain
+yabai -m rule --explain 123  # replace 123 with the window ID above
+```
+
+Watch focus and Space changes in another terminal. The first line is the current state. Press Ctrl+C to stop.
+
+```sh
+yabai -m subscribe window_focused space_changed
+```
+
+For a laptop and a wide monitor, use a display policy instead of hard-coding monitor numbers. This example uses BSP by default and switches to columns on external displays at least 2560 logical points wide:
+
+```json
+{
+  "version": 1,
+  "config": { "layout": "bsp" },
+  "displays": [
+    {
+      "match": { "builtin": false, "min_width": 2560 },
+      "settings": { "layout": "columns" }
+    }
+  ]
+}
+```
+
+Validate your file with `yabai --check-config ~/.config/yabai/yabai.jsonc`. Run `yabai --doctor` to check the installation without changing it.
 
 ## Building from Source
 

@@ -1,4 +1,5 @@
 #include "declarative_modes.h"
+#include "view_track_settings.h"
 
 static void *modes_default_calloc(size_t count, size_t size) { return calloc(count, size); }
 static void modes_default_free(void *pointer) { free(pointer); }
@@ -53,6 +54,7 @@ void declarative_modes_composition_destroy(struct declarative_space_composition 
     void (*release)(void *) = composition->allocator_free ? composition->allocator_free : modes_default_free;
     if (composition->spaces) for (size_t i = 0; i < composition->space_count; ++i) {
         release(composition->spaces[i].uuid);
+        release(composition->spaces[i].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights);
         for (size_t slot = 0; slot < composition->spaces[i].scaffold_count; ++slot) release(composition->spaces[i].scaffold[slot].pattern);
     }
     release(composition->spaces);
@@ -63,9 +65,16 @@ static bool copy_policy(struct declarative_space_composition *composition, struc
 {
     *destination = *source;
     destination->uuid = NULL;
+    struct declarative_value *weights = &destination->settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS];
+    weights->track_weights = NULL;
     for (size_t slot = 0; slot < DECLARATIVE_CONFIG_MAX_SCAFFOLD_SLOTS; ++slot) destination->scaffold[slot].pattern = NULL;
     destination->uuid = composition_string(composition, source->uuid, error);
     if (source->uuid && !destination->uuid) return false;
+    if (weights->present) {
+        weights->track_weights = composition_alloc(composition, sizeof(*weights->track_weights), error);
+        if (!weights->track_weights) return false;
+        *weights->track_weights = *source->settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights;
+    }
     for (size_t slot = 0; slot < source->scaffold_count; ++slot) {
         destination->scaffold[slot].pattern = composition_string(composition, source->scaffold[slot].pattern, error);
         if (source->scaffold[slot].pattern && !destination->scaffold[slot].pattern) return false;

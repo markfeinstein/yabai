@@ -96,6 +96,7 @@ static union declarative_runtime_scalar declarative_space_scalar(enum declarativ
     case DECLARATIVE_CONFIG_SINGLE_WINDOW_WIDTH_RATIO:
     case DECLARATIVE_CONFIG_SPLIT_RATIO: scalar.real = value->real; break;
     case DECLARATIVE_CONFIG_AUTO_BALANCE: scalar.u32 = value->u32; break;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS: scalar.track_weights = *value->track_weights; break;
     default: scalar.integer = value->integer; break;
     }
     return scalar;
@@ -149,6 +150,8 @@ static void declarative_space_set_current_non_user(const struct view *view,
     SET_CURRENT(DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO, split_ratio, real);
     SET_CURRENT(DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE, split_type, integer);
     SET_CURRENT(DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE, auto_balance, u32);
+    SET_CURRENT(DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT, tracks.limit, integer);
+    SET_CURRENT(DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS, tracks.weights, track_weights);
 #undef SET_CURRENT
 }
 
@@ -214,6 +217,10 @@ bool declarative_space_resolve_effective_policy(const struct declarative_config_
     SET_DEFAULT(DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE, split_type, integer);
     SET_DEFAULT(DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE, auto_balance, u32);
 #undef SET_DEFAULT
+    declarative_space_set_value(out, DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT, DECLARATIVE_SETTING_BUILTIN,
+                                (union declarative_runtime_scalar) { .integer = 0 });
+    declarative_space_set_value(out, DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS, DECLARATIVE_SETTING_BUILTIN,
+                                (union declarative_runtime_scalar) { .track_weights = {0} });
 
     if (!target->is_user_space) {
         declarative_space_set_current_non_user(target->view, out);
@@ -263,6 +270,14 @@ bool declarative_space_resolve_policy(const struct declarative_config_model *nat
     return declarative_space_resolve_effective_policy(native, native ? native->spaces : NULL,
                                                        native ? native->space_count : 0, runtime,
                                                        defaults, target, mode, out);
+}
+
+struct view_track_settings declarative_space_effective_tracks(const struct declarative_space_effective *effective)
+{
+    return (struct view_track_settings) {
+        .limit = effective->fields[DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT].value.integer,
+        .weights = effective->fields[DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS].value.track_weights
+    };
 }
 
 static bool declarative_space_public_identity(const char *uuid, uint64_t sid, int index, bool is_user_space,
@@ -747,6 +762,7 @@ void declarative_space_capture_view_before(const struct view *view,
         .right_padding = view->right_padding,
         .window_gap = view->window_gap,
         .accordion_padding = view->accordion_padding,
+        .tracks = view->tracks,
         .single_window_max_width = view->single_window_max_width,
         .single_window_min_width = view->single_window_min_width,
         .single_window_width_ratio = view->single_window_width_ratio,
@@ -774,6 +790,7 @@ bool declarative_space_view_before_matches(const struct view *view,
            view->right_padding == image->right_padding &&
            view->window_gap == image->window_gap &&
            view->accordion_padding == image->accordion_padding &&
+           view_track_settings_equal(&view->tracks, &image->tracks) &&
            view->single_window_max_width == image->single_window_max_width &&
            view->single_window_min_width == image->single_window_min_width &&
            view->single_window_width_ratio == image->single_window_width_ratio &&
@@ -2369,12 +2386,13 @@ static bool declarative_space_prepare_effective(const struct declarative_space_t
             PRESERVE_CURRENT(DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO, split_ratio, real);
             PRESERVE_CURRENT(DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE, split_type, integer);
             PRESERVE_CURRENT(DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE, auto_balance, u32);
+            PRESERVE_CURRENT(DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT, tracks.limit, integer);
+            PRESERVE_CURRENT(DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS, tracks.weights, track_weights);
 #undef PRESERVE_CURRENT
             out->targets[i].imperative_affected = targets[i].imperative_layout_target;
             if (targets[i].imperative_layout_target) {
-                scalar.integer = imperative_layout_value;
                 declarative_space_set_value(effective, DECLARATIVE_RUNTIME_SPACE_LAYOUT,
-                                            DECLARATIVE_SETTING_RUNTIME_SPACE, scalar);
+                    DECLARATIVE_SETTING_RUNTIME_SPACE, (union declarative_runtime_scalar) { .integer = imperative_layout_value });
             } else {
                 out->targets[i].final_scaffold_fingerprint = targets[i].view->scaffold_fingerprint;
                 memcpy(out->targets[i].final_scaffold_primary, targets[i].view->scaffold_primary,
@@ -2636,7 +2654,9 @@ static bool declarative_space_transition_commit_impl(struct declarative_space_tr
     for (size_t i = 0; i < p->target_count; ++i) {
         struct declarative_space_prepared_target *target = &p->targets[i];
         struct view *view = target->target.view;
+        struct view_track_settings tracks = declarative_space_effective_tracks(&target->effective);
         bool geometry_changed = target->changed || view->layout != declarative_space_final_layout(target) ||
+            (view_layout_is_tracks(view->layout) && !view_track_settings_equal(&view->tracks, &tracks)) ||
             view->top_padding != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_TOP_PADDING].value.integer ||
             view->bottom_padding != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_BOTTOM_PADDING].value.integer ||
             view->left_padding != target->effective.fields[DECLARATIVE_RUNTIME_SPACE_LEFT_PADDING].value.integer ||
@@ -2657,6 +2677,7 @@ static bool declarative_space_transition_commit_impl(struct declarative_space_tr
         view->right_padding = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_RIGHT_PADDING].value.integer;
         view->window_gap = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_WINDOW_GAP].value.integer;
         view->accordion_padding = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_ACCORDION_PADDING].value.integer;
+        view->tracks = tracks;
         view->single_window_max_width = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SINGLE_WINDOW_MAX_WIDTH].value.integer;
         view->single_window_min_width = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SINGLE_WINDOW_MIN_WIDTH].value.integer;
         view->single_window_width_ratio = target->effective.fields[DECLARATIVE_RUNTIME_SPACE_SINGLE_WINDOW_WIDTH_RATIO].value.real;
@@ -2745,10 +2766,18 @@ static bool declarative_space_transition_postcommit_impl(struct declarative_spac
     for (size_t i = 0; i < p->removal_count; ++i) {
         struct window *window = p->removal_windows[i];
         if (!window) continue;
+        struct view *previous = table_find(&transition->retired_managed_window, &window->id);
+        // The view itself has already switched layouts; only its SID describes the old owner.
+        if (previous) placement_record(window, "untiled", previous->sid, 0);
         DECLARATIVE_SPACE_ATTEMPT(transition, layer_normal_failed, ops.layer_normal(window, ops.context));
         DECLARATIVE_SPACE_ATTEMPT(transition, purify_failed, ops.purify(window, ops.context));
     }
     for (size_t i = 0; i < p->final_owner_count; ++i) {
+        struct declarative_space_final_owner *owner = &p->final_owners[i];
+        struct view *previous = table_find(&transition->retired_managed_window, &owner->wid);
+        if (previous != owner->view) {
+            placement_record(owner->window, previous ? "reassigned" : "tiled", owner->view->sid, owner->view->layout);
+        }
         if (p->imperative_layout) {
             const struct declarative_space_prepared_target *target =
                 declarative_space_prepared_target_find(p, p->final_owners[i].view->sid);

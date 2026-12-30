@@ -175,6 +175,7 @@ void event_signal_push(enum signal_type type, void *context)
 #ifdef TESTS
     if (event_signal_test_push_observer) event_signal_test_push_observer(type, context);
 #endif
+    subscription_publish(type, context);
     int signal_count = buf_len(g_signal_event[type]);
     if (!signal_count) return;
 

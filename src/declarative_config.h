@@ -81,8 +81,8 @@
     X(MINIMUM_TILE_WIDTH,    COMMAND_CONFIG_MINIMUM_TILE_WIDTH,     "minimum_tile_width",            INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_WIDTH) \
     X(MINIMUM_TILE_HEIGHT,   COMMAND_CONFIG_MINIMUM_TILE_HEIGHT,    "minimum_tile_height",           INT,        GLOBAL, NONNEGATIVE_INT,  MINIMUM_TILE_HEIGHT) \
     X(SPLIT_OVERFLOW,        COMMAND_CONFIG_SPLIT_OVERFLOW,         "split_overflow",                ENUM,       GLOBAL, SPLIT_OVERFLOW,   SPLIT_OVERFLOW) \
-    X(TRACK_LIMIT,           COMMAND_CONFIG_TRACK_LIMIT,            "track_limit",                   INT,        GLOBAL, NONNEGATIVE_INT,  TRACK_LIMIT) \
-    X(TRACK_WEIGHTS,         COMMAND_CONFIG_TRACK_WEIGHTS,          "track_weights",                 TRACK_WEIGHTS, GLOBAL, TRACK_WEIGHTS, TRACK_WEIGHTS)
+    X(TRACK_LIMIT,           COMMAND_CONFIG_TRACK_LIMIT,            "track_limit",                   INT,        SPACE,  NONNEGATIVE_INT,  TRACK_LIMIT) \
+    X(TRACK_WEIGHTS,         COMMAND_CONFIG_TRACK_WEIGHTS,          "track_weights",                 TRACK_WEIGHTS, SPACE, TRACK_WEIGHTS, TRACK_WEIGHTS)
 
 #define RULE_FIELD_LIST(X) \
     X(LABEL,       ARGUMENT_RULE_KEY_LABEL,      "label",               "label",             "label",               METADATA) \

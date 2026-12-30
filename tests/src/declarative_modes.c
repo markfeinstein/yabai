@@ -83,13 +83,20 @@ static void modes_test_free(void*p){if(p){--modes_alloc_live;free(p);}}
 
 TEST_FUNC(declarative_modes_composition_is_pure_stable_and_transactional,
 {
-    const char json[] = "{\"version\":2,\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"window_gap\":1},\"scaffold\":[{\"pattern\":\"base\"}]},{\"match\":{\"index\":2},\"settings\":{\"window_gap\":2}}],\"modes\":[{\"name\":\"home\",\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"window_gap\":5}}]},{\"name\":\"work\",\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"window_gap\":9},\"scaffold\":[]}]}],\"active_mode\":\"home\"}";
+    const char json[] = "{\"version\":2,\"config\":{\"track_weights\":\"2,1\"},"
+        "\"displays\":[{\"match\":{\"main\":true},\"settings\":{\"track_weights\":\"1,2\"}}],"
+        "\"spaces\":[{\"match\":{\"uuid\":\"u\"},\"settings\":{\"window_gap\":1,\"track_weights\":\"3,1\"},"
+        "\"scaffold\":[{\"pattern\":\"base\"}]},{\"match\":{\"index\":2},\"settings\":{\"window_gap\":2}}],"
+        "\"modes\":[{\"name\":\"home\",\"spaces\":[{\"match\":{\"uuid\":\"u\"},"
+        "\"settings\":{\"window_gap\":5,\"track_weights\":\"default\"}}]},"
+        "{\"name\":\"work\",\"spaces\":[{\"match\":{\"uuid\":\"u\"},"
+        "\"settings\":{\"window_gap\":9,\"track_weights\":\"1,3\"},\"scaffold\":[]}]}],\"active_mode\":\"home\"}";
     struct declarative_config_model *model = NULL; struct declarative_error parse_error = {0};
     TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "compose", &model, &parse_error), true);
     struct declarative_space_composition composition = {0}; struct declarative_modes_error error = {0};
     TEST_CHECK(declarative_modes_compose(model, "work", &composition, &error), true);
     TEST_CHECK(composition.space_count, 3UL);
-    size_t expected_bytes = 3 * sizeof(*composition.spaces) + 2 + 5 + 2;
+    size_t expected_bytes = 3 * sizeof(*composition.spaces) + 2 + 5 + 2 + 2 * sizeof(struct view_track_weights);
     TEST_CHECK(composition.allocated_bytes, expected_bytes);
     if (composition.space_count == 3) {
         TEST_CHECK(composition.spaces[0].settings[DECLARATIVE_CONFIG_WINDOW_GAP].integer, 1);
@@ -99,6 +106,12 @@ TEST_FUNC(declarative_modes_composition_is_pure_stable_and_transactional,
         TEST_CHECK(composition.spaces[2].scaffold_count, 0UL);
         TEST_CHECK(composition.spaces[0].uuid != model->spaces[0].uuid, true);
         TEST_CHECK(composition.spaces[0].scaffold[0].pattern != model->spaces[0].scaffold[0].pattern, true);
+        struct view_track_weights *base = composition.spaces[0].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights;
+        struct view_track_weights *work = composition.spaces[2].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights;
+        TEST_CHECK(base != model->spaces[0].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights, true);
+        TEST_CHECK(work != model->modes[1].spaces[0].settings[DECLARATIVE_CONFIG_TRACK_WEIGHTS].track_weights, true);
+        TEST_CHECK(base->values[0], 3U);
+        TEST_CHECK(work->values[1], 3U);
         composition.spaces[0].uuid[0] = 'z'; composition.spaces[0].scaffold[0].pattern[0] = 'B';
         TEST_CHECK(strcmp(model->spaces[0].uuid, "u"), 0); TEST_CHECK(strcmp(model->spaces[0].scaffold[0].pattern, "base"), 0);
     }

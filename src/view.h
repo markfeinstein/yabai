@@ -3,7 +3,9 @@
 
 #include <math.h>
 
+#include "declarative_runtime_types.h"
 #include "declarative_space_identity.h"
+#include "view_track_settings.h"
 #include "window_corner_geometry.h"
 
 #define AX_ABS(a, b) (((a) - (b) < 0) ? (((a) - (b)) * -1) : ((a) - (b)))
@@ -184,7 +186,6 @@ struct feedback_window
     CGContextRef context;
 };
 
-#define NODE_MAX_WINDOW_COUNT 32
 struct window_node
 {
     struct area area;
@@ -241,17 +242,6 @@ static inline bool view_layout_is_valid(int layout)
 {
     return layout >= VIEW_BSP && layout < VIEW_LAYOUT_COUNT;
 }
-
-struct view_track_weights
-{
-    uint32_t values[NODE_MAX_WINDOW_COUNT]; /* zero suffix: unspecified weights */
-};
-
-struct view_track_settings
-{
-    int limit;
-    struct view_track_weights weights;
-};
 
 static inline double view_padding_sum(int first, int second)
 {
@@ -317,6 +307,7 @@ struct view
     int right_padding;
     int window_gap;
     int accordion_padding;
+    struct view_track_settings tracks;
     int single_window_max_width;
     int single_window_min_width;
     float single_window_width_ratio;
@@ -393,6 +384,7 @@ struct area view_padded_area(CGRect bounds, int left, int right, int top, int bo
 struct area view_layout_area(struct view *view, CGRect bounds);
 enum view_type view_layout_for_name(const char *text, size_t length);
 bool view_track_weights_parse(const char *text, size_t length, struct view_track_weights *out);
+bool view_track_settings_equal(const struct view_track_settings *a, const struct view_track_settings *b);
 int view_track_count(const struct view *view);
 int view_track_index(const struct view *view, uint32_t wid);
 int view_track_stack_start(const struct view *view, int window_index);

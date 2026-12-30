@@ -402,6 +402,7 @@ static bool declarative_install_apply_space_policy(struct declarative_startup_st
         view->split_ratio = effective.fields[DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO].value.real;
         APPLY_SPACE(DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE, DECLARATIVE_CONFIG_SPLIT_TYPE, split_type);
         view->auto_balance = effective.fields[DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE].value.u32;
+        view->tracks = declarative_space_effective_tracks(&effective);
 #undef APPLY_SPACE
         area.x += (float) view->left_padding;
         area.w -= view_padding_sum(view->left_padding, view->right_padding);
@@ -798,7 +799,7 @@ static void declarative_reload_apply_scalars(const struct declarative_startup_bu
     g_space_manager.right_padding = bundle->space_manager.right_padding;
     g_space_manager.window_gap = bundle->space_manager.window_gap;
     g_space_manager.accordion_padding = bundle->space_manager.accordion_padding;
-    space_manager_set_track_settings(&g_space_manager, &bundle->space_manager.tracks, false);
+    g_space_manager.tracks = bundle->space_manager.tracks;
     g_space_manager.single_window_max_width = bundle->space_manager.single_window_max_width;
     g_space_manager.single_window_min_width = bundle->space_manager.single_window_min_width;
     g_space_manager.single_window_width_ratio = bundle->space_manager.single_window_width_ratio;

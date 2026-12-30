@@ -374,6 +374,7 @@ TEST_REGISTER(menu_bar_model_exact_effective_equality_and_focus_only_changes)
 #include "mission_control.c"
 #include "message_frame.c"
 #include "daemon_io.c"
+#include "subscription.c"
 #include "daemon_io_additional.c"
 #include "daemon_io_lifecycle.c"
 #include "daemon_io_concurrency.c"

@@ -119,6 +119,14 @@ static bool drop_project(struct view *src, struct view *dst, struct window *drag
     }
     struct window_node *remove = view_find_window_node(&source, drag->id);
     if (!remove) return false;
+    // Removal refreshes the full view even without balancing. A previous
+    // stack or swap may have left a multi-window tree in the centered frame.
+    struct area source_bounds = src->root->area;
+    if (remove->parent && view_single_window_width_enabled(src)) {
+        source_bounds = view_bsp_root_area(src);
+        if (!view_bsp_fit_has_area(source_bounds)) return false;
+        source.root->area = source_bounds;
+    }
     drop_remove(&source, remove);
     struct window_node *leaf = target ? view_find_window_node(result, target) : result->root;
     if (!leaf) return false;
@@ -126,7 +134,7 @@ static bool drop_project(struct view *src, struct view *dst, struct window *drag
     // restores the full root. A direct center-stack uses view_stack_window_node
     // instead, without the insertion path's single-window reconciliation.
     if (target && action != MOUSE_DROP_ACTION_STACK && view_single_window_width_is_active(result)) {
-        if (src == dst) result->root->area = dst->root->area;
+        if (src == dst) result->root->area = source_bounds;
         else {
             struct area full = view_bsp_root_area(dst);
             if (!view_bsp_fit_has_area(full)) return false;
@@ -145,6 +153,15 @@ static bool drop_project(struct view *src, struct view *dst, struct window *drag
         struct window_node *children = &tree.nodes[tree.used];
         memset(children, 0, 2 * sizeof(*children));
         if (!window_node_split_prepared(result, leaf, drag, children, children + 1)) return false;
+        // A swap can leave an entire stack inside a capped singleton's frame.
+        // The balanced insertion path runs view_update after choosing the split,
+        // restoring full bounds even though the stack was not a singleton.
+        if (result->auto_balance && view_single_window_width_enabled(result) &&
+            leaf == result->root && b && b->window_count > 1) {
+            struct area full = view_bsp_root_area(dst);
+            if (!view_bsp_fit_has_area(full)) return false;
+            result->root->area = full;
+        }
     }
     drop_reflow(result);
     if (src != dst) drop_changes(src, &source, drag->id, out);

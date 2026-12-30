@@ -462,30 +462,52 @@ bool declarative_topology_capture(const struct declarative_topology_capture_ops 
 
 #ifdef TESTS
 static CGError (*declarative_topology_active_display_list)(uint32_t, CGDirectDisplayID *, uint32_t *) = CGGetActiveDisplayList;
+static CGError (*declarative_topology_online_display_list)(uint32_t, CGDirectDisplayID *, uint32_t *) = CGGetOnlineDisplayList;
+static boolean_t (*declarative_topology_display_asleep)(CGDirectDisplayID) = CGDisplayIsAsleep;
 static uint32_t (*declarative_topology_active_display_id)(void) = display_manager_active_display_id;
 static uint64_t (*declarative_topology_display_space_id)(uint32_t) = display_space_id;
 #else
 #define declarative_topology_active_display_list CGGetActiveDisplayList
+#define declarative_topology_online_display_list CGGetOnlineDisplayList
+#define declarative_topology_display_asleep CGDisplayIsAsleep
 #define declarative_topology_active_display_id display_manager_active_display_id
 #define declarative_topology_display_space_id display_space_id
 #endif
 
 static bool declarative_topology_system_active_displays(uint32_t **display_ids, size_t *count, void *context)
 {
-    (void) context;
+    const struct declarative_topology_bounds_config *config = context;
     if (!display_ids || !count) return false;
     *display_ids = NULL;
     *count = 0;
     uint32_t display_count = 0;
-    if (declarative_topology_active_display_list(0, NULL, &display_count) != kCGErrorSuccess || !display_count ||
-        display_count > DECLARATIVE_CONFIG_MAX_SPACES) return false;
+    CGError (*list)(uint32_t, CGDirectDisplayID *, uint32_t *) = declarative_topology_active_display_list;
+    if (list(0, NULL, &display_count) != kCGErrorSuccess) return false;
+
+    // When every screen sleeps, Quartz can report no active displays while
+    // WindowServer still owns the same Spaces. Only bootstrap may use this
+    // fallback; the normal managed-display and identity checks still apply.
+    bool sleeping = display_count == 0;
+    if (sleeping) {
+        if (!config || !config->allow_sleeping_displays) return false;
+        list = declarative_topology_online_display_list;
+        if (list(0, NULL, &display_count) != kCGErrorSuccess || !display_count) return false;
+    }
+    if (display_count > DECLARATIVE_CONFIG_MAX_SPACES) return false;
     uint32_t *ids = declarative_topology_calloc(display_count, sizeof(*ids));
     if (!ids) return false;
     uint32_t observed_count = display_count;
-    if (declarative_topology_active_display_list(display_count, ids, &observed_count) != kCGErrorSuccess ||
-        observed_count != display_count) {
+    if (list(display_count, ids, &observed_count) != kCGErrorSuccess || observed_count != display_count) {
         declarative_topology_free(ids);
         return false;
+    }
+    if (sleeping) {
+        for (uint32_t i = 0; i < observed_count; ++i) {
+            if (!ids[i] || !declarative_topology_display_asleep(ids[i])) {
+                declarative_topology_free(ids);
+                return false;
+            }
+        }
     }
     *display_ids = ids;
     *count = observed_count;

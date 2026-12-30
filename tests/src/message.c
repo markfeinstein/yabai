@@ -46,7 +46,7 @@ static void message_test_layout_update(struct view *view, void *context)
     struct message_test_layout *test = context;
     ++test->updates;
     view->root->area = test->area;
-    if (view_layout_is_tracks(view->layout)) view_update_tracks(view, &g_space_manager.tracks);
+    if (view_layout_is_tracks(view->layout)) view_update_tracks(view);
     else window_node_update(view, view->root);
 }
 
@@ -497,7 +497,7 @@ TEST_FUNC(weighted_tracks_window_query_stack_index_is_local_to_overflow,
     MESSAGE_TEST_LAYOUT_FIXTURE;
     if (!message_test_layout_set_stack(&g_space_manager, &fixture.view, VIEW_STACK)) return false;
     fixture.view.layout = VIEW_COLUMNS;
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    fixture.view.tracks.limit = 2;
     const char *expected[] = { "{\n\t\"stack-index\":0\n}", "{\n\t\"stack-index\":1\n}", "{\n\t\"stack-index\":2\n}" };
     for (size_t i = 0; i < array_count(fixture.windows); ++i) {
         char *output = NULL;
@@ -518,7 +518,7 @@ TEST_FUNC(weighted_tracks_mouse_swap_keeps_focus_recency_and_records_slots,
     struct view *view = &fixture.view;
     view->layout = VIEW_COLUMNS;
     struct window *first = &fixture.windows[0], *last = &fixture.windows[2];
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    view->tracks.limit = 2;
     g_window_manager.focused_window_id = first->id;
     unsigned updates = fixture.updates;
     TEST_CHECK(mouse_drop_action_swap(&g_window_manager, view, view->root, first, view, view->root, last), true);
@@ -539,7 +539,7 @@ TEST_FUNC(weighted_tracks_slot_edits_and_undo_preserve_overflow_focus,
     struct view *view = &fixture.view;
     if (!message_test_layout_set_stack(&g_space_manager, view, VIEW_STACK)) return false;
     view->layout = VIEW_COLUMNS;
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2 }));
+    view->tracks.limit = 2;
     struct window *a = &fixture.windows[0], *b = &fixture.windows[1], *c = &fixture.windows[2];
     g_window_manager.focused_window_id = a->id;
     TEST_CHECK(window_node_make_window_order_head(view->root, b->id), true);
@@ -612,7 +612,7 @@ TEST_FUNC(weighted_tracks_cli_native_actions_focus_and_history_use_live_settings
     TEST_OVERRIDE(space_manager_test_active_space_id, view->sid);
     TEST_OVERRIDE(scripting_addition_transport, message_test_weighted_tracks_transport);
     TEST_OVERRIDE(test_space_platform.copy_window_spaces, message_test_weighted_tracks_not_sticky);
-    TEST_OVERRIDE(g_space_manager.tracks, ((struct view_track_settings) { .limit = 2, .weights.values = { 3, 1 } }));
+    view->tracks = (struct view_track_settings) { .limit = 2, .weights.values = { 3, 1 } };
     for (size_t i = 0; i < array_count(fixture.windows); ++i) {
         fixture.windows[i].is_root = true;
         window_set_rule_flag(&fixture.windows[i], WINDOW_RULE_MANAGED);
@@ -658,8 +658,9 @@ TEST_FUNC(weighted_tracks_cli_native_actions_focus_and_history_use_live_settings
 
     /* Undo/redo realizes the logical layout at current bounds and weights. */
     fixture.area.w = 1008.0f;
-    struct view_track_settings tracks = { .limit = 2, .weights.values = { 1, 1 } };
-    space_manager_set_track_settings(&g_space_manager, &tracks, true);
+    struct view_track_weights weights = { .values = { 1, 1 } };
+    TEST_CHECK(declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS,
+        &(struct declarative_value) { .present = true, .track_weights = &weights }, view->sid), DECLARATIVE_APPLY_OK);
     TEST_CHECK(message_test_layout_history_response(undo, NULL), true);
     TEST_CHECK(view->layout, VIEW_COLUMNS);
     TEST_CHECK(view->root->window_area[0].w, 500.0f);
@@ -1038,6 +1039,7 @@ TEST_FUNC(message_layout_history_desktop_destruction_reclaims_only_deleted_space
     })
 });
 
+#include "placement_history.c"
 #undef MESSAGE_TEST_LAYOUT_FIXTURE
 
 static bool message_test_parse_rule_grid(char *grid)

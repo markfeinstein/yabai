@@ -492,14 +492,49 @@ static void declarative_reload_set_inventory(struct declarative_reload_fixture *
     }
 }
 
-static bool declarative_reload_test_weighted_tracks_update(struct view *view, void *context)
+static void declarative_reload_test_update_track_frames(struct view *view, void *context)
 {
     if (view_layout_is_tracks(view->layout)) {
         view->root->area = view_layout_area(view, CGRectMake(-100, 0, 800, 600));
-        view_update_tracks(view, &g_space_manager.tracks);
+        view_update_tracks(view);
     }
+}
+
+static bool declarative_reload_test_weighted_tracks_update(struct view *view, void *context)
+{
+    declarative_reload_test_update_track_frames(view, context);
     return declarative_reload_test_postcommit_view(view, context);
 }
+
+TEST_FUNC(placement_history_records_published_policy_changes_only,
+{
+    const char initial[] = "{\"version\":1,\"config\":{\"layout\":\"bsp\"}}";
+    struct declarative_reload_fixture fixture = { .initial_json = initial, .json = initial, .path = "/tmp/history.jsonc" };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    declarative_reload_set_inventory(&fixture, 1);
+    fixture.windows[0].ax_generation = ++window_manager_ax_generation;
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    uint64_t before = placement_next;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(placement_next, before + 1);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(placement_next, before + 1);
+    fixture.json = "{\"version\":1,\"config\":{\"layout\":\"float\"}}";
+    fixture.query_fail = true;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(placement_next, before + 1);
+    fixture.query_fail = false;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(placement_next, before + 2);
+    if (placement_next == before + 2) {
+        TEST_CHECK(string_equals(placement_entries[before % PLACEMENT_CAPACITY].event, "tiled"), true);
+        TEST_CHECK(string_equals(placement_entries[(before + 1) % PLACEMENT_CAPACITY].event, "untiled"), true);
+    }
+    declarative_reload_test_teardown(&fixture, &saved);
+})
 
 TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_membership,
 {
@@ -563,6 +598,129 @@ TEST_FUNC(declarative_reload_weighted_tracks_publishes_settings_and_preserves_me
     TEST_CHECK(view->root->window_area[0].w, 194.0f);
     TEST_CHECK(view->root->window_area[3].w, 194.0f);
     TEST_CHECK(view->root->window_area[3].x, 506.0f);
+    declarative_reload_test_teardown(&fixture, &saved);
+})
+
+static bool declarative_reload_test_flush_tracks(struct view *view, void *context)
+{
+    view_clear_flag(view, VIEW_IS_DIRTY);
+    return declarative_reload_test_postcommit_view(view, context);
+}
+
+static bool declarative_reload_test_tracks_not_visible(uint64_t sid, void *context)
+{
+    return false;
+}
+
+static bool declarative_reload_test_override_tracks(void *context)
+{
+    struct view_track_weights weights = { .values = { 3, 1 } };
+    return declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_LIMIT,
+               &(struct declarative_value) { .present = true, .integer = 2 }, 0) == DECLARATIVE_APPLY_OK &&
+           declarative_apply_runtime_setting(DECLARATIVE_CONFIG_TRACK_WEIGHTS,
+               &(struct declarative_value) { .present = true, .track_weights = &weights }, 11) == DECLARATIVE_APPLY_OK;
+}
+
+TEST_FUNC(declarative_scoped_track_policy_follows_mode_topology_and_reload,
+{
+    const char initial[] = "{\"version\":2,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"1,1\"},"
+        "\"displays\":[{\"match\":{\"uuid\":\"display-a\"},\"settings\":{\"track_limit\":2,\"track_weights\":\"3,1\"}},"
+        "{\"match\":{\"uuid\":\"display-a\"},\"settings\":{\"track_weights\":\"4,1\"}},"
+        "{\"match\":{\"uuid\":\"display-b\"},\"settings\":{\"track_limit\":0,\"track_weights\":\"2,1\"}}],"
+        "\"spaces\":[{\"match\":{\"uuid\":\"space-11\"},\"settings\":{\"track_weights\":\"1,3\"}}],"
+        "\"modes\":[{\"name\":\"work\",\"spaces\":[{\"match\":{\"uuid\":\"space-11\"},"
+        "\"settings\":{\"track_limit\":1,\"track_weights\":\"default\"}}]}],\"active_mode\":\"work\"}";
+    const char changed[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"1,1\"},"
+        "\"displays\":[{\"match\":{\"uuid\":\"display-b\"},\"settings\":{\"track_limit\":0,\"track_weights\":\"1,2\"}}]}";
+    const char changed_weights[] = "{\"version\":1,\"config\":{\"layout\":\"columns\",\"track_limit\":2,\"track_weights\":\"1,1\"},"
+        "\"displays\":[{\"match\":{\"uuid\":\"display-b\"},\"settings\":{\"track_limit\":0,\"track_weights\":\"3,2\"}}]}";
+    struct declarative_reload_fixture fixture = {
+        .initial_json = initial, .json = initial, .path = "/tmp/reload-scoped-tracks.jsonc"
+    };
+    struct declarative_reload_saved_state saved;
+    bool setup = declarative_reload_test_setup(&fixture, &saved);
+    TEST_CHECK(setup, true);
+    if (!setup) { declarative_reload_test_teardown(&fixture, &saved); return false; }
+    struct view *moving = table_find(&g_space_manager.view, &(uint64_t) { 11 });
+    struct view *staying = table_find(&g_space_manager.view, &(uint64_t) { 12 });
+    struct view *fullscreen = table_find(&g_space_manager.view, &(uint64_t) { 21 });
+    TEST_CHECK(moving->tracks.limit, 1);
+    TEST_CHECK(moving->tracks.weights.values[0], 0U);
+    TEST_CHECK(staying->tracks.limit, 2);
+    TEST_CHECK(staying->tracks.weights.values[0], 4U);
+    TEST_CHECK(fullscreen->tracks.weights.values[0], 0U);
+
+    declarative_reload_set_inventory(&fixture, 3);
+    struct declarative_reload_test_ops ops = declarative_reload_test_ops(&fixture);
+    fixture.postcommit_ops.update = declarative_reload_test_weighted_tracks_update;
+    fixture.postcommit_ops.flush = declarative_reload_test_flush_tracks;
+    declarative_reload_test_set_message_ops(&ops);
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    struct window_node *root = moving->root;
+    TEST_CHECK(view_track_count(moving), 1);
+    TEST_CHECK(root->window_area[0].w, 800.0f);
+    TEST_CHECK(view_is_dirty(moving), false);
+
+    struct declarative_mode_worker_context deactivate = {0};
+    TEST_CHECK(declarative_mode_run(&deactivate), true);
+    TEST_CHECK(deactivate.result, true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(view_track_count(moving), 2);
+    TEST_CHECK(root->window_area[0].w, 200.0f);
+    TEST_CHECK(root->window_area[2].w, 600.0f);
+
+    const uint64_t first[] = { 12 }, second[] = { 11, 21 };
+    for (size_t i = 0; i < 2; ++i) {
+        CFRelease(fixture.topology.topology[i]);
+        fixture.topology.topology[i] = declarative_topology_test_topology(CFSTR("display-a"), first, 1,
+                                                                          CFSTR("display-b"), second, 2);
+        fixture.topology.active_sid[i] = 12;
+    }
+    TEST_CHECK(declarative_reconcile_run(&ops), true);
+    TEST_CHECK(view_track_count(moving), 3);
+    TEST_CHECK(root->window_area[0].w, 160.0f);
+    TEST_CHECK(staying->tracks.weights.values[0], 4U);
+
+    TEST_OVERRIDE(view_test_platform_ops, ((struct view_test_platform_ops) {
+        .update_windows = declarative_reload_test_update_track_frames,
+        .space_is_visible = declarative_reload_test_tracks_not_visible, .context = &fixture
+    }));
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_test_override_tracks, NULL), true);
+    TEST_CHECK(view_track_count(moving), 2);
+    TEST_CHECK(root->window_area[0].w, 600.0f);
+    TEST_CHECK(staying->tracks.weights.values[0], 4U);
+    struct declarative_mode_worker_context activate = { .activate = true, .name = "work" };
+    TEST_CHECK(declarative_mode_run(&activate), true);
+    TEST_CHECK(activate.result, true);
+    TEST_CHECK(event_loop_perform_sync(&g_event_loop, declarative_reload_barrier, NULL), true);
+    TEST_CHECK(view_track_count(moving), 2);
+    TEST_CHECK(root->window_area[0].w, 600.0f);
+
+    fixture.json = changed;
+    fixture.query_fail = true;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), false);
+    TEST_CHECK(view_track_count(moving), 2);
+    TEST_CHECK(root->window_area[0].w, 600.0f);
+    TEST_CHECK(g_declarative_runtime_state.global[DECLARATIVE_CONFIG_TRACK_LIMIT].present, true);
+    TEST_CHECK(moving->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS].present, true);
+
+    fixture.query_fail = false;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view_track_count(moving), 3);
+    TEST_CHECK(root->window_area[0].w, 200.0f);
+    TEST_CHECK(root->window_area[1].w, 400.0f);
+    TEST_CHECK(staying->tracks.weights.values[0], 1U);
+    TEST_CHECK(g_declarative_runtime_state.global[DECLARATIVE_CONFIG_TRACK_LIMIT].present, false);
+    TEST_CHECK(moving->runtime_ownership[DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS].present, false);
+
+    TEST_CHECK(view_is_dirty(moving), false);
+    fixture.json = changed_weights;
+    TEST_CHECK(declarative_reload_run(&ops, NULL), true);
+    TEST_CHECK(view_track_count(moving), 3);
+    TEST_CHECK(moving->root->window_area[0].w, 400.0f);
+    TEST_CHECK(moving->root, root);
+    TEST_CHECK(memcmp(moving->root->window_list, fixture.wids, fixture.window_count * sizeof(*fixture.wids)), 0);
+    TEST_CHECK(table_find(&g_window_manager.managed_window, &fixture.wids[2]), moving);
     declarative_reload_test_teardown(&fixture, &saved);
 })
 

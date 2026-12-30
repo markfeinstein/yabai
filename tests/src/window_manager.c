@@ -2229,6 +2229,86 @@ TEST_FUNC(window_inventory_compares_membership_not_cardinality,
     table_free(&window_manager.window);
 });
 
+TEST_FUNC(window_manager_swap_window_preserves_same_stack_insert_feedback,
+{
+    CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = color_space
+        ? CGBitmapContextCreate(NULL, 16, 16, 8, 64, color_space,
+                                (CGBitmapInfo) kCGImageAlphaPremultipliedLast)
+        : NULL;
+    if (color_space) CGColorSpaceRelease(color_space);
+    TEST_CHECK(context != NULL, true);
+    if (!context) return result;
+
+    struct window old_head = { .id = 12 };
+    struct window new_head = { .id = 11 };
+    struct window other = { .id = 13 };
+    const uint32_t feedback_id = 909;
+    struct window_node root = {
+        .window_list = { 11, 12, 13 }, .window_order = { 12, 13, 11 }, .window_count = 3,
+        .insert_dir = STACK, .feedback_window = { .id = feedback_id, .context = context }
+    };
+    struct view view = { .sid = 1, .layout = VIEW_BSP, .root = &root, .insertion_point = old_head.id };
+    struct space_manager sm = {0};
+    struct window_manager wm = { .focused_window_id = 99 };
+    table_init(&sm.view, 4, hash_view, compare_view);
+    bool added_view = table_try_add(&sm.view, &view.sid, &view);
+    TEST_CHECK(added_view, true);
+    if (!added_view) {
+        table_free(&sm.view);
+        CGContextRelease(context);
+        return result;
+    }
+
+    TEST_OVERRIDE(window_test_space_for_id, window_manager_test_warp_space);
+    TEST_SAVE(space_manager_test_lookup_count);
+    TEST_OVERRIDE(view_test_platform_ops.feedback_destroy_observer, NULL);
+    TEST_OVERRIDE(insert_feedback_order_window, insert_feedback_test_order);
+    TEST_OVERRIDE(insert_feedback_release_window, insert_feedback_test_release);
+    TEST_OVERRIDE(insert_feedback_test_release_count, 0);
+    TEST_OVERRIDE(g_mouse_state.feedback_node, &root);
+    TEST_OVERRIDE(g_window_manager.insert_feedback, (struct table) {0});
+    struct table *feedback = &g_window_manager.insert_feedback;
+    table_init(feedback, 4, hash_wm, compare_wm);
+    TEST_CHECK(table_try_add(feedback, &root.window_order[0], &root), true);
+
+    TEST_CHECK(window_manager_swap_window(&sm, &wm, &new_head, &old_head), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(memcmp(root.window_list, (uint32_t[]) { 12, 11, 13 }, 3 * sizeof(uint32_t)), 0);
+    TEST_CHECK(memcmp(root.window_order, (uint32_t[]) { 11, 13, 12 }, 3 * sizeof(uint32_t)), 0);
+    TEST_CHECK(table_find(feedback, &old_head.id), NULL);
+    TEST_CHECK(table_find(feedback, &new_head.id), &root);
+    TEST_CHECK(feedback->count, 1);
+    TEST_CHECK(root.feedback_window.id, feedback_id);
+    TEST_CHECK(root.feedback_window.context, context);
+    TEST_CHECK(g_mouse_state.feedback_node, &root);
+    TEST_CHECK(view.insertion_point, old_head.id);
+
+    TEST_CHECK(window_manager_swap_window(&sm, &wm, &old_head, &other), WINDOW_OP_ERROR_SUCCESS);
+    TEST_CHECK(memcmp(root.window_list, (uint32_t[]) { 13, 11, 12 }, 3 * sizeof(uint32_t)), 0);
+    TEST_CHECK(memcmp(root.window_order, (uint32_t[]) { 11, 12, 13 }, 3 * sizeof(uint32_t)), 0);
+    TEST_CHECK(table_find(feedback, &new_head.id), &root);
+    TEST_CHECK(feedback->count, 1);
+    TEST_CHECK(root.feedback_window.id, feedback_id);
+    TEST_CHECK(root.feedback_window.context, context);
+    TEST_CHECK(g_mouse_state.feedback_node, &root);
+    TEST_CHECK(insert_feedback_test_release_count, 0);
+    TEST_CHECK(root.insert_dir, STACK);
+    TEST_CHECK(view.insertion_point, old_head.id);
+    TEST_CHECK(wm.focused_window_id, 99U);
+
+    insert_feedback_destroy(&root);
+    TEST_CHECK(table_find(feedback, &old_head.id), NULL);
+    TEST_CHECK(table_find(feedback, &new_head.id), NULL);
+    TEST_CHECK(feedback->count, 0);
+    TEST_CHECK(root.feedback_window.id, 0U);
+    TEST_CHECK(root.feedback_window.context, NULL);
+    TEST_CHECK(g_mouse_state.feedback_node, NULL);
+    TEST_CHECK(insert_feedback_test_release_count, 1);
+
+    table_free(feedback);
+    table_free(&sm.view);
+});
+
 TEST_FUNC(window_manager_remaps_both_stacked_nodes_after_cross_space_swap,
 {
     struct window_manager window_manager = {0};

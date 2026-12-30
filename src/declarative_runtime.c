@@ -172,7 +172,7 @@ static union declarative_runtime_scalar declarative_runtime_scalar_from_value(en
     case DECLARATIVE_VALUE_INT: scalar.integer = value->integer; break;
     case DECLARATIVE_VALUE_UINT: scalar.u32 = value->u32; break;
     case DECLARATIVE_VALUE_FLOAT: scalar.real = value->real; break;
-    case DECLARATIVE_VALUE_TRACK_WEIGHTS: break; /* Global weights are owned by the Space manager. */
+    case DECLARATIVE_VALUE_TRACK_WEIGHTS: scalar.track_weights = *value->track_weights; break;
     case DECLARATIVE_VALUE_STRUCTURED:
         scalar.external_bar = (struct declarative_runtime_external_bar) {
             .mode = value->external_bar.mode,
@@ -200,6 +200,8 @@ int declarative_space_field_for_id(enum declarative_config_id id)
     case DECLARATIVE_CONFIG_SPLIT_RATIO:    return DECLARATIVE_RUNTIME_SPACE_SPLIT_RATIO;
     case DECLARATIVE_CONFIG_SPLIT_TYPE:     return DECLARATIVE_RUNTIME_SPACE_SPLIT_TYPE;
     case DECLARATIVE_CONFIG_AUTO_BALANCE:   return DECLARATIVE_RUNTIME_SPACE_AUTO_BALANCE;
+    case DECLARATIVE_CONFIG_TRACK_LIMIT:    return DECLARATIVE_RUNTIME_SPACE_TRACK_LIMIT;
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS:  return DECLARATIVE_RUNTIME_SPACE_TRACK_WEIGHTS;
     default: return -1;
     }
 }
@@ -313,6 +315,27 @@ enum declarative_apply_result declarative_apply_runtime_layout_for_view(struct s
     return declarative_apply_runtime_layout_to_admitted_view(expected_sid, view, layout);
 }
 
+static bool declarative_apply_track_setting(struct view_track_settings *tracks,
+                                            enum declarative_config_id id, const struct declarative_value *value)
+{
+    if (id == DECLARATIVE_CONFIG_TRACK_LIMIT) {
+        if (tracks->limit == value->integer) return false;
+        tracks->limit = value->integer;
+    } else {
+        if (memcmp(tracks->weights.values, value->track_weights->values, sizeof(tracks->weights.values)) == 0) return false;
+        tracks->weights = *value->track_weights;
+    }
+    return true;
+}
+
+static void declarative_apply_track_setting_to_view(struct view *view,
+                                                    enum declarative_config_id id, const struct declarative_value *value)
+{
+    if (declarative_apply_track_setting(&view->tracks, id, value) && view_layout_is_tracks(view->layout)) {
+        declarative_runtime_operation_ops.update_and_flush_space(view);
+    }
+}
+
 static enum declarative_apply_result declarative_apply_runtime_setting_to_view(enum declarative_config_id id, const struct declarative_value *value, struct view *view)
 {
     if ((unsigned) id >= DECLARATIVE_CONFIG_COUNT || !declarative_value_valid(id, value)) return DECLARATIVE_APPLY_INVALID_VALUE;
@@ -347,13 +370,19 @@ static enum declarative_apply_result declarative_apply_runtime_setting_to_view(e
     case DECLARATIVE_CONFIG_MINIMUM_TILE_WIDTH: g_space_manager.minimum_tile_width = value->integer; break;
     case DECLARATIVE_CONFIG_MINIMUM_TILE_HEIGHT: g_space_manager.minimum_tile_height = value->integer; break;
     case DECLARATIVE_CONFIG_TRACK_LIMIT:
-    case DECLARATIVE_CONFIG_TRACK_WEIGHTS: {
-        struct view_track_settings tracks = g_space_manager.tracks;
-        if (id == DECLARATIVE_CONFIG_TRACK_LIMIT) tracks.limit = value->integer;
-        else tracks.weights = *value->track_weights;
-        space_manager_set_track_settings(&g_space_manager, &tracks, true);
+    case DECLARATIVE_CONFIG_TRACK_WEIGHTS:
+        if (view) {
+            declarative_apply_track_setting_to_view(view, id, value);
+        } else {
+            declarative_apply_track_setting(&g_space_manager.tracks, id, value);
+            /* Repeating the global value can still override native scoped policies. */
+            table_for (struct view *space, g_space_manager.view, {
+                if (!space->runtime_ownership[space_field].present) {
+                    declarative_apply_track_setting_to_view(space, id, value);
+                }
+            });
+        }
         break;
-    }
     case DECLARATIVE_CONFIG_WINDOW_ZOOM_PERSIST: g_space_manager.window_zoom_persist = value->boolean; break;
     case DECLARATIVE_CONFIG_DIRECT_SPACE_SWITCH: g_space_manager.direct_space_switch = value->boolean; break;
     case DECLARATIVE_CONFIG_SKIP_SPACE_ANIMATION: g_space_manager.skip_window_focus_animation = value->boolean; break;

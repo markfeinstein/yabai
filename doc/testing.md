@@ -33,6 +33,39 @@ unit tests run in every core suite. For another configuration, build with
 `tests/bin/<configuration>/tests` executable; retain the sanitizer environment
 settings from `tests/makefile` when running it directly.
 
+## Randomized BSP layout properties
+
+```sh
+make -C tests core-build
+./tests/bin/ordinary/tests --filter layout_properties_
+env YABAI_LAYOUT_SEED=17 ./tests/bin/ordinary/tests --filter layout_properties_
+```
+
+The default test runs fixed seeds, each with 192 candidate operations over two
+mocked BSP Spaces: insert, remove, swap, stack, warp in all four directions, and
+transfer without a target. It varies gap, split ratio, and auto-balance, and
+checks tree structure, window ownership, stack order, and tile geometry after
+successful operations. For supported drops it checks that projection does not
+mutate the live tree and that the destination and affected outlines exactly
+match the frames after the production drop handlers commit. It also checks
+that unsupported non-swap drops from multi-window stacks decline projection.
+The fixture stubs display bounds, Space moves, animation, and scripting-addition
+transport; it does not exercise real windows or pointer gestures.
+
+`YABAI_LAYOUT_SEED` replays one unsigned 32-bit decimal seed. On an assertion
+failure, the test prints the seed and failing step, then tries deleting earlier
+operations while retaining that failure. Copy the printed `env` command to
+replay the reduced trace; `YABAI_LAYOUT_STEPS` selects increasing, comma-separated
+positions from the original sequence (1–192). An operation whose operands are
+no longer valid after deletion is skipped. This finds a trace from which no
+single earlier operation can be removed, not necessarily the shortest possible
+trace. Crashes that prevent the assertion report cannot be minimized this way.
+
+The generated layouts are unzoomed and have no insertion markers. Seeds with
+the fifth bit set (`seed & 16`) use a 640-point single-window cap. Seed 23 covers a
+warp after swapping a stack onto a capped singleton; seed 87 checks the
+surviving outlines after transferring a window out of a narrowed tree.
+
 ## Offline evidence-gate self-tests
 
 `make classifier-corpus-gate native-tab-evidence-gate` runs the existing Python
