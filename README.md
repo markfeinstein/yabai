@@ -118,7 +118,7 @@ The flake supports only `aarch64-darwin` on macOS 26 and 27. It requires the Xco
 
 ### Home Manager
 
-The flake exports `homeManagerModules.yabai`. The module defaults to `head`, which means the exact source revision pinned by the consumer's `yabai` flake input; updating that input advances the build. Source builds are ad-hoc signed development bundles. Version tags publish immutable Developer ID-signed `Yabai.app` archives through the protected `release-signing` GitHub environment.
+The flake exports `homeManagerModules.yabai`. The module defaults to `head`, which means the exact source revision pinned by the consumer's `yabai` flake input; updating that input advances the build. Source builds are ad-hoc signed development bundles. Maintainers publish Developer ID-signed `Yabai.app` archives from a Mac using the local release command.
 
 ```nix
 {
@@ -174,7 +174,7 @@ Available installation sources are:
 
 - `head`: compile the revision pinned by the flake input. This is the current default.
 - `commit`: fetch and compile an explicit revision using `install.commit.rev` and its Nix source `hash`.
-- `nightly`: install a CI-produced signed app archive pinned by `url`, unpacked `hash`, and `version`.
+- `nightly`: install a signed nightly app archive pinned by `url`, unpacked `hash`, and `version`.
 - `release`: install a signed release archive with the same pinned artifact metadata.
 
 The `head` and `commit` application bundles use the development identifier
@@ -227,43 +227,45 @@ programs.yabai.install.source = "release";
 programs.yabai.install.source = "nightly";
 ```
 
-After any stable or nightly artifact is signed, notarized, and published, the release workflow dispatches a separate least-privilege workflow that verifies its checksum, Developer ID signature, stapled ticket, Gatekeeper assessment, and version metadata; calculates the normalized unpacked Nix hash; validates the module; and advances the matching metadata file on `main`. It rejects downgrades and immutable-tag metadata changes. The nightly scheduler ignores commits that change only these pin files, preventing pin updates from generating an endless sequence of otherwise identical nightlies. Custom archives can still be selected explicitly with the `programs.yabai.install.release` or `programs.yabai.install.nightly` metadata options.
+After publication, the separate `pin-artifact.yml` workflow can verify the release checksum, Developer ID signature, stapled ticket, Gatekeeper assessment, and version metadata; calculate the normalized unpacked Nix hash; validate the module; and advance the matching metadata file on `main`. It rejects downgrades and immutable-tag metadata changes. Custom archives can still be selected explicitly with the `programs.yabai.install.release` or `programs.yabai.install.nightly` metadata options.
 
 Artifact hashes are mandatory: the module never follows an unpinned mutable download. Release and nightly packages require the Developer ID identity `com.markfeinstein.yabai` from Apple team `GYXXG6S7KM`; the executable and enclosing bundle are checked against that requirement before and after the archive is copied into the Nix store. The archive is not stripped, re-signed, or otherwise modified.
 
-### Protected release signing
+### Publish a release from your Mac
 
-Pushing a `v<major>.<minor>.<patch>` release tag or `nightly-YYYYMMDD` nightly tag starts `.github/workflows/release.yml`. The release tag must match the base version in `VERSION`; nightly binaries use `<base>-nightly.<date>.<commit>` while retaining the base version in bundle metadata. `.github/workflows/nightly.yml` checks the default branch at 11:00 PM Pacific, with recovery attempts at 2:00 AM and 6:00 AM Pacific. When non-pin content has changed since the latest published nightly, it creates the immutable UTC-dated nightly tag and explicitly dispatches the protected release workflow. It skips pin-only or unchanged revisions and already-published dates, suppresses duplicate active release runs, and retries an existing date tag without a release. The explicit dispatch is intentional because tag pushes made with GitHub Actions' repository token do not start another workflow run. The scheduler can also be started manually without changing these safeguards.
+Release builds, signing, notarization, and publication are manual. Pushing a tag does not start a release job, and there is no scheduled nightly publisher. No GitHub runner is needed.
 
-If GitHub cannot assign a hosted Mac, `.github/workflows/runner-recovery.yml` on the default branch checks the failed run and its job annotation. It can request a job-only rerun for a tag build, protected signing, or a default-branch pin. It never checks out the triggering revision. The first attempt uses `xcode-27`, the second uses `macos-26` (Apple Silicon), and only a signing shortage after a build retry can trigger a third attempt, back on `xcode-27`. Both images can run out of capacity. Signing reuses the successful build's artifact and the same protected environment. Pinning verifies the published release without rebuilding it.
+**One-time setup:** Use a native Apple Silicon Mac with macOS 26 or later, Xcode or Command Line Tools with a macOS SDK, Python 3, and GitHub CLI authenticated with write access to `markfeinstein/yabai`. Install the Developer ID Application identity (certificate and private key) for team `GYXXG6S7KM` in your macOS Keychain. Use `security find-identity -v -p codesigning` to find its SHA-1 fingerprint. Store an App Store Connect **Team API Key** for notarization in a local Keychain profile:
 
-If either image ran a step, or GitHub cannot confirm the allocation failure, the workflow does not automatically replay that stage. Inspect the failed job before retrying, especially after notarization or publication. If publication succeeded but pinning failed, dispatch only `pin-artifact.yml` on the default branch with the published tag. A release dispatched on an existing tag uses that tag's workflow revision, not later recovery changes on `main`.
+```sh
+xcrun notarytool store-credentials yabai-release \
+  --key /path/to/AuthKey_KEY_ID.p8 --key-id KEY_ID --issuer ISSUER_ID
+```
 
-An unprivileged job builds and tests the macOS 26+ Apple Silicon binary, stages `Yabai.app`, and uploads a one-day unsigned artifact. The release job cannot read signing or notarization credentials until the `release-signing` environment is approved. It imports the certificate into an ephemeral keychain, signs both the executable and bundle as `com.markfeinstein.yabai` with hardened runtime and a secure timestamp, verifies the Apple team and designated requirement, and submits a temporary ZIP to Apple's automated notary service. An accepted submission is logged, stapled to `Yabai.app`, and validated with `stapler` and Gatekeeper. The workflow then creates a compressed HFS+ disk image containing the stapled app and an Applications shortcut, signs and separately notarizes the disk image, staples its ticket, mounts it read-only for verification, and publishes `Yabai-<tag>.dmg` and its SHA-256 checksum alongside the ZIP archive used by the Home Manager artifact pin. Temporary signing and notarization credentials are deleted before the runner exits.
+Do not put the private key, passwords, or API credentials in this checkout. The script uses the Keychain profile and does not export the private keys. Set `YABAI_NOTARY_PROFILE` only if you used a different profile name.
 
-Configure the `release-signing` environment with these non-secret variables:
+**For each release:**
 
-- `SIGNING_IDENTIFIER=com.markfeinstein.yabai`
-- `APPLE_TEAM_ID=GYXXG6S7KM`
-- `SIGNING_IDENTITY_SHA1` set to the Developer ID Application certificate fingerprint
-- `APPLE_NOTARY_KEY_ID` set to the App Store Connect Team API Key ID
-- `APPLE_NOTARY_ISSUER_ID` set to the App Store Connect Team API Issuer ID
+1. Use a reviewed copy of this script from `main`. For a new tag, the command selects the current tip of GitHub's `main`, not your working tree. Review the commit shown in the preview. If the tag already exists, the command uses it as-is and verifies that its commit is on `main`. Protecting `main` and restricting tag changes on GitHub are recommended: ancestry alone cannot prove review.
+2. Run the preflight and then the release command. For a stable release, pass `vMAJOR.MINOR.PATCH` matching the source commit's `VERSION`. Use `--nightly` for today's UTC tag, or pass `nightly-YYYYMMDD` explicitly. Nightly binaries use `<base>-nightly.<date>.<commit>` and publish as prereleases.
 
-Configure these environment secrets without placing any value in the repository:
+   ```sh
+   ./scripts/release-local --check --nightly
+   YABAI_SIGNING_IDENTITY=DEVELOPER_ID_CERT_SHA1 ./scripts/release-local --nightly
+   ```
 
-- `MACOS_CERTIFICATE_P12_BASE64`, containing the exported Developer ID Application identity
-- `MACOS_CERTIFICATE_PASSWORD`, containing the P12 export password
-- `APPLE_NOTARY_API_KEY_BASE64`, containing the one-time-download App Store Connect Team API private key
+   GitHub generates the notes for both channels, and the command shows the notes and exact commit before publication. `--check` creates neither a tag nor a release. For a real run, the command verifies packaging and refuses an existing release or draft, then builds and tests in a fresh checkout. It signs, notarizes, and staples the app and DMG, and verifies their signatures, tickets, and checksums. Type the displayed tag to confirm: the command creates the tag on GitHub if needed, then publishes the ZIP, DMG, and SHA-256 files. It never moves a tag. Press Enter to keep the files without creating a tag or publishing. The command prints their location, along with the notarization records. If a notary wait times out, check the printed submission ID before running again. If an upload fails, the tag may already exist; inspect the release drafts on GitHub before retrying.
+3. After publication, update the Home Manager pin separately:
 
-Individual App Store Connect API keys cannot authenticate `notarytool`; use a Team Key with the least role that permits notarization. Because notarization requires hardened runtime, exercise the notarized build on a prepared Mac before treating a release as validated, including Accessibility-driven window management and any optional scripting-addition workflow. The workflow records separate submission IDs for the application archive and disk image and waits up to 20 minutes for each. If either wait times out, Apple continues processing that existing submission and the workflow fails without resubmitting it. Submission, result, and notary log JSON are retained as a workflow artifact for 30 days. The notary service typically completes within 5–15 minutes per submission, but only `Accepted` results can reach release publication.
+   ```sh
+   gh workflow run pin-artifact.yml --repo markfeinstein/yabai --ref main -f tag=v7.1.0
+   ```
 
-The environment should require the certificate owner as reviewer, permit self-review when that owner is the sole maintainer, and permit `v*` and `nightly-*` tags. Scheduled nightlies prepare and dispatch on the immutable nightly tag but still wait for the environment's signing approval.
+   If GitHub confirms that the first pin job never acquired a hosted Mac, `runner-recovery.yml` can retry it once on `macos-26`. Pinning verifies published artifacts; it does not build or sign them.
 
-A manual retry does not move the tag. The dispatch ref chooses the revision of `release.yml` and is the ref subject to the signing environment's rules; the `tag` input chooses the release source. For a current tag, a dispatch from the canonical `main` branch uses `main`'s workflow to build the input tag, if the existing signing policy permits that ref. The current workflow requires the tag's Apple Events entitlement file and rejects tags without it before building.
+Exercise a notarized build on a prepared Mac before treating it as validated for Accessibility-driven window management or the optional scripting addition.
 
-For a trusted pre-Automation release tag, re-run its original tag workflow if available. Otherwise, dispatch only the official, reviewed tag's own workflow revision: select `refs/tags/<tag>` as the dispatch ref (`--ref` in `gh workflow run`) and use the same `<tag>` as the `tag` input. GitHub must already have the dispatchable workflow on the default branch, the tag's workflow must support `workflow_dispatch`, and the existing signing policy must allow the tag. Do not dispatch untrusted refs, move the tag, or change signing permissions to retry.
-
-After publishing, calculate the unpacked Nix hash for the immutable release URL and pin it in `services.yabai.install.release.hash`.
+When migrating from the old Actions release flow, disable the historical `signed-release` and `schedule-nightly` workflows on GitHub before publishing locally. Removing their files from `main` does not erase prior runs or workflow files on old refs. After confirming no other jobs use them, remove the old Actions signing credentials from the release and nightly environments.
 
 The module manages only the user service. It intentionally does not install the optional scripting addition, which requires root access and a separate SIP-aware system configuration.
 

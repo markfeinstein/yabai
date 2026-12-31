@@ -1,0 +1,331 @@
+#!/bin/bash
+# Build and publish a reviewed commit from the canonical repository. Never move a tag.
+set -euo pipefail
+umask 077
+
+readonly repo=markfeinstein/yabai branch=main
+readonly remote="https://github.com/$repo.git"
+readonly identifier=com.markfeinstein.yabai team=GYXXG6S7KM
+readonly expected_entitlements='{"com.apple.security.automation.apple-events":true}'
+
+usage() {
+    printf 'Usage: %s [--check] <--nightly|vMAJOR.MINOR.PATCH|nightly-YYYYMMDD>\n' "$0"
+    printf '%s\n' '  --nightly  Use the current UTC date for the nightly tag.' \
+        '  --check    Preview the source, tag and GitHub release notes without creating anything.'
+}
+
+die() { printf 'Release stopped: %s\n' "$*" >&2; exit 1; }
+
+check=false
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    --check) check=true; shift ;;
+esac
+[[ $# == 1 ]] || { usage >&2; exit 2; }
+tag=$1
+if [[ $tag == --nightly ]]; then tag="nightly-$(date -u +%Y%m%d)"; fi
+[[ $tag =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|nightly-[0-9]{8})$ ]] || die "unsupported tag: $tag"
+if ! $check; then
+    [[ $(uname -sm) == 'Darwin arm64' ]] || die 'use a native Apple Silicon Mac'
+    [[ -t 0 ]] || die 'run interactively so publication can be confirmed'
+fi
+for tool in git gh python3; do command -v "$tool" >/dev/null || die "$tool is required"; done
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/yabai-release.$tag.XXXXXX")
+source_dir="$scratch/source"
+mountpoint=''
+artifacts=''
+cleanup() {
+    if [[ -n $mountpoint ]] && ! /usr/bin/hdiutil detach -quiet "$mountpoint"; then
+        printf 'Could not detach %s; leaving temporary files in %s\n' "$mountpoint" "$scratch" >&2
+        return
+    fi
+    if [[ -n $artifacts ]]; then
+        rm -rf -- "$source_dir" "$scratch/staging"
+        printf 'Local output and notarization records: %s\n' "$artifacts" >&2
+    else
+        rm -rf -- "$scratch"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Work in a new checkout with no local refs, hooks, or uncommitted changes.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+export GIT_NO_REPLACE_OBJECTS=1
+export GH_PROMPT_DISABLED=1
+git init -q --template= "$source_dir"
+git_repo() { git -C "$source_dir" "$@"; }
+
+fetch_main() {
+    git_repo fetch --quiet --no-tags "$remote" "+refs/heads/$branch:refs/remotes/release/$branch"
+}
+
+remote_tag() {
+    local result status=0 oid ref
+    result=$(git_repo ls-remote --exit-code --refs "$remote" "refs/tags/$tag") || status=$?
+    case $status in
+        0) ;;
+        2) return 0 ;; # Git successfully checked and did not find the tag.
+        *) die "could not check whether $tag exists on GitHub" ;;
+    esac
+    IFS=$'\t' read -r oid ref <<<"$result"
+    [[ $ref == "refs/tags/$tag" && $oid =~ ^[0-9a-f]{40}$ && $result != *$'\n'* ]] ||
+        die "unexpected GitHub tag response for $tag"
+    printf '%s\n' "$oid"
+}
+
+require_legacy_workflows_disabled() {
+    local active
+    active=$(gh api --hostname github.com --paginate "repos/$repo/actions/workflows?per_page=100" \
+        --jq '.workflows[] | select(.state == "active" and (.path == ".github/workflows/release.yml" or .path == ".github/workflows/nightly.yml")) | .name') ||
+        die 'could not check the legacy GitHub Actions release workflows'
+    [[ -z $active ]] || die "disable the legacy release workflows before publishing locally: $active"
+}
+
+require_merged() {
+    git_repo merge-base --is-ancestor "$1" "refs/remotes/release/$branch" ||
+        die "$tag ($1) is not an ancestor of $repo:$branch"
+}
+
+require_unpublished() {
+    local response drafts
+    if response=$(gh api --hostname github.com --include "repos/$repo/releases/tags/$tag" 2>&1); then
+        die "$tag already has a GitHub release; if needed, retry artifact pinning only"
+    elif ! grep -Eq '^HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$response"; then
+        printf '%s\n' "$response" >&2
+        die "could not determine release state for $tag"
+    fi
+    # The tag endpoint can return 404 for drafts. Don't overwrite or recreate one.
+    drafts=$(gh api --hostname github.com --paginate "repos/$repo/releases?per_page=100" \
+        --jq '.[] | select(.draft) | .tag_name') || die 'could not check for draft releases'
+    if grep -Fxq "$tag" <<<"$drafts"; then die "$tag already has a draft; inspect it on GitHub"; fi
+}
+
+fetch_main
+tag_oid=$(remote_tag)
+if [[ -n $tag_oid ]]; then
+    git_repo fetch --quiet --no-tags "$remote" "refs/tags/$tag:refs/tags/$tag"
+    [[ $(git_repo rev-parse "refs/tags/$tag") == "$tag_oid" ]] || die "remote tag $tag changed while fetching"
+    source_sha=$(git_repo rev-parse "refs/tags/$tag^{commit}")
+    tag_action='Reuse existing GitHub tag'
+else
+    source_sha=$(git_repo rev-parse "refs/remotes/release/$branch^{commit}")
+    tag_action='Create GitHub tag on confirmation'
+fi
+require_merged "$source_sha"
+git_repo checkout --quiet --detach "$source_sha"
+
+base_version=$(<"$source_dir/VERSION")
+[[ $base_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'VERSION must contain one semantic release version'
+release_flags=()
+if [[ $tag == nightly-* ]]; then
+    build_version="$base_version-nightly.${tag#nightly-}.${source_sha:0:12}"
+    title="Nightly $build_version"
+    release_flags+=(--prerelease)
+else
+    [[ $tag == "v$base_version" ]] || die "$tag does not match VERSION ($base_version)"
+    build_version=$base_version
+    title=$tag
+fi
+
+# Reject unexpected packaging before executing anything from the tag.
+python3 - "$source_dir/assets" "$identifier" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+assets, identifier = sys.argv[1:]
+try:
+    entitlements = plistlib.loads((Path(assets) / 'yabai.entitlements').read_bytes())
+    info = plistlib.loads((Path(assets) / 'Info.plist').read_bytes())
+except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+    sys.exit(f'Release stopped: invalid or missing tag packaging: {exc}')
+key = 'com.apple.security.automation.apple-events'
+if not isinstance(entitlements, dict) or set(entitlements) != {key} or entitlements[key] is not True:
+    sys.exit('Release stopped: unexpected tag entitlements')
+if not isinstance(info, dict) or info.get('CFBundleIdentifier') != identifier or info.get('CFBundleExecutable') != 'yabai':
+    sys.exit('Release stopped: unexpected tag bundle identifier or executable')
+purpose = info.get('NSAppleEventsUsageDescription')
+if not isinstance(purpose, str) or not purpose.strip():
+    sys.exit('Release stopped: missing Apple Events purpose string')
+PY
+[[ $(gh api --hostname github.com "repos/$repo" --jq .permissions.push) == true ]] ||
+    die "authenticate gh as a user with write access to $repo"
+require_unpublished
+notes="$scratch/release-notes.md"
+# This API generates Markdown without saving a release or creating a tag.
+gh api --hostname github.com --method POST "repos/$repo/releases/generate-notes" \
+    -f "tag_name=$tag" -f "target_commitish=$source_sha" --jq '.body // empty' > "$notes" ||
+    die "GitHub couldn't generate release notes for $tag"
+grep -q '[^[:space:]]' "$notes" || die 'GitHub returned empty release notes'
+printf 'Verified %s at %s on %s:%s (binary version %s).\n%s: %s\n' \
+    "$tag" "$source_sha" "$repo" "$branch" "$build_version" "$tag_action" "$tag"
+printf '\nGitHub release notes:\n'
+cat "$notes"
+if $check; then exit 0; fi
+require_legacy_workflows_disabled
+
+identity=${YABAI_SIGNING_IDENTITY:-}
+profile=${YABAI_NOTARY_PROFILE:-yabai-release}
+[[ $identity =~ ^[0-9A-Fa-f]{40}$ ]] || die 'set YABAI_SIGNING_IDENTITY to the Developer ID Application SHA-1 fingerprint'
+identities=$(/usr/bin/security find-identity -v -p codesigning)
+if ! grep -iF "$identity \"Developer ID Application:" <<<"$identities" | grep -F "($team)\"" >/dev/null; then
+    die "Developer ID Application identity $identity for team $team is not available in your keychain search list"
+fi
+/usr/bin/xcrun --find notarytool >/dev/null
+/usr/bin/xcrun --find stapler >/dev/null
+
+# Build before accessing the notary profile; don't run the executable after signing.
+(
+    cd "$source_dir"
+    make test
+    make release VERSION="$build_version" BUILD_PATH=./bin
+)
+binary="$source_dir/bin/release/yabai"
+[[ $("$binary" --version) == "yabai-v$build_version" ]] || die 'unexpected binary version'
+[[ $(/usr/bin/xcrun lipo -archs "$binary") == arm64 ]] || die 'expected a thin arm64 binary'
+[[ $(/usr/bin/xcrun otool -arch arm64 -l "$binary" | awk '$1 == "minos" { print $2 }') == 26.0 ]] ||
+    die 'expected a macOS 26.0 deployment target'
+
+stage="$scratch/staging"
+artifacts="$scratch/output"
+app="$stage/Yabai.app"
+executable="$app/Contents/MacOS/yabai"
+info="$app/Contents/Info.plist"
+mkdir -p "$app/Contents/MacOS" "$artifacts/notarization"
+mv "$notes" "$artifacts/"
+install -m 0755 "$binary" "$executable"
+install -m 0644 "$source_dir/assets/Info.plist" "$info"
+entitlements="$stage/yabai.entitlements"
+# Recheck after building and use the canonical allowlisted plist for signing.
+[[ $(/usr/bin/plutil -convert json -o - "$source_dir/assets/yabai.entitlements") == "$expected_entitlements" ]] ||
+    die 'refusing to sign with unexpected entitlements'
+printf '%s\n' "$expected_entitlements" | /usr/bin/plutil -convert xml1 -o "$entitlements" -
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName Yabai' "$info"
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $base_version" "$info"
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $base_version" "$info"
+/usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' "$info"
+/usr/bin/plutil -lint "$info"
+[[ $(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$info") == "$identifier" ]] || die 'unexpected bundle identifier'
+[[ $(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$info") == yabai ]] || die 'unexpected bundle executable'
+[[ -n $(/usr/bin/plutil -extract NSAppleEventsUsageDescription raw -expect string -o - "$info") ]] || die 'missing Apple Events purpose string'
+/usr/bin/xattr -cr "$app"
+
+team_requirement="anchor apple generic and certificate leaf[subject.OU] = \"$team\""
+app_requirement="identifier \"$identifier\" and $team_requirement"
+/usr/bin/codesign --force --sign "$identity" --identifier "$identifier" --options runtime --timestamp \
+    --entitlements "$entitlements" "$app"
+/usr/bin/codesign --verify --strict -R "=$app_requirement" "$executable"
+/usr/bin/codesign --verify --deep --strict -R "=$app_requirement" "$app"
+[[ $(/usr/bin/codesign --display --entitlements - --xml "$executable" | /usr/bin/plutil -convert json -o - -) == "$expected_entitlements" ]] ||
+    die 'signed entitlements did not match the allowlist'
+
+notarize() {
+    local kind=$1 target=$2 id status wait_status=0
+    local record="$artifacts/notarization/$kind"
+    /usr/bin/xcrun notarytool submit "$target" --keychain-profile "$profile" --no-progress \
+        --output-format json > "$record-submission.json"
+    id=$(/usr/bin/plutil -extract id raw -o - "$record-submission.json")
+    [[ -n $id ]] || die "no submission ID returned for $kind"
+    printf 'Apple %s notarization submission: %s\n' "$kind" "$id"
+    /usr/bin/xcrun notarytool wait "$id" --keychain-profile "$profile" --timeout 20m --no-progress \
+        --output-format json > "$record-result.json" || wait_status=$?
+    if [[ $wait_status != 0 ]]; then
+        /usr/bin/xcrun notarytool log "$id" "$record-log.json" --keychain-profile "$profile" || true
+        die "notarization wait failed for $id; check the existing submission before starting another"
+    fi
+    status=$(/usr/bin/plutil -extract status raw -o - "$record-result.json")
+    /usr/bin/xcrun notarytool log "$id" "$record-log.json" --keychain-profile "$profile"
+    [[ $status == Accepted ]] || die "notarization for $id returned $status"
+    [[ $(/usr/bin/plutil -extract status raw -o - "$record-log.json") == Accepted ]] || die "notary log for $id did not confirm acceptance"
+}
+
+retry_stapler() {
+    local action=$1 target=$2 attempt
+    for attempt in 1 2 3 4; do
+        /usr/bin/xcrun stapler "$action" -v "$target" && return 0
+        if [[ $attempt != 4 ]]; then sleep "$((attempt * 5))"; fi
+    done
+    die "could not $action notarization ticket: $target"
+}
+
+/usr/bin/ditto -c -k --keepParent "$app" "$stage/notary-app.zip"
+notarize app "$stage/notary-app.zip"
+retry_stapler staple "$app"
+retry_stapler validate "$app"
+/usr/bin/codesign --verify --deep --strict -R "=$app_requirement" "$app"
+/usr/sbin/spctl --assess --type execute --verbose "$app"
+
+zip="Yabai-$tag.zip"
+dmg="Yabai-$tag.dmg"
+mkdir "$stage/dmg-root"
+/usr/bin/ditto "$app" "$stage/dmg-root/Yabai.app"
+ln -s /Applications "$stage/dmg-root/Applications"
+/usr/bin/hdiutil create -quiet -fs HFS+ -format UDZO -imagekey zlib-level=9 \
+    -volname Yabai -srcfolder "$stage/dmg-root" "$stage/$dmg"
+/usr/bin/codesign --force --sign "$identity" --timestamp "$stage/$dmg"
+/usr/bin/codesign --verify --strict -R "=$team_requirement" "$stage/$dmg"
+notarize dmg "$stage/$dmg"
+retry_stapler staple "$stage/$dmg"
+retry_stapler validate "$stage/$dmg"
+/usr/bin/codesign --verify --strict -R "=$team_requirement" "$stage/$dmg"
+/usr/sbin/spctl --assess --type open --context context:primary-signature --verbose "$stage/$dmg"
+
+mkdir "$stage/mounted-dmg"
+/usr/bin/hdiutil attach -quiet -nobrowse -readonly -mountpoint "$stage/mounted-dmg" "$stage/$dmg"
+mountpoint="$stage/mounted-dmg"
+[[ $(readlink "$mountpoint/Applications") == /Applications ]] || die 'unexpected Applications shortcut'
+/usr/bin/codesign --verify --deep --strict -R "=$app_requirement" "$mountpoint/Yabai.app"
+cmp "$executable" "$mountpoint/Yabai.app/Contents/MacOS/yabai"
+/usr/bin/hdiutil detach -quiet "$mountpoint"
+mountpoint=''
+
+/usr/bin/ditto -c -k --keepParent "$app" "$stage/$zip"
+(
+    cd "$stage"
+    /usr/bin/shasum -a 256 "$zip" > "$zip.sha256"
+    /usr/bin/shasum -a 256 "$dmg" > "$dmg.sha256"
+)
+mv "$stage/$zip" "$stage/$zip.sha256" "$stage/$dmg" "$stage/$dmg.sha256" "$artifacts/"
+
+printf '\nRelease: %s (%s)\nRepository: %s\nArtifacts: %s\n%s: %s\n' \
+    "$tag" "$source_sha" "$repo" "$artifacts" "$tag_action" "$tag"
+(cd "$artifacts" && /usr/bin/shasum -a 256 -c "$zip.sha256" "$dmg.sha256")
+printf '\nRelease notes to publish:\n'
+cat "$artifacts/release-notes.md"
+printf '\nType %s to confirm, or press Enter to keep the files without publishing: ' "$tag"
+if ! IFS= read -r answer || [[ $answer != "$tag" ]]; then
+    printf 'Not published.\n'
+    exit 0
+fi
+
+prepare_tag_for_publication() {
+    local current_tag
+    fetch_main
+    require_merged "$source_sha"
+    require_unpublished
+    require_legacy_workflows_disabled
+    current_tag=$(remote_tag)
+    [[ $current_tag == "$tag_oid" ]] || die "remote tag $tag changed during the build; nothing was published"
+    if [[ -z $tag_oid ]]; then
+        # Create-only API: concurrent creation is an error, not an update.
+        gh api --hostname github.com --method POST "repos/$repo/git/refs" \
+            -f "ref=refs/tags/$tag" -f "sha=$source_sha" >/dev/null || die "could not create GitHub tag $tag"
+        current_tag=$(remote_tag)
+        [[ $current_tag == "$source_sha" ]] || die "could not verify the new GitHub tag $tag at $source_sha"
+        printf 'Created GitHub tag %s at %s.\n' "$tag" "$source_sha"
+    fi
+}
+
+prepare_tag_for_publication
+(
+    cd "$artifacts"
+    /usr/bin/shasum -a 256 -c "$zip.sha256" "$dmg.sha256"
+    # macOS's Bash 3 treats an empty array as unset with set -u.
+    gh release create "$tag" --repo "github.com/$repo" --verify-tag --title "$title" \
+        --notes-file release-notes.md ${release_flags[@]+"${release_flags[@]}"} \
+        "$zip" "$zip.sha256" "$dmg" "$dmg.sha256"
+)
+printf 'To update the Home Manager pin:\n  gh workflow run pin-artifact.yml --repo %s --ref %s -f tag=%s\n' "$repo" "$branch" "$tag"
