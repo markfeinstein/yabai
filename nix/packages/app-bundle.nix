@@ -21,7 +21,7 @@ let
     CFBundleVersion = bundleVersion;
     LSMinimumSystemVersion = "26.0";
     LSUIElement = true;
-    NSAppleEventsUsageDescription = "Yabai asks a running app to open a new window when you use a new-window shortcut.";
+    NSAppleEventsUsageDescription = "Yabai opens windows for new-window shortcuts and reads Safari tab titles so you can find and switch to tabs in its palette.";
     NSHumanReadableCopyright = "Copyright © 2019 Åsmund Vikane. All rights reserved.";
   };
 in

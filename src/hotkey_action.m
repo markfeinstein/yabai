@@ -590,6 +590,98 @@ static bool hotkey_restart_service(const char *label)
     return posix_spawn(&pid, arguments[0], NULL, NULL, arguments, environ) == 0;
 }
 
+static pid_t hotkey_palette_child_pid;
+static uint64_t hotkey_palette_child_start_sec;
+static uint64_t hotkey_palette_child_start_usec;
+
+static bool hotkey_palette_proc_info(pid_t pid, struct proc_bsdinfo *out)
+{
+    if (pid <= 0 || !out) return false;
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, out, (int) sizeof(*out)) == (int) sizeof(*out);
+}
+
+static bool hotkey_palette_child_matches(pid_t pid, const char *resolved,
+                                         uint64_t start_sec, uint64_t start_usec)
+{
+    if (pid <= 0 || kill(pid, 0) != 0) return false;
+    struct proc_bsdinfo info;
+    if (!hotkey_palette_proc_info(pid, &info) || info.pbi_ppid != (uint32_t)getpid()) return false;
+    if ((start_sec || start_usec) &&
+        (info.pbi_start_tvsec != start_sec || info.pbi_start_tvusec != start_usec)) return false;
+    char current[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(pid, current, sizeof(current)) <= 0) return false;
+    char canonical[PATH_MAX];
+    return realpath(current, canonical) && strcmp(canonical, resolved) == 0;
+}
+
+static bool hotkey_palette_child_running(pid_t pid, const char *resolved)
+{
+    return hotkey_palette_child_matches(pid, resolved,
+        __atomic_load_n(&hotkey_palette_child_start_sec, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&hotkey_palette_child_start_usec, __ATOMIC_ACQUIRE));
+}
+
+#ifdef TESTS
+static __typeof__(posix_spawn) *hotkey_palette_spawn = posix_spawn;
+static bool (*hotkey_palette_is_running)(pid_t, const char *) = hotkey_palette_child_running;
+#else
+#define hotkey_palette_spawn posix_spawn
+#define hotkey_palette_is_running hotkey_palette_child_running
+#endif
+
+static bool hotkey_open_command_palette(void)
+{
+    char executable[PATH_MAX], resolved[PATH_MAX];
+    uint32_t size = sizeof(executable);
+    if (_NSGetExecutablePath(executable, &size) != 0 || !realpath(executable, resolved)) return false;
+
+    pid_t existing = __atomic_load_n(&hotkey_palette_child_pid, __ATOMIC_ACQUIRE);
+    if (hotkey_palette_is_running(existing, resolved)) return true;
+
+    posix_spawnattr_t attributes;
+    if (posix_spawnattr_init(&attributes) != 0) return false;
+    posix_spawn_file_actions_t files;
+    if (posix_spawn_file_actions_init(&files) != 0) {
+        posix_spawnattr_destroy(&attributes);
+        return false;
+    }
+
+    // Launch the matching client without a shell or a second resident daemon,
+    // reset daemon-ignored signals, and fall back to /dev/null if stdio fds are closed.
+    sigset_t default_signals;
+    sigemptyset(&default_signals);
+    sigaddset(&default_signals, SIGCHLD);
+    sigaddset(&default_signals, SIGPIPE);
+    bool stdout_open = fcntl(STDOUT_FILENO, F_GETFD) != -1;
+    bool stderr_open = fcntl(STDERR_FILENO, F_GETFD) != -1;
+    char *const arguments[] = {resolved, "--palette", NULL};
+    pid_t child = 0;
+    bool launched = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF) == 0 &&
+                    posix_spawnattr_setsigdefault(&attributes, &default_signals) == 0 &&
+                    posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0 &&
+                    (stdout_open
+                        ? posix_spawn_file_actions_adddup2(&files, STDOUT_FILENO, STDOUT_FILENO) == 0
+                        : posix_spawn_file_actions_addopen(&files, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0) &&
+                    (stderr_open
+                        ? posix_spawn_file_actions_adddup2(&files, STDERR_FILENO, STDERR_FILENO) == 0
+                        : posix_spawn_file_actions_addopen(&files, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0) &&
+                    hotkey_palette_spawn(&child, resolved, &files, &attributes, arguments, environ) == 0;
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attributes);
+    if (launched) {
+        struct proc_bsdinfo info;
+        uint64_t sec = 0, usec = 0;
+        if (hotkey_palette_proc_info(child, &info) && info.pbi_ppid == (uint32_t)getpid()) {
+            sec = info.pbi_start_tvsec;
+            usec = info.pbi_start_tvusec;
+        }
+        __atomic_store_n(&hotkey_palette_child_start_sec, sec, __ATOMIC_RELEASE);
+        __atomic_store_n(&hotkey_palette_child_start_usec, usec, __ATOMIC_RELEASE);
+        __atomic_store_n(&hotkey_palette_child_pid, child, __ATOMIC_RELEASE);
+    }
+    return launched;
+}
+
 static bool hotkey_execute_yabai_command(const struct hotkey_action *action)
 {
     uint16_t length = action->data.yabai_command.length;
@@ -690,6 +782,8 @@ static bool hotkey_execute_action(const struct hotkey_action *action)
         return hotkey_cycle_space_layout();
     case HOTKEY_ACTION_RELOAD_CONFIGURATION:
         return declarative_config_reload(NULL);
+    case HOTKEY_ACTION_OPEN_COMMAND_PALETTE:
+        return hotkey_open_command_palette();
     case HOTKEY_ACTION_RESTART_SERVICE:
         return hotkey_restart_service(action->data.restart_service.label);
     case HOTKEY_ACTION_YABAI_COMMAND:

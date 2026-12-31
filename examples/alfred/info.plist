@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>bundleid</key><string>com.markfeinstein.yabai.palette</string>
+    <key>name</key><string>Yabai Commands</string>
+    <key>description</key><string>Search and run commands from the yabai palette.</string>
+    <key>category</key><string>Productivity</string>
+    <key>version</key><string>1.0</string>
+    <key>webaddress</key><string>https://github.com/markfeinstein/yabai</string>
+    <key>readme</key><string>Type yabai followed by a search in Alfred. Press Return to run the selected command. Requires a build of the yabai fork with --palette support. If Alfred cannot find your build, set the workflow variable YABAI_BIN to its absolute executable path.</string>
+    <key>variables</key><dict><key>YABAI_BIN</key><string></string></dict>
+    <key>connections</key>
+    <dict>
+        <key>06BB255D-5935-4E2E-BF9C-3B64CC4BD72D</key>
+        <array><dict>
+            <key>destinationuid</key><string>6EDBC51F-0EC9-48C4-BDBD-E90028D38822</string>
+            <key>modifiers</key><integer>0</integer>
+            <key>modifiersubtext</key><string></string>
+            <key>vitoclose</key><false/>
+        </dict></array>
+    </dict>
+    <key>objects</key>
+    <array>
+        <dict>
+            <key>uid</key><string>06BB255D-5935-4E2E-BF9C-3B64CC4BD72D</string>
+            <key>type</key><string>alfred.workflow.input.scriptfilter</string>
+            <key>version</key><integer>3</integer>
+            <key>config</key>
+            <dict>
+                <key>keyword</key><string>yabai</string>
+                <key>title</key><string>Yabai Commands</string>
+                <key>subtext</key><string>Search window, Space, display, and layout commands</string>
+                <key>argumenttype</key><integer>1</integer>
+                <key>withspace</key><true/>
+                <key>alfredfiltersresults</key><false/>
+                <key>queuedelaymode</key><integer>1</integer>
+                <key>queuemode</key><integer>1</integer>
+                <key>scriptargtype</key><integer>1</integer>
+                <key>type</key><integer>0</integer>
+                <key>script</key><string>exec /bin/sh ./palette.sh filter "$1"</string>
+            </dict>
+        </dict>
+        <dict>
+            <key>uid</key><string>6EDBC51F-0EC9-48C4-BDBD-E90028D38822</string>
+            <key>type</key><string>alfred.workflow.action.script</string>
+            <key>version</key><integer>2</integer>
+            <key>config</key>
+            <dict>
+                <key>concurrently</key><false/>
+                <key>scriptargtype</key><integer>1</integer>
+                <key>type</key><integer>0</integer>
+                <key>script</key><string>exec /bin/sh ./palette.sh run "$1"</string>
+            </dict>
+        </dict>
+    </array>
+    <key>uidata</key>
+    <dict>
+        <key>06BB255D-5935-4E2E-BF9C-3B64CC4BD72D</key><dict><key>xpos</key><integer>30</integer><key>ypos</key><integer>40</integer></dict>
+        <key>6EDBC51F-0EC9-48C4-BDBD-E90028D38822</key><dict><key>xpos</key><integer>250</integer><key>ypos</key><integer>40</integer></dict>
+    </dict>
+</dict>
+</plist>

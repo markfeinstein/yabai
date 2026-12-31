@@ -263,6 +263,26 @@ TEST_FUNC(hotkey_focus_policy_config_and_inspector_preserve_optional_fields,
     }
 })
 
+TEST_FUNC(hotkey_config_parses_and_inspects_palette_binding,
+{
+    const char json[] = "{\"version\":3,\"keyboard\":{\"enabled\":true,\"bindings\":[{"
+        "\"key\":\"space\",\"modifiers\":[\"ctrl\",\"alt\"],\"repeat\":false,\"cases\":[{"
+        "\"disposition\":\"consume\",\"action\":{\"type\":\"open_command_palette\"}}]}]}}";
+    struct declarative_config_model *model = NULL;
+    struct declarative_error error = {0};
+    TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)json, strlen(json), "palette.jsonc", &model, &error), true);
+    if (model) {
+        const struct hotkey_binding *binding = &model->keyboard.bindings[0];
+        const struct hotkey_action *action = &binding->cases[0].actions[0];
+        TEST_CHECK(binding->repeat, false);
+        TEST_CHECK(action->type, HOTKEY_ACTION_OPEN_COMMAND_PALETTE);
+        TEST_CHECK([hotkey_inspector_action(action)[@"type"] isEqual:@"open_command_palette"], true);
+        struct hotkey_action copy = *action;
+        TEST_CHECK(declarative_reload_action_equal(action, &copy), true);
+        declarative_config_destroy(model);
+    }
+})
+
 TEST_FUNC(hotkey_config_parses_all_native_action_primitives,
 {
     const char json[] =

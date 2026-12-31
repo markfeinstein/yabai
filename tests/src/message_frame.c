@@ -899,3 +899,35 @@ TEST_FUNC(sa_operation_response_has_separate_bounded_budget,
         close(fd[1]);
     }
 });
+
+TEST_FUNC(socket_io_connect_until_connects_nonblocking_and_fails_on_missing_socket,
+{
+    char dir[] = "/tmp/yabai-sockio-XXXXXX";
+    TEST_CHECK(mkdtemp(dir) != NULL, true);
+    if (!dir[0]) return false;
+
+    char path[104];
+    int len = snprintf(path, sizeof(path), "%s/daemon.sock", dir);
+    TEST_CHECK(len > 0 && len < (int) sizeof(path), true);
+
+    int server = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr = {0};
+    TEST_CHECK(server >= 0 && socket_address_init(&addr, path), true);
+    TEST_CHECK(bind(server, (struct sockaddr *) &addr, sizeof(addr)) == 0 && listen(server, 4) == 0, true);
+
+    int client = socket(AF_UNIX, SOCK_STREAM, 0);
+    TEST_CHECK(client >= 0 && fcntl(client, F_SETFL, O_NONBLOCK) == 0, true);
+    TEST_CHECK(socket_io_connect_until(client, path, socket_io_deadline_after_ms(500)), true);
+    int accepted = accept(server, NULL, NULL);
+    TEST_CHECK(accepted >= 0, true);
+    if (accepted >= 0) close(accepted);
+    close(client);
+    close(server);
+    unlink(path);
+
+    int missing = socket(AF_UNIX, SOCK_STREAM, 0);
+    TEST_CHECK(missing >= 0 && fcntl(missing, F_SETFL, O_NONBLOCK) == 0, true);
+    TEST_CHECK(socket_io_connect_until(missing, path, socket_io_deadline_after_ms(50)), false);
+    close(missing);
+    rmdir(dir);
+});

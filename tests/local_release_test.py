@@ -16,7 +16,7 @@ REPO = "markfeinstein/yabai"
 TAG = "v1.2.3"
 NIGHTLY = "nightly-20261207"
 ENTITLEMENTS = {"com.apple.security.automation.apple-events": True}
-PURPOSE = "Yabai asks a running app to open a new window when you use a new-window shortcut."
+PURPOSE = "Yabai opens windows for new-window shortcuts and reads Safari tab titles so you can find and switch to tabs in its palette."
 
 
 class LocalReleaseTests(unittest.TestCase):

@@ -7,6 +7,8 @@
 #define SERVICE_STOP_OPT        "--stop-service"
 #include "window_picker.m"
 #include "workspace_overview.m"
+#include "command_palette.m"
+#define PALETTE_OPT_LONG        "--palette"
 #define CLIENT_OPT_LONG         "--message"
 #define CLIENT_OPT_SHRT         "-m"
 #define CONFIG_OPT_LONG         "--config"
@@ -121,7 +123,7 @@ static int client_read_subscription(int fd, FILE *out, FILE *errors)
     }
 }
 
-static int client_send_message(int argc, char **argv)
+static int client_send_message(int argc, char *const *argv)
 {
     if (argc <= 1) {
         error("yabai-msg: no arguments given! abort..\n");
@@ -239,8 +241,179 @@ static bool capture_invocation_path(const char *path, char output[PATH_MAX], str
     return declarative_startup_capture_path(path, cwd, output, diagnostic);
 }
 
+// Capture the ordinary message protocol without exiting on an error; the
+// native picker needs to show that error while keeping its query and selection.
+static NSData *client_palette_request(NSArray<NSString *> *arguments, uint32_t timeoutMS, NSString **failure)
+{
+    NSMutableData *message = [NSMutableData data];
+    static const char zero = '\0';
+    if (failure) *failure = @"Invalid palette request.";
+    for (NSString *argument in arguments) {
+        NSData *bytes = [argument dataUsingEncoding:NSUTF8StringEncoding];
+        if (!bytes.length || bytes.length > DAEMON_MESSAGE_MAX_LENGTH || memchr(bytes.bytes, 0, bytes.length) ||
+            message.length + bytes.length + 2 > DAEMON_MESSAGE_MAX_LENGTH) return nil;
+        [message appendData:bytes];
+        [message appendBytes:&zero length:1];
+    }
+    if (!message.length) return nil;
+    [message appendBytes:&zero length:1];
+
+    struct yabai_runtime_paths paths;
+    int fd;
+    if (failure) *failure = @"The yabai daemon is unavailable.";
+    if (!yabai_runtime_prepare_for_real_uid(NULL, false, &paths) || !socket_open(&fd)) return nil;
+    int flags = fcntl(fd, F_GETFL);
+    uint64_t deadline = socket_io_deadline_after_ms(timeoutMS);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        !socket_io_connect_until(fd, paths.daemon_socket, deadline)) {
+        socket_close(fd);
+        return nil;
+    }
+
+    NSData *data = nil;
+    const int length = (int)message.length;
+    struct daemon_response_frame frame;
+    if (failure) *failure = @"Yabai didn’t return a complete response. Check the result before retrying.";
+    if (socket_io_write_all_until(fd, &length, sizeof(length), deadline) &&
+        socket_io_write_all_until(fd, message.bytes, message.length, deadline) && shutdown(fd, SHUT_WR) == 0 &&
+        socket_io_read_exact_until(fd, &frame, sizeof(frame), deadline) && daemon_response_frame_is_valid(&frame) &&
+        frame.length <= 2U * 1024U * 1024U) {
+        NSMutableData *payload = [NSMutableData dataWithLength:frame.length];
+        if (payload && (!frame.length || socket_io_read_exact_until(fd, payload.mutableBytes, frame.length, deadline))) {
+            if (!frame.failed) data = payload;
+            else if (failure) {
+                const char *bytes = payload.bytes;
+                NSUInteger offset = payload.length && bytes[0] == DAEMON_MESSAGE_FAILURE_MARKER ? 1 : 0;
+                NSString *reply = payload.length > offset ? [[[NSString alloc] initWithBytes:bytes + offset
+                    length:payload.length - offset encoding:NSUTF8StringEncoding] autorelease] : nil;
+                *failure = reply.length ? [reply stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"Yabai rejected the command.";
+            }
+        }
+    }
+    socket_close(fd);
+    if (data && failure) *failure = nil;
+    return data;
+}
+
+static PaletteShortcutHints *client_palette_shortcuts_from_data(NSData *data)
+{
+    if (!data) return nil;
+    NSDictionary *snapshot = palette_dictionary([NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]);
+    if (!snapshot) return nil;
+    TISInputSourceRef input = TISCopyCurrentKeyboardLayoutInputSource();
+    CFDataRef layoutData = input ? TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    const UCKeyboardLayout *layout = cf_is_type(layoutData, CFDataGetTypeID()) ? (const UCKeyboardLayout *) CFDataGetBytePtr(layoutData) : NULL;
+    UInt32 keyboardType = (UInt32) LMGetKbdType();
+    PaletteShortcutHints *hints = palette_shortcut_hints(snapshot, ^NSString *(NSDictionary *binding) {
+        NSArray *modifiers = palette_array(binding[@"modifiers"]);
+        if (![binding[@"keycode"] isKindOfClass:NSNumber.class] || !modifiers) return nil;
+        uint16_t code = [binding[@"keycode"] unsignedShortValue];
+        NSString *key = hotkey_cheat_sheet_key_label(code, layout, keyboardType);
+        return palette_chord(modifiers, key ?: [NSString stringWithFormat:@"0x%02x", (unsigned int) code]);
+    });
+    if (input) CFRelease(input);
+    return hints;
+}
+
+static PaletteShortcutHints *client_palette_shortcuts(void)
+{
+    return client_palette_shortcuts_from_data(client_palette_request(@[@"keyboard", @"--list"], 120, NULL));
+}
+
+static int client_run_palette(int argc, char **argv)
+{
+    @autoreleasepool {
+        PaletteRequest request = ^NSData *(NSArray<NSString *> *args, uint32_t timeoutMS, NSString **failure) {
+            return client_palette_request(args, timeoutMS, failure);
+        };
+        if (argc == 2) {
+            NSDictionary *overview = palette_pick(client_palette_shortcuts(), request, ^NSDictionary *{
+                return overview_inventory_with_query(^NSArray *(NSString *section, NSString *fields) {
+                    return palette_array(palette_action_query(request, @[section, fields]));
+                });
+            });
+            return overview ? overview_run_with_inventory(nil, overview) : EXIT_SUCCESS;
+        } else if ((argc == 3 || argc == 4) && string_equals(argv[2], "--alfred")) {
+            NSString *query = argc == 4 ? @(argv[3]) : @"";
+            if (!query) error("yabai: palette query must be UTF-8.\n");
+            NSArray *recents = palette_recent_entries();
+            BOOL wantsTabs = palette_wants_tabs(query, recents);
+            __block NSDictionary *base = nil, *safari = nil;
+            __block NSData *shortcutData = nil;
+            dispatch_group_t group = dispatch_group_create();
+            dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+            dispatch_group_async(group, queue, ^{
+                @autoreleasepool {
+                    NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:palette_inventory(request)];
+                    inv[@"recents"] = recents;
+                    inv[@"templates"] = palette_template_names();
+                    base = [inv retain];
+                }
+            });
+            dispatch_group_async(group, queue, ^{
+                @autoreleasepool {
+                    shortcutData = [client_palette_request(@[@"keyboard", @"--list"], 120, NULL) retain];
+                }
+            });
+            if (wantsTabs) {
+                dispatch_group_async(group, queue, ^{
+                    @autoreleasepool {
+                        safari = [palette_safari_inventory_with_options(NO, nil) retain];
+                    }
+                });
+            }
+            dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+            dispatch_release(group);
+            [base autorelease];
+            [safari autorelease];
+            [shortcutData autorelease];
+            NSMutableDictionary *inventory = [NSMutableDictionary dictionaryWithDictionary:base ?: @{}];
+            if (safari) {
+                [inventory addEntriesFromDictionary:safari];
+                if (!safari[@"tabNotice"]) palette_prune_stale_tab_recents(safari[@"tabs"]);
+            }
+            NSData *json = palette_alfred_json(query, inventory, client_palette_shortcuts_from_data(shortcutData));
+            return json && fwrite(json.bytes, 1, json.length, stdout) == json.length &&
+                   fputc('\n', stdout) != EOF && fflush(stdout) != EOF ? EXIT_SUCCESS : EXIT_FAILURE;
+        } else if (argc == 4 && string_equals(argv[2], "--run")) {
+            NSString *identifier = @(argv[3]);
+            if (!identifier) error("yabai: palette selection must be UTF-8.\n");
+            if ([identifier isEqual:@"overview"]) return overview_run(nil);
+            NSString *failure = nil;
+            if ([identifier hasPrefix:@"template:"]) {
+                NSDictionary *preview = palette_template_preview(request, [identifier substringFromIndex:9], &failure);
+                if (preview) {
+                    [NSApplication sharedApplication];
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                    palette_install_edit_menu();
+                    palette_activate_for_alert();
+                    if (palette_confirm_template(preview)) failure = palette_template_apply(request, preview);
+                } else if (!failure) failure = @"Couldn’t load the template preview.";
+            } else if ([identifier isEqual:@"mark"]) {
+                NSDictionary *window = palette_mark_target(request);
+                if (window) {
+                    [NSApplication sharedApplication];
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                    palette_install_edit_menu();
+                    palette_activate_for_alert();
+                    NSDictionary *edit = palette_prompt_mark(window);
+                    if (edit) failure = palette_set_mark(request, window, edit);
+                } else failure = @"Focus a window before assigning a mark.";
+            } else {
+                failure = palette_execute(identifier, request);
+                if (!failure) palette_record_recent(identifier);
+            }
+            if (failure) error("yabai: %s\n", failure.UTF8String);
+            return EXIT_SUCCESS;
+        }
+        error("Usage: yabai --palette [--alfred [query] | --run <id>]\n");
+    }
+}
+
 static void parse_arguments(int argc, char **argv)
 {
+    if (string_equals(argv[1], PALETTE_OPT_LONG)) exit(client_run_palette(argc, argv));
+
     enum declarative_primary_action primary_action = declarative_primary_action_classify(argc, argv);
 
     if (primary_action == DECLARATIVE_PRIMARY_INVALID_CHECK) {
@@ -267,6 +440,9 @@ static void parse_arguments(int argc, char **argv)
                         "    --config-jsonc <config> Use the specified native JSONC configuration file.\n"
                         "    --check-config <config> Validate JSONC schema only; exit 0 if valid, nonzero otherwise.\n"
                         "    --doctor               Run read-only installation and compatibility diagnostics.\n"
+                        "    --palette              Search commands, windows, Spaces and Safari tabs.\n"
+                        "    --palette --alfred [query]  Write results as Alfred Script Filter JSON.\n"
+                        "    --palette --run <id>   Run a palette selection.\n"
                         "    --verbose, -V          Output debug information to stdout.\n"
                         "    --version, -v          Print version to stdout and exit.\n"
                         "    --help, -h             Print options to stdout and exit.\n"

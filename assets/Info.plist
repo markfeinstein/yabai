@@ -17,7 +17,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Yabai asks a running app to open a new window when you use a new-window shortcut.</string>
+	<string>Yabai opens windows for new-window shortcuts and reads Safari tab titles so you can find and switch to tabs in its palette.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2019 Åsmund Vikane. All rights reserved.</string>
 </dict>

@@ -25,13 +25,18 @@ static NSArray *overview_action(NSString *action, NSNumber *origin, NSNumber *ta
     return picker_command(action, origin, target);
 }
 
-static NSDictionary *overview_inventory(void)
+static NSDictionary *overview_inventory_with_query(NSArray *(^query)(NSString *, NSString *))
 {
-    NSArray *displays = picker_query(@"--displays", @"index,frame,id");
-    NSArray *spaces = picker_query(@"--spaces", @"id,index,label,type,display,is-visible");
-    NSArray *windows = picker_query(@"--windows", @"id,pid,app,frame,space,has-focus");
+    NSArray *displays = query(@"--displays", @"index,frame,id");
+    NSArray *spaces = query(@"--spaces", @"id,index,label,type,display,is-visible");
+    NSArray *windows = query(@"--windows", @"id,pid,app,frame,space,has-focus");
     if (!displays.count || !spaces.count || !windows) return nil;
     return @{@"displays": displays, @"spaces": spaces, @"windows": windows};
+}
+
+static NSDictionary *overview_inventory(void)
+{
+    return overview_inventory_with_query(^NSArray *(NSString *section, NSString *fields) { return picker_query(section, fields); });
 }
 
 static NSDictionary *overview_find(NSArray *rows, NSString *key, NSNumber *value)
@@ -77,7 +82,7 @@ static BOOL overview_selection_valid(NSDictionary *shown, NSDictionary *latest, 
 }
 @end
 
-@interface YabaiOverview : NSObject
+@interface YabaiOverview : NSObject <NSWindowDelegate>
 @property(nonatomic, retain) NSArray *command;
 @property(nonatomic, copy) NSString *selection;
 @property(nonatomic, retain) NSNumber *target;
@@ -118,12 +123,14 @@ static BOOL overview_selection_valid(NSDictionary *shown, NSDictionary *latest, 
     button.toolTip = title;
     [view addSubview:button];
 }
+- (void)windowDidResignKey:(NSNotification *)notification { (void) notification; [NSApp abortModal]; }
+- (BOOL)windowShouldClose:(NSWindow *)window { (void) window; [NSApp abortModal]; return NO; }
 - (void)populate:(NSScrollView *)scroll inventory:(NSDictionary *)state
 {
     NSArray *spaces = state[@"spaces"];
     self.spaceIDs = [NSMutableDictionary dictionary];
-    CGFloat width = scroll.contentSize.width - 16;
-    NSUInteger cols = MAX(1, (NSUInteger)(width / 340));
+    CGFloat width = MAX(1.0, scroll.contentSize.width - 16);
+    NSUInteger cols = MAX(1U, (NSUInteger)(width / 340));
     CGFloat pitch = width / cols;
     CGFloat height = MAX(scroll.contentSize.height, ((spaces.count + cols - 1)/cols)*224.0);
     NSView *canvas = [[[NSView alloc] initWithFrame:NSMakeRect(0,0,width,height)] autorelease];
@@ -165,29 +172,39 @@ static BOOL overview_selection_valid(NSDictionary *shown, NSDictionary *latest, 
 }
 @end
 
-static int overview_run(NSString *name)
+static int overview_run_with_inventory(NSString *name, NSDictionary *state)
 {
-    NSDictionary *state = overview_inventory();
     if (!state) return 1;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    NSRect rect = NSScreen.mainScreen.visibleFrame;
+    NSScreen *screen = NSScreen.mainScreen;
+    NSPoint pointer = NSEvent.mouseLocation;
+    for (NSScreen *candidate in NSScreen.screens) if (NSPointInRect(pointer, candidate.frame)) { screen = candidate; break; }
+    if (!screen) return 1;
+    NSRect rect = screen.visibleFrame;
     rect = NSInsetRect(rect, NSWidth(rect)*0.09, NSHeight(rect)*0.12);
+    if (NSWidth(rect) < 180 || NSHeight(rect) < 120) return 1;
     NSUInteger count = [state[@"spaces"] count];
     CGFloat width = MIN(NSWidth(rect), MIN(count, 3u)*380.0 + 32);
-    NSUInteger columns = MAX(1, (NSUInteger)((width-32)/340));
+    NSUInteger columns = MAX(1U, (NSUInteger)(MAX(0.0, width - 32) / 340));
     CGFloat height = MIN(NSHeight(rect), ceil((double)count/columns)*224 + 16);
     rect = NSMakeRect(NSMidX(rect)-width/2, NSMidY(rect)-height/2, width, height);
-    NSPanel *panel = [[[YabaiPickerPanel alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
+    NSPanel *panel = [[[YabaiPickerPanel alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
     panel.title = @"Click to focus · Shift-click: swap window or move to Space · Option-click: warp · Esc: close";
     panel.level = NSFloatingWindowLevel;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    panel.releasedWhenClosed = NO;
+    panel.hidesOnDeactivate = NO;
     NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:panel.contentView.bounds] autorelease];
     scroll.drawsBackground = NO;
     scroll.hasVerticalScroller = YES;
     [panel.contentView addSubview:scroll];
     YabaiOverview *controller = [[[YabaiOverview alloc] init] autorelease];
     controller.templateName = name;
+    panel.delegate = controller;
     [controller populate:scroll inventory:state];
+    [panel makeKeyAndOrderFront:nil];
     __block NSDictionary *shown = [state retain];
     NSRunLoop *loop = NSRunLoop.currentRunLoop;
     __block BOOL refreshing = NO;
@@ -217,6 +234,7 @@ static int overview_run(NSString *name)
         return event;
     }];
     [NSApp runModalForWindow:panel];
+    panel.delegate = nil;
     [timer invalidate];
     state = [shown autorelease];
     [NSEvent removeMonitor:monitor];
@@ -226,4 +244,9 @@ static int overview_run(NSString *name)
     NSData *result = picker_request(controller.command);
     if (result.length) fwrite(result.bytes,1,result.length,stdout);
     return result ? 0 : 1;
+}
+
+static int overview_run(NSString *name)
+{
+    return overview_run_with_inventory(name, overview_inventory());
 }

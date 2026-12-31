@@ -89,7 +89,7 @@ DEPLOY_REQUIREMENT ?=
 .PHONY: all debug release asan tsan window-server-tag-corpus classifier-corpus-gate window-server-geometry-probe window-corner-geometry-probe window-constraints-probe display-cadence-diagnostic native-resize-pipeline-probe native-tab-event-recorder native-tab-evidence-gate native-tile-diagnostic active-window-highlight-probe install man man-check man-contract icon app-icon archive publish sign deploy \
         test test-asan test-tsan test-benchmark-ax test-benchmark-ws-snapshot test-benchmark-space-inventory test-benchmark-window-query test-benchmark-snapshot-reuse test-benchmark-animation-clock test-benchmark-window-server-tag-corpus test-benchmark-window-server-classifier test-benchmark-window-constraints test-benchmark-window-server-hit-test test-arm64 test-architectures test-all syntax analyze fuzz-build fuzz-smoke \
         integration-hide-on-close integration private-api-smoke-build private-api-smoke \
-        clean-debug clean-release clean-asan clean-tsan clean-fuzz clean distclean
+        clean-debug clean-release clean-asan clean-tsan clean-fuzz clean-workflow-tests clean distclean
 .NOTPARALLEL:
 
 all: debug
@@ -118,17 +118,30 @@ test:
 	$(MAKE) -C tests run
 	@set -eu; mkdir -p '$(BUILD_PATH)/workflow-tests'; \
 	for name in window_picker workspace_overview drop_zones; do \
-	    $(XCRUN) clang -framework Cocoa "tests/$$name.m" -o "$(BUILD_PATH)/workflow-tests/$$name"; \
+	    $(XCRUN) clang -Wall -Wextra -Wno-unused-function -fno-objc-arc -framework Cocoa "tests/$$name.m" -o "$(BUILD_PATH)/workflow-tests/$$name"; \
 	    "$(BUILD_PATH)/workflow-tests/$$name"; \
 	done
-	$(XCRUN) clang tests/scroll_strip.c -o '$(BUILD_PATH)/workflow-tests/scroll_strip'
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror -fno-objc-arc -framework Cocoa tests/command_palette.m -o '$(BUILD_PATH)/workflow-tests/command_palette'
+	'$(BUILD_PATH)/workflow-tests/command_palette'
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror tests/scroll_strip.c -o '$(BUILD_PATH)/workflow-tests/scroll_strip'
 	'$(BUILD_PATH)/workflow-tests/scroll_strip'
+	$(PYTHON) -B tests/alfred_workflow_test.py
 
 test-asan:
 	$(MAKE) -C tests run-asan
+	@set -eu; mkdir -p '$(BUILD_PATH)/workflow-tests'; \
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror -fno-objc-arc -fsanitize=address,undefined -framework Cocoa tests/command_palette.m -o '$(BUILD_PATH)/workflow-tests/command_palette-asan'; \
+	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 '$(BUILD_PATH)/workflow-tests/command_palette-asan'; \
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined tests/scroll_strip.c -o '$(BUILD_PATH)/workflow-tests/scroll_strip-asan'; \
+	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 '$(BUILD_PATH)/workflow-tests/scroll_strip-asan'
 
 test-tsan:
 	$(MAKE) -C tests run-tsan
+	@set -eu; mkdir -p '$(BUILD_PATH)/workflow-tests'; \
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror -fno-objc-arc -fsanitize=thread,undefined -framework Cocoa tests/command_palette.m -o '$(BUILD_PATH)/workflow-tests/command_palette-tsan'; \
+	UBSAN_OPTIONS=halt_on_error=1 '$(BUILD_PATH)/workflow-tests/command_palette-tsan'; \
+	$(XCRUN) clang -Wall -Wextra -Wshadow -Werror -fsanitize=thread,undefined tests/scroll_strip.c -o '$(BUILD_PATH)/workflow-tests/scroll_strip-tsan'; \
+	UBSAN_OPTIONS=halt_on_error=1 '$(BUILD_PATH)/workflow-tests/scroll_strip-tsan'
 
 test-benchmark-ax:
 	$(MAKE) -C tests benchmark-ax
@@ -408,8 +421,9 @@ $(eval $(call CLEAN_RULE,release))
 $(eval $(call CLEAN_RULE,asan))
 $(eval $(call CLEAN_RULE,tsan))
 $(eval $(call CLEAN_RULE,fuzz))
+$(eval $(call CLEAN_RULE,workflow-tests))
 
-clean: clean-debug clean-release clean-asan clean-tsan clean-fuzz
+clean: clean-debug clean-release clean-asan clean-tsan clean-fuzz clean-workflow-tests
 	@set -eu; repo='$(REPO_ROOT)'; [ "$$(pwd -P)" = "$$repo" ]; \
 	[ '$(BUILD_PATH_ORIGIN)' != 'command line' ]; [ '$(BUILD_PATH)' = './bin' ]; \
 	root="$$repo/bin"; [ ! -L "$$root" ]; \

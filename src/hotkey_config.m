@@ -415,6 +415,9 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
     } else if ([type isEqualToString:@"reload_configuration"]) {
         if (!hotkey_dictionary_has_only_keys(b, action, common_keys, 1, base)) return false;
         out->type = HOTKEY_ACTION_RELOAD_CONFIGURATION;
+    } else if ([type isEqualToString:@"open_command_palette"]) {
+        if (!hotkey_dictionary_has_only_keys(b, action, common_keys, 1, base)) return false;
+        out->type = HOTKEY_ACTION_OPEN_COMMAND_PALETTE;
     } else if ([type isEqualToString:@"restart_service"]) {
         const char *keys[] = {"type", "label"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;

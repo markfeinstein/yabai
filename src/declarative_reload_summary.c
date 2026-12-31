@@ -222,6 +222,7 @@ static bool declarative_reload_action_equal(const struct hotkey_action *a,
     case HOTKEY_ACTION_CLOSE_OTHER_WINDOWS:
     case HOTKEY_ACTION_CYCLE_SPACE_LAYOUT:
     case HOTKEY_ACTION_RELOAD_CONFIGURATION:
+    case HOTKEY_ACTION_OPEN_COMMAND_PALETTE:
         return true;
     }
     return false;

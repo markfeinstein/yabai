@@ -1902,6 +1902,66 @@ TEST_FUNC(hotkey_occupied_space_selection_requires_a_real_target_and_wraps,
     TEST_CHECK(target, 22ULL);
 });
 
+static bool hotkey_test_palette_spawn_valid;
+static int hotkey_test_palette_spawn_status;
+static unsigned hotkey_test_palette_spawn_count;
+static bool hotkey_test_palette_running;
+
+static bool hotkey_test_palette_is_running(pid_t pid, const char *resolved)
+{
+    (void) resolved;
+    return hotkey_test_palette_running && pid == 123;
+}
+
+static int hotkey_test_palette_spawn(pid_t *pid, const char *path,
+                                    const posix_spawn_file_actions_t *files, const posix_spawnattr_t *attributes,
+                                    char *const argv[], char *const envp[])
+{
+    short flags = 0;
+    sigset_t sigdef;
+    sigemptyset(&sigdef);
+    ++hotkey_test_palette_spawn_count;
+    hotkey_test_palette_spawn_valid = path[0] == '/' && !strcmp(path, argv[0]) &&
+        !strcmp(argv[1], "--palette") && !argv[2] && envp == environ && files &&
+        posix_spawnattr_getflags(attributes, &flags) == 0 &&
+        (flags & POSIX_SPAWN_CLOEXEC_DEFAULT) &&
+        (flags & POSIX_SPAWN_SETSIGDEF) &&
+        posix_spawnattr_getsigdefault(attributes, &sigdef) == 0 &&
+        sigismember(&sigdef, SIGCHLD) == 1 &&
+        sigismember(&sigdef, SIGPIPE) == 1;
+    *pid = 123;
+    return hotkey_test_palette_spawn_status;
+}
+
+TEST_FUNC(hotkey_palette_action_spawns_self_without_a_shell,
+{
+    TEST_OVERRIDE(hotkey_palette_spawn, hotkey_test_palette_spawn);
+    TEST_OVERRIDE(hotkey_palette_is_running, hotkey_test_palette_is_running);
+    TEST_OVERRIDE(hotkey_palette_child_pid, 0);
+    TEST_OVERRIDE(hotkey_test_palette_spawn_valid, false);
+    TEST_OVERRIDE(hotkey_test_palette_spawn_status, 0);
+    TEST_OVERRIDE(hotkey_test_palette_spawn_count, 0U);
+    TEST_OVERRIDE(hotkey_test_palette_running, false);
+    struct hotkey_action action = { .type = HOTKEY_ACTION_OPEN_COMMAND_PALETTE };
+    TEST_CHECK(hotkey_action_execute_sequence(&action, 1), true);
+    TEST_CHECK(hotkey_test_palette_spawn_valid, true);
+    TEST_CHECK(hotkey_test_palette_spawn_count, 1U);
+    // Repeated invocations while the palette child is still alive must not spawn duplicates.
+    hotkey_test_palette_running = true;
+    TEST_CHECK(hotkey_action_execute_sequence(&action, 1), true);
+    TEST_CHECK(hotkey_test_palette_spawn_count, 1U);
+    hotkey_test_palette_running = false;
+    hotkey_test_palette_spawn_status = ENOENT;
+    TEST_CHECK(hotkey_action_execute_sequence(&action, 1), false);
+    TEST_CHECK(hotkey_test_palette_spawn_count, 2U);
+
+    // Real child-match guard rejects our own PID (ppid != getpid()) even with matching executable path.
+    char self_exec[PATH_MAX], self_resolved[PATH_MAX];
+    uint32_t self_size = sizeof(self_exec);
+    TEST_CHECK(_NSGetExecutablePath(self_exec, &self_size) == 0 && realpath(self_exec, self_resolved) != NULL, true);
+    TEST_CHECK(hotkey_palette_child_matches(getpid(), self_resolved, 0, 0), false);
+})
+
 TEST_FUNC(hotkey_yabai_command_executes_in_process_and_propagates_failure,
 {
     struct hotkey_action action = {.type = HOTKEY_ACTION_YABAI_COMMAND};

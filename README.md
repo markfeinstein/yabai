@@ -89,6 +89,7 @@ Export uses synthetic marks (`slot-42` for window 42), not app identities. Assig
 
 ### Navigate and rearrange windows
 
+- [Command palette](doc/command_palette.md): `yabai --palette` searches common actions, with an optional importable Alfred workflow.
 - [Keyboard hints](doc/window_picker.md): `yabai -m window --hints swap` selects a swap target by label.
 - [Focus boundaries](doc/native_hotkeys.md#directional-focus-and-boundaries): `yabai -m window --focus east --boundary display --on-boundary wrap` stays on one display.
 - [Workspace overview](doc/workspace_overview.md): `yabai -m space --overview` opens a live schematic without screenshots.

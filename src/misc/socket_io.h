@@ -65,6 +65,42 @@ static inline uint64_t socket_io_deadline_after_ms(uint32_t timeout_ms)
     return UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
 }
 
+static inline bool socket_io_connect_until(int fd, const char *socket_path, uint64_t deadline_ns)
+{
+    struct sockaddr_un address;
+    if (!socket_address_init(&address, socket_path)) return false;
+
+    for (;;) {
+        if (connect(fd, (struct sockaddr *) &address, sizeof(address)) == 0) return true;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            uint64_t now = socket_io_monotonic_ns();
+            if (!now || now >= deadline_ns) return false;
+            uint64_t remaining_ns = deadline_ns - now;
+            int pause_ms = remaining_ns < 5000000ULL ? (int) (remaining_ns / 1000000ULL + (remaining_ns % 1000000ULL != 0)) : 5;
+            (void) poll(NULL, 0, pause_ms);
+            continue;
+        }
+        if (errno == EINPROGRESS) {
+            for (;;) {
+                uint64_t now = socket_io_monotonic_ns();
+                if (!now || now >= deadline_ns) return false;
+                uint64_t remaining_ns = deadline_ns - now;
+                uint64_t remaining_ms = remaining_ns / 1000000ULL + (remaining_ns % 1000000ULL != 0);
+                int timeout_ms = remaining_ms > INT_MAX ? INT_MAX : (int) remaining_ms;
+                struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+                int poll_result = poll(&pfd, 1, timeout_ms);
+                if (poll_result < 0 && errno == EINTR) continue;
+                if (poll_result <= 0 || (pfd.revents & (POLLERR | POLLNVAL))) return false;
+                int sock_error = 0;
+                socklen_t sock_error_len = sizeof(sock_error);
+                return getsockopt(fd, SOL_SOCKET, SO_ERROR, &sock_error, &sock_error_len) == 0 && sock_error == 0;
+            }
+        }
+        return false;
+    }
+}
+
 static inline bool socket_io_write_all_until(int fd, const void *buffer, size_t length, uint64_t deadline_ns)
 {
     if (!length) return true;

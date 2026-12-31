@@ -181,6 +181,7 @@ static NSDictionary *hotkey_inspector_action(const struct hotkey_action *action)
     case HOTKEY_ACTION_CLOSE_OTHER_WINDOWS: return @{@"type": @"close_other_windows"};
     case HOTKEY_ACTION_CYCLE_SPACE_LAYOUT: return @{@"type": @"cycle_space_layout"};
     case HOTKEY_ACTION_RELOAD_CONFIGURATION: return @{@"type": @"reload_configuration"};
+    case HOTKEY_ACTION_OPEN_COMMAND_PALETTE: return @{@"type": @"open_command_palette"};
     case HOTKEY_ACTION_RESTART_SERVICE:
         return @{@"type": @"restart_service", @"label": @(action->data.restart_service.label)};
     case HOTKEY_ACTION_YABAI_COMMAND: {

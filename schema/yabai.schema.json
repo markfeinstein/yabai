@@ -489,7 +489,7 @@
           "properties": {
             "type": { "enum": [
               "toggle_floating", "toggle_zoom_fullscreen", "balance_space", "focus_recent_space",
-              "close_window", "close_other_windows", "cycle_space_layout", "reload_configuration"
+              "close_window", "close_other_windows", "cycle_space_layout", "reload_configuration", "open_command_palette"
             ] }
           }
         },

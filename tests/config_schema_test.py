@@ -218,7 +218,7 @@ class ConfigSchemaTest(unittest.TestCase):
         ]
         valid += [{"type": name} for name in ("toggle_floating", "toggle_zoom_fullscreen", "balance_space",
                                               "focus_recent_space", "close_window", "close_other_windows",
-                                              "cycle_space_layout", "reload_configuration")]
+                                              "cycle_space_layout", "reload_configuration", "open_command_palette")]
         valid += [{"type": name, "bundle_id": "com.example.Mail"} for name in
                   ("focus_or_launch", "focus_or_hide", "cycle", "summon", "new_window")]
         source = (ROOT / "src/hotkey_config.m").read_text()

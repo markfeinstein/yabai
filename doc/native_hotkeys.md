@@ -224,6 +224,7 @@ Supported primitives and workflows are:
 | `close_other_windows` | — | Close every other non-minimized window on the current Space, continuing after failures. |
 | `cycle_space_layout` | — | BSP → stack → horizontal accordion → vertical accordion → BSP. |
 | `reload_configuration` | — | Run the native transactional reload. |
+| `open_command_palette` | — | Open the command palette as a separate native client. Set `repeat: false` on the binding. |
 | `restart_service` | `label` | Spawn `/bin/launchctl kickstart -k gui/UID/LABEL`; launchd owns replacement. |
 | `yabai_command` | `arguments` | Execute any ordinary yabai message in process, without a client subprocess; arguments start with the domain. |
 | `synthesize_key` | key/keycode and modifiers | Post a tagged synthetic chord to the active GUI session. |
