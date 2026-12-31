@@ -1,14 +1,12 @@
-name: Recover unassigned release runners
+name: Recover unassigned artifact pin runners
 
 on:
   workflow_run:
-    workflows: [signed-release, pin-home-manager-artifact]
+    workflows: [pin-home-manager-artifact]
     types: [completed]
 
 permissions: {}
 
-# A cancelled job can leave an entire run red even if a sibling succeeds.
-# Rerun that job and its dependents instead, preserving upstream artifacts.
 concurrency:
   group: runner-recovery-${{ github.event.workflow_run.id }}
   cancel-in-progress: false
@@ -18,8 +16,8 @@ jobs:
     if: >-
       ${{ github.event.workflow_run.conclusion == 'failure' &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
-          (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-          github.event.workflow_run.run_attempt <= 2 }}
+          github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -38,47 +36,21 @@ jobs:
         run: |
           set -euo pipefail
           skip() { echo "No automatic retry: $1"; exit 0; }
-          case "$WORKFLOW" in
-            .github/workflows/release.yml)
-              [[ "$SOURCE_REF" =~ ^(nightly-[0-9]{8}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || skip 'not a release tag'
-              ;;
-            .github/workflows/pin-artifact.yml)
-              [[ "$SOURCE_REF" == "$DEFAULT_BRANCH" ]] || skip 'pin not on default branch'
-              ;;
-            *) skip 'unexpected workflow' ;;
-          esac
+          [[ "$WORKFLOW" == .github/workflows/pin-artifact.yml ]] || skip 'unexpected workflow'
+          [[ "$SOURCE_REF" == "$DEFAULT_BRANCH" ]] || skip 'pin not on default branch'
+          [[ "$ATTEMPT" == 1 ]] || skip 'attempt limit reached'
 
           run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
-          case "$ATTEMPT" in
-            1) label=xcode-27 ;;
-            2) label=macos-26 ;;
-            *) skip 'attempt limit reached' ;;
-          esac
           jobs=$(gh api "$run/attempts/$ATTEMPT/jobs?per_page=100")
-          job=$(jq -c --arg label "$label" '
+          job=$(jq -c '
             [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
             | select(length == 1) | first
             | select(.status == "completed" and .conclusion == "cancelled" and
-                     .labels == [$label] and .runner_id == 0 and .runner_name == "" and .steps == [])
+                     .labels == ["xcode-27"] and .runner_id == 0 and .runner_name == "" and .steps == [])
           ' <<<"$jobs")
           [[ -n "$job" ]] || skip 'no unique unassigned job'
           name=$(jq -er .name <<<"$job")
-          if [[ "$WORKFLOW" == .github/workflows/release.yml ]]; then
-            # Excludes older tag workflows that already have their own retry jobs.
-            jq -e 'any(.jobs[]; .name == "Build unsigned application")' <<<"$jobs" >/dev/null || skip 'legacy release'
-            case "$name" in
-              'Build unsigned application') [[ "$ATTEMPT" == 1 ]] || skip 'build already retried' ;;
-              'Sign, notarize, and publish application')
-                if [[ "$ATTEMPT" == 2 ]]; then
-                  first=$(gh api "$run/attempts/1/jobs?per_page=100")
-                  jq -e 'any(.jobs[]; .name == "Build unsigned application" and .conclusion == "cancelled")' \
-                    <<<"$first" >/dev/null || skip 'signing already retried'
-                fi ;;
-              *) skip 'not a release stage' ;;
-            esac
-          else
-            [[ "$ATTEMPT" == 1 && "$name" =~ ^Pin\ (nightly-[0-9]{8}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || skip 'not an initial pin'
-          fi
+          [[ "$name" =~ ^Pin\ (nightly-[0-9]{8}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || skip 'not a pin job'
 
           job_id=$(jq -er '.id | numbers' <<<"$job")
           check_id=$(jq -er '.check_run_url | capture("/check-runs/(?<id>[0-9]+)$").id' <<<"$job")

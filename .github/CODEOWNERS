@@ -1,5 +1,6 @@
 # Release signing changes require explicit review by the certificate owner.
-/.github/workflows/release.yml @markfeinstein
+/scripts/release-local @markfeinstein
+/assets/yabai.entitlements @markfeinstein
 /.github/workflows/runner-recovery.yml @markfeinstein
 /.github/workflows/pin-artifact.yml @markfeinstein
 /assets/Info.plist @markfeinstein
