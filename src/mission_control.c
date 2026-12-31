@@ -1076,7 +1076,15 @@ static void mission_control_finish_exit(uint64_t generation)
 #endif
         mission_control_set_menu_alpha(alpha);
     }
-    if (mode == MISSION_CONTROL_MODE_SHOW || mode == MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS) mission_control_correct();
+    if (mode == MISSION_CONTROL_MODE_SHOW || mode == MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS) {
+        mission_control_correct();
+    } else {
+        struct view *active = space_manager_lookup_view(&g_space_manager, g_space_manager.current_space_id);
+        if (active && view_is_dirty(active)) {
+            view_update(active);
+            view_flush_direct(active);
+        }
+    }
     window_manager_refresh_active_window_highlight(&g_window_manager);
     mission_control_emit_signal(SIGNAL_MISSION_CONTROL_EXIT, (void *) (uintptr_t) mode);
     mission_control_mark_menu_dirty();

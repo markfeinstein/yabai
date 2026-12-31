@@ -145,6 +145,333 @@ static bool message_test_layout_init(struct message_test_layout *test)
     return true;
 }
 
+static uint32_t message_test_pan_display_count;
+static uint32_t message_test_pan_raised;
+static unsigned message_test_pan_flushes;
+
+static CGError message_test_pan_displays(uint32_t capacity, CGDirectDisplayID *displays, uint32_t *count)
+{
+    (void) capacity; (void) displays;
+    *count = message_test_pan_display_count;
+    return kCGErrorSuccess;
+}
+
+static void message_test_pan_focus(ProcessSerialNumber *psn, uint32_t wid, AXUIElementRef ref)
+{
+    (void) psn; (void) ref;
+    message_test_pan_raised = wid;
+}
+
+static void message_test_pan_count_flush(struct window_node *node, void *ctx)
+{
+    (void) node; (void) ctx;
+    ++message_test_pan_flushes;
+}
+
+TEST_FUNC(message_scroll_snap_previews_cancels_and_focuses_on_release,
+{
+    struct message_test_layout test = {0};
+    bool ready = message_test_layout_init(&test);
+    TEST_CHECK(ready, true);
+    if (!ready) {
+        message_test_layout_destroy(&test);
+        return false;
+    }
+    TEST_OVERRIDE(strip_wheel_mode, STRIP_WHEEL_OFF);
+    TEST_OVERRIDE(strip_pan_focus_window, message_test_pan_focus);
+    TEST_OVERRIDE(g_window_manager.focused_window_id, test.windows[0].id);
+    TEST_OVERRIDE(g_space_manager.current_space_id, test.view.sid);
+    TEST_OVERRIDE(g_mouse_state.window, NULL);
+    TEST_OVERRIDE(g_mouse_state.native_resize.window_id, 0U);
+    TEST_OVERRIDE(message_test_pan_display_count, 1U);
+    TEST_OVERRIDE(message_test_pan_raised, 0U);
+    display_manager_test_set_active_display_list_fn(message_test_pan_displays);
+
+    char snap[] = "--scroll\0wheel\0snap\0";
+    char invalid[] = "--scroll\0wheel\0invalid\0";
+    char step[] = "--scroll\0wheel\0on\0";
+    char off[] = "--scroll\0wheel\0off\0";
+    TEST_CHECK(message_test_layout_history_response(snap, NULL), true);
+    TEST_CHECK(strip_wheel_mode, STRIP_WHEEL_SNAP);
+    TEST_CHECK(message_test_layout_history_response(invalid, "wheel on|snap|off"), true);
+    TEST_CHECK(strip_wheel_mode, STRIP_WHEEL_SNAP);
+
+    struct window_node *root = test.view.root;
+    layout_history_release_tree(root->left);
+    layout_history_release_tree(root->right);
+    *root = (struct window_node) { .window_count = 3,
+        .window_list = {test.windows[0].id, test.windows[1].id, test.windows[2].id},
+        .window_order = {test.windows[0].id, test.windows[1].id, test.windows[2].id},
+    };
+    test.view.layout = VIEW_SCROLLING;
+    test.view.strip.default_width = 50;
+    test.view.strip.mode = STRIP_REVEAL;
+    view_update(&test.view);
+    TEST_CHECK(root->window_area[1].x, 400.0f);
+
+    message_test_pan_display_count = 2;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, false);
+    message_test_pan_display_count = 1;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    TEST_CHECK(root->window_area[1].x, 158.0f);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+    TEST_CHECK(message_test_pan_raised, 0U);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseCancelled);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(root->window_area[1].x, 400.0f);
+    TEST_CHECK(message_test_pan_raised, 0U);
+
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseChanged);
+    TEST_CHECK(message_test_pan_raised, 0U);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[1].id);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+    g_window_manager.focused_window_id = test.windows[1].id;
+    strip_pan_focus_changed(&test.view, test.windows[1].id);
+    view_update(&test.view);
+    TEST_CHECK(test.view.strip_offset, 250.0);
+    TEST_CHECK(test.view.strip_panning, false);
+
+    // Panning to either end in reveal mode must stay clamped to [0, total - span].
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -9999, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[2].id);
+    g_window_manager.focused_window_id = test.windows[2].id;
+    strip_pan_focus_changed(&test.view, test.windows[2].id);
+    view_update(&test.view);
+    TEST_CHECK(test.view.strip_offset, 416.0);
+    TEST_CHECK(root->window_area[1].x, 0.0f);
+    TEST_CHECK(root->window_area[2].x, 400.0f);
+
+    g_window_manager.focused_window_id = test.windows[1].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) 9999, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[0].id);
+    g_window_manager.focused_window_id = test.windows[0].id;
+    strip_pan_focus_changed(&test.view, test.windows[0].id);
+    view_update(&test.view);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+    TEST_CHECK(root->window_area[0].x, 0.0f);
+    TEST_CHECK(root->window_area[1].x, 400.0f);
+
+    // Connecting a second display mid-pan cancels and restores canonical frames.
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    message_test_pan_display_count = 2;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -10, kCGScrollPhaseChanged);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(root->window_area[1].x, 400.0f);
+    message_test_pan_display_count = 1;
+
+    // A committed pan awaiting async focus must not snap back on MOUSE_DOWN or a chained swipe.
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    message_test_pan_raised = 0;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[1].id);
+    TEST_CHECK(test.view.strip_panning, true);
+    TEST_CHECK(root->window_area[1].x, 158.0f);
+    // Clicking the snapped window before AXFocusedWindowChanged arrives must keep its frames.
+    CGEventRef click = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(10, 10), kCGMouseButtonLeft);
+    TEST_CHECK(click != NULL, true);
+    if (click) event_loop_dispatch_event((struct event) { .type = MOUSE_DOWN, .context = click, .param1 = MOUSE_MODE_NONE });
+    TEST_CHECK(test.view.strip_panning, true);
+    TEST_CHECK(root->window_area[1].x, 158.0f);
+    // Starting a second swipe before focus arrives chains from target without mutating committed view state.
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+    TEST_CHECK(strip_pan.base_offset, 250.0);
+    // Late focus notification for the chained origin keeps the second pan alive.
+    g_window_manager.focused_window_id = test.windows[1].id;
+    TEST_CHECK(strip_pan_focus_changed(&test.view, test.windows[1].id), STRIP_PAN_FOCUS_KEEP_PAN);
+    TEST_CHECK(test.view.strip_panning, true);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[2].id);
+    g_window_manager.focused_window_id = test.windows[2].id;
+    TEST_CHECK(strip_pan_focus_changed(&test.view, test.windows[2].id), STRIP_PAN_FOCUS_COMMIT_DIRECT);
+    view_update(&test.view);
+    TEST_CHECK(test.view.strip_offset, 416.0);
+    TEST_CHECK(test.view.strip_panning, false);
+
+    // Rapid reverse flick (W0 -> W1, then W1 -> W0 before W1 focus arrives) commits immediately without hanging.
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    message_test_pan_raised = 0;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[1].id);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) 250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(message_test_pan_raised, test.windows[0].id);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(strip_pan.sid, 0ULL);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+
+    // Cancelled chained swipe restores the uncommitted pre-gesture viewport instead of mutating strip_offset.
+    test.view.strip.mode = STRIP_OVERFLOW;
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -20, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseCancelled);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(test.view.strip_offset, 0.0);
+    TEST_CHECK(test.view.strip_focus, test.windows[0].id);
+    test.view.strip.mode = STRIP_REVEAL;
+
+    // 3-hop chain (W0 -> W1 -> W2) keeps Swipe 3 alive when delayed W1 focus arrives,
+    // and same-column release while origin_pending_focus snaps back to base_offset without drift.
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -250, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) 20, kCGScrollPhaseBegan);
+    TEST_CHECK(strip_pan_focus_changed(&test.view, test.windows[1].id), STRIP_PAN_FOCUS_KEEP_PAN);
+    TEST_CHECK(test.view.strip_panning, true);
+    double expected_base = strip_pan.base_offset;
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(strip_pan.snap_offset, expected_base);
+    strip_pan_cancel(false);
+
+    // Trailing WINDOW_MOVED/RESIZED frame correction must not arm while strip_panning is active,
+    // and MOUSE_MOVED must not trigger FFM while strip_pan is active.
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -120, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    managed_window_correction_update(&test.windows[0], &test.view, root, true, false);
+    TEST_CHECK(test.windows[0].frame_correction_pending, false);
+    TEST_CHECK(strip_pan_is_active(), true);
+    struct focus_follows_mouse_state saved_ffm = g_window_manager.ffm_state;
+    focus_follows_mouse_set_mode(&g_window_manager.ffm_state, FFM_AUTOFOCUS);
+    g_mouse_state.ffm_window_id = 0;
+    CGEventRef move_ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointMake(10, 10), kCGMouseButtonLeft);
+    if (move_ev) {
+        EVENT_HANDLER_MOUSE_MOVED((void *) CFRetain(move_ev), 0);
+        CFRelease(move_ev);
+    }
+    TEST_CHECK(g_mouse_state.ffm_window_id, 0U);
+    TEST_CHECK(test.view.strip_panning, true);
+    g_window_manager.ffm_state = saved_ffm;
+
+    // Switching frontmost app to an app with no tracked window cancels the active pan.
+    struct application empty_app = {0};
+    event_loop_application_front_commit_focus(&empty_app, 0);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(strip_pan.sid, 0ULL);
+    g_window_manager.focused_window_id = test.windows[0].id;
+
+    // 0-delta gesture must not emit redundant AX flushes on Ended.
+    struct view_test_platform_ops saved_ops = view_test_platform_ops;
+    message_test_pan_flushes = 0;
+    view_test_platform_ops.flush_windows = message_test_pan_count_flush;
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseEnded);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(message_test_pan_flushes, 0U);
+
+    // DISPLAY_ADDED mid-pan restores and flushes canonical frames on the original display.
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -120, kCGScrollPhaseBegan);
+    unsigned flushes_before_display_add = message_test_pan_flushes;
+    TEST_CHECK(flushes_before_display_add > 0U, true);
+    strip_pan_cancel(strip_pan_can_flush());
+    TEST_CHECK(message_test_pan_flushes, flushes_before_display_add + 1U);
+    TEST_CHECK(root->window_area[1].x, 400.0f);
+
+    // App Exposé / Show Desktop suppresses flush during MC, then flushes the dirty active view on exit.
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -120, kCGScrollPhaseBegan);
+    unsigned flushes_before_expose = message_test_pan_flushes;
+    mission_control_begin_session(MISSION_CONTROL_MODE_SHOW_FRONT_WINDOWS, 0, 0, false);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(message_test_pan_flushes, flushes_before_expose);
+    TEST_CHECK(view_is_dirty(&test.view), true);
+    mission_control_finish_exit(g_mission_control_session.generation);
+    TEST_CHECK(message_test_pan_flushes, flushes_before_expose + 1U);
+    TEST_CHECK(view_is_dirty(&test.view), false);
+
+    // event_loop_abort_native_resize (used by Golden Gate mission_control_begin_session) cancels strip_pan.
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -120, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    event_loop_abort_native_resize(true);
+    TEST_CHECK(test.view.strip_panning, false);
+
+    // Cancelled pan during a mouse drag and Mission Control entry must not flush AX frames.
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    message_test_pan_flushes = 0;
+    view_test_platform_ops.flush_windows = message_test_pan_count_flush;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -9999, kCGScrollPhaseBegan);
+    unsigned flushes_after_clamp = message_test_pan_flushes;
+    TEST_CHECK(flushes_after_clamp, 1U);
+    // Further deltas while clamped at the edge must not emit redundant flushes.
+    strip_pan.last_frame = 0;
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -50, kCGScrollPhaseChanged);
+    TEST_CHECK(message_test_pan_flushes, flushes_after_clamp);
+    g_mouse_state.window = &test.windows[0];
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseCancelled);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(message_test_pan_flushes, flushes_after_clamp);
+    g_mouse_state.window = NULL;
+
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -120, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    unsigned flushes_before_mc = message_test_pan_flushes;
+    event_loop_dispatch_event((struct event) { .type = MISSION_CONTROL_ENTER });
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(message_test_pan_flushes, flushes_before_mc);
+    mission_control_finish_exit(g_mission_control_session.generation);
+    view_test_platform_ops = saved_ops;
+
+    // STRIP_OVERFLOW preserves a centered end column across a cancelled snap pan.
+    test.view.strip.mode = STRIP_OVERFLOW;
+    g_window_manager.focused_window_id = test.windows[0].id;
+    test.view.strip_offset = 0.0;
+    view_update(&test.view);
+    g_window_manager.focused_window_id = test.windows[2].id;
+    view_update(&test.view);
+    double centered_offset = test.view.strip_offset;
+    TEST_CHECK(centered_offset > 416.0, true);
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) 40, kCGScrollPhaseBegan);
+    EVENT_HANDLER_STRIP_PAN(NULL, kCGScrollPhaseCancelled);
+    TEST_CHECK(test.view.strip_offset, centered_offset);
+    test.view.strip.mode = STRIP_REVEAL;
+
+    char query_wheel[] = "--scroll\0wheel\0";
+    EVENT_HANDLER_STRIP_PAN((void *) (intptr_t) -80, kCGScrollPhaseBegan);
+    TEST_CHECK(test.view.strip_panning, true);
+    TEST_CHECK(message_test_layout_history_response(query_wheel, "snap"), true);
+    TEST_CHECK(message_test_layout_history_response(step, NULL), true);
+    TEST_CHECK(test.view.strip_panning, false);
+    TEST_CHECK(strip_wheel_mode, STRIP_WHEEL_STEP);
+    TEST_CHECK(message_test_layout_history_response(query_wheel, "on"), true);
+    TEST_CHECK(message_test_layout_history_response(off, NULL), true);
+    TEST_CHECK(strip_wheel_mode, STRIP_WHEEL_OFF);
+    TEST_CHECK(message_test_layout_history_response(query_wheel, "off"), true);
+
+    strip_pan_cancel(false);
+    display_manager_test_set_active_display_list_fn(NULL);
+    message_test_layout_destroy(&test);
+});
+
 static enum layout_history_result message_test_layout_live_space(uint64_t sid, const char *uuid)
 {
     return sid && uuid[0] ? LAYOUT_HISTORY_OK : LAYOUT_HISTORY_UNAVAILABLE;

@@ -23,8 +23,22 @@ static void strip_command(FILE *rsp, uint64_t sid, char *message)
     }
     if (token_is_valid(get_token(&message))) goto invalid;
     if (token_equals(key,"wheel")) {
-        if (!token_equals(arg,"on") && !token_equals(arg,"off")) goto invalid;
-        __atomic_store_n(&strip_wheel_enabled, token_equals(arg,"on"), __ATOMIC_RELEASE);
+        if (!token_is_valid(arg)) {
+            enum strip_wheel_mode current = __atomic_load_n(&strip_wheel_mode, __ATOMIC_ACQUIRE);
+            fprintf(rsp, "%s\n", current == STRIP_WHEEL_SNAP ? "snap" : current == STRIP_WHEEL_STEP ? "on" : "off");
+            return;
+        }
+        enum strip_wheel_mode mode;
+        if (token_equals(arg,"on")) mode = STRIP_WHEEL_STEP;
+        else if (token_equals(arg,"off")) mode = STRIP_WHEEL_OFF;
+        else if (token_equals(arg,"snap")) mode = STRIP_WHEEL_SNAP;
+        else goto invalid;
+        __atomic_store_n(&strip_wheel_mode, mode, __ATOMIC_RELEASE);
+        if (mode != STRIP_WHEEL_SNAP) strip_pan_cancel(strip_pan_can_flush());
+        return;
+    }
+    if (!sid) {
+        daemon_fail(rsp,"could not locate the space to act on!\n");
         return;
     }
     struct view *view = space_manager_lookup_view(&g_space_manager,sid);
@@ -61,5 +75,5 @@ static void strip_command(FILE *rsp, uint64_t sid, char *message)
     layout_history_record(&g_window_manager,view,&before);
     return;
 invalid:
-    daemon_fail(rsp,"expected --scroll center never|always|on_overflow, width PERCENT, default PERCENT, cycle, fit, app BUNDLE PERCENT or wheel on|off.\n");
+    daemon_fail(rsp,"expected --scroll center never|always|on_overflow, width PERCENT, default PERCENT, cycle, fit, app BUNDLE PERCENT or wheel on|snap|off.\n");
 }

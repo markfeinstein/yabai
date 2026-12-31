@@ -371,7 +371,7 @@ static bool managed_window_correction_drag_active(const struct window *window)
 static void managed_window_correction_update(struct window *window, struct view *view,
                                              struct window_node *node, bool differs, bool native_owned)
 {
-    if (!node || native_owned) {
+    if (!node || native_owned || (view && view->strip_panning)) {
         managed_window_correction_clear(window);
         return;
     }
@@ -458,7 +458,7 @@ static void managed_window_correction_retry_window(struct window *window, bool h
 
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
-    if (!node) {
+    if (!node || view->strip_panning) {
         managed_window_correction_clear(window);
         return;
     }

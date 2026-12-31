@@ -129,4 +129,95 @@ TEST_FUNC(mocked_upstream_mouse_handler_normal_start_and_restart_ignore_cancelle
     TEST_CHECK(mouse_handler_test_enabled, false);
 })
 
+TEST_FUNC(mouse_handler_strip_pan_cancel_pending_survives_momentum_and_non_chord_scroll,
+{
+    TEST_OVERRIDE(strip_wheel_mode, STRIP_WHEEL_SNAP);
+    struct mouse_state mouse_state = {0};
+    struct mouse_handler_context context = {
+        .mouse_state = &mouse_state,
+        .strip_pan_claimed = true,
+        .strip_pan_tracking = true,
+        .strip_pan_cancel_pending = false,
+    };
+
+    // With g_event_loop stopped, event_loop_try_post returns false, simulating a full queue.
+    CGEventRef ended = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, -20);
+    CGEventRef momentum = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, -10);
+    CGEventRef plain_began = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, -10);
+    TEST_CHECK(ended != NULL && momentum != NULL && plain_began != NULL, true);
+    if (ended && momentum && plain_began) {
+        CGEventSetFlags(ended, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        CGEventSetIntegerValueField(ended, kCGScrollWheelEventScrollPhase, kCGScrollPhaseEnded);
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, ended, &context) == NULL, true);
+        TEST_CHECK(context.strip_pan_tracking, false);
+        TEST_CHECK(context.strip_pan_cancel_pending, true);
+
+        // Momentum and subsequent non-chord scrolls must not discard strip_pan_cancel_pending.
+        CGEventSetIntegerValueField(momentum, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseContinue);
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, momentum, &context) == NULL, true);
+        TEST_CHECK(context.strip_pan_cancel_pending, true);
+
+        CGEventSetFlags(plain_began, 0);
+        CGEventSetIntegerValueField(plain_began, kCGScrollWheelEventScrollPhase, kCGScrollPhaseBegan);
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, plain_began, &context) == plain_began, true);
+        TEST_CHECK(context.strip_pan_claimed, false);
+        TEST_CHECK(context.strip_pan_cancel_pending, true);
+    }
+    if (ended) CFRelease(ended);
+    if (momentum) CFRelease(momentum);
+    if (plain_began) CFRelease(plain_began);
+})
+
+TEST_FUNC(mouse_handler_strip_pan_handles_unphased_momentum_end_nonchord_and_tap_disabled,
+{
+    TEST_OVERRIDE(strip_wheel_mode, STRIP_WHEEL_SNAP);
+    struct mouse_state mouse_state = {0};
+    struct mouse_handler_context context = {
+        .mouse_state = &mouse_state,
+        .strip_pan_claimed = true,
+        .strip_pan_tracking = true,
+        .strip_pan_cancel_pending = false,
+    };
+
+    // An unphased mouse wheel event during an active pan passes through without
+    // clearing strip_pan_claimed or stranding the active trackpad gesture.
+    CGEventRef wheel = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -5, 0);
+    CGEventRef momentum_end = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, -2);
+    CGEventRef nonchord_may_begin = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, -2);
+    TEST_CHECK(wheel != NULL && momentum_end != NULL && nonchord_may_begin != NULL, true);
+    if (wheel && momentum_end && nonchord_may_begin) {
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, wheel, &context) == wheel, true);
+        TEST_CHECK(context.strip_pan_claimed, true);
+        TEST_CHECK(context.strip_pan_tracking, true);
+
+        // Non-chord MayBegin while still tracking cancels (setting cancel_pending on full queue).
+        CGEventSetFlags(nonchord_may_begin, 0);
+        CGEventSetIntegerValueField(nonchord_may_begin, kCGScrollWheelEventScrollPhase, kCGScrollPhaseMayBegin);
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, nonchord_may_begin, &context) == nonchord_may_begin, true);
+        TEST_CHECK(context.strip_pan_claimed, false);
+        TEST_CHECK(context.strip_pan_tracking, false);
+        TEST_CHECK(context.strip_pan_cancel_pending, true);
+
+        // kCGMomentumScrollPhaseEnd clears strip_pan_claimed once tracking is false.
+        context.strip_pan_claimed = true;
+        context.strip_pan_tracking = false;
+        context.strip_pan_cancel_pending = false;
+        CGEventSetIntegerValueField(momentum_end, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseEnd);
+        TEST_CHECK(mouse_handler(NULL, kCGEventScrollWheel, momentum_end, &context) == NULL, true);
+        TEST_CHECK(context.strip_pan_claimed, false);
+
+        // kCGEventTapDisabledByTimeout preserves strip_pan_cancel_pending if the queue is full.
+        context.strip_pan_claimed = true;
+        context.strip_pan_tracking = true;
+        context.strip_pan_cancel_pending = false;
+        (void) mouse_handler(NULL, kCGEventTapDisabledByTimeout, wheel, &context);
+        TEST_CHECK(context.strip_pan_claimed, false);
+        TEST_CHECK(context.strip_pan_tracking, false);
+        TEST_CHECK(context.strip_pan_cancel_pending, true);
+    }
+    if (wheel) CFRelease(wheel);
+    if (momentum_end) CFRelease(momentum_end);
+    if (nonchord_may_begin) CFRelease(nonchord_may_begin);
+})
+
 #undef MOUSE_HANDLER_TEST_SETUP

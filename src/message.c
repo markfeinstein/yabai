@@ -1574,7 +1574,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
         command = acting_selector.token;
     }
 
-    if (!acting_sid) {
+    if (!acting_sid && !token_equals(command, "--scroll")) {
         daemon_fail(rsp, "could not locate the space to act on!\n");
         return;
     }

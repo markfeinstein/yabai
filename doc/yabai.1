@@ -1973,7 +1973,7 @@ Open the CLI schematic Space picker. Click a window or Space to focus, Shift\-cl
 .sp
 \fB\-\-scroll\fP \fI<setting>\fP [\fI<value>\fP]
 .RS 4
-On a scrolling Space use \f(CRcenter never|always|on_overflow\fP, \f(CRdefault PERCENT\fP, \f(CRwidth PERCENT\fP, \f(CRcycle\fP or \f(CRfit\fP. Overflow windows overlap at the display edges. The top\-level JSONC \f(CRscrolling\fP object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime \f(CRapp BUNDLE PERCENT\fP sets a daemon\-wide app default. Opt\-in \f(CRwheel on\fP reserves Control\-Option scrolling globally; \f(CRwheel off\fP releases it.
+On a scrolling Space use \f(CRcenter never|always|on_overflow\fP, \f(CRdefault PERCENT\fP, \f(CRwidth PERCENT\fP, \f(CRcycle\fP or \f(CRfit\fP. Overflow windows overlap at the display edges. The top\-level JSONC \f(CRscrolling\fP object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime \f(CRapp BUNDLE PERCENT\fP sets a daemon\-wide app default. Opt\-in \f(CRwheel on\fP reserves Control\-Option scrolling globally to step focus. \f(CRwheel snap\fP reserves Control\-Option trackpad scrolling to pan horizontally and focus the nearest column on release; panning requires one active display. \f(CRwheel off\fP releases the chord.
 .RE
 .sp
 \fB\-\-save\-template\fP \fI<name>\fP [\-\-titles]

@@ -267,6 +267,7 @@ struct view
     struct strip_settings strip;
     double strip_offset;
     uint32_t strip_focus;
+    bool strip_panning;
     int single_window_max_width;
     int single_window_min_width;
     float single_window_width_ratio;
@@ -347,6 +348,9 @@ enum view_type view_layout_for_name(const char *text, size_t length);
 bool view_track_weights_parse(const char *text, size_t length, struct view_track_weights *out);
 bool view_track_settings_equal(const struct view_track_settings *a, const struct view_track_settings *b);
 int view_track_count(const struct view *view);
+void view_strip_track_geometry(struct view *view, int count, double *start, double *widths);
+void view_strip_set_frames(struct view *view, int count, const double *start, const double *widths);
+enum strip_mode view_strip_center_mode(const struct view *view);
 int view_track_index(const struct view *view, uint32_t wid);
 int view_track_stack_start(const struct view *view, int window_index);
 uint32_t view_track_top_window(const struct view *view, int track);

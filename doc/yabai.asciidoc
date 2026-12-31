@@ -955,7 +955,7 @@ COMMAND
     Open the CLI schematic Space picker. Click a window or Space to focus, Shift-click to swap or move, Option-click a window to warp, or press Escape to cancel. Policy and optional Preview print reports in the terminal.
 
 *--scroll* '<setting>' ['<value>']::
-    On a scrolling Space use `center never|always|on_overflow`, `default PERCENT`, `width PERCENT`, `cycle` or `fit`. Overflow windows overlap at the display edges. The top-level JSONC `scrolling` object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime `app BUNDLE PERCENT` sets a daemon-wide app default. Opt-in `wheel on` reserves Control-Option scrolling globally; `wheel off` releases it.
+    On a scrolling Space use `center never|always|on_overflow`, `default PERCENT`, `width PERCENT`, `cycle` or `fit`. Overflow windows overlap at the display edges. The top-level JSONC `scrolling` object sets center, default_width and widths (1–16 cycle presets) as fractions from 0.01 to 1 for widths, rounded to percentages. Runtime `app BUNDLE PERCENT` sets a daemon-wide app default. Opt-in `wheel on` reserves Control-Option scrolling globally to step focus. `wheel snap` reserves Control-Option trackpad scrolling to pan horizontally and focus the nearest column on release; panning requires one active display. `wheel off` releases the chord.
 
 *--save-template* '<name>' [--titles]::
     Save the current layout and selectors. Titles are opt-in.

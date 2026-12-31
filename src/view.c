@@ -2248,6 +2248,29 @@ static uint32_t view_track_weight(const struct view_track_weights *weights, int 
     return weights->values[index] ? weights->values[index] : 1;
 }
 
+void view_strip_track_geometry(struct view *view, int count, double *start, double *widths)
+{
+    for (int i = 0; i < count; ++i) widths[i] = view->root->window_area[i].w;
+    strip_track_starts(count, fmax(0, window_node_get_gap(view)), widths, start);
+}
+
+void view_strip_set_frames(struct view *view, int count, const double *start, const double *widths)
+{
+    struct window_node *root = view->root;
+    for (int i = 0; i < root->window_count; ++i) {
+        int slot = i < count ? i : count-1;
+        root->window_area[i] = root->area;
+        root->window_area[i].x += (float) start[slot];
+        root->window_area[i].w = (float) widths[slot];
+    }
+}
+
+enum strip_mode view_strip_center_mode(const struct view *view)
+{
+    const struct declarative_config_model *model = declarative_installed_model();
+    return view->strip.mode ?: (model ? model->scrolling.mode : STRIP_INHERIT);
+}
+
 static void view_update_tracks(struct view *view)
 {
     struct window_node *root = view->root;
@@ -2276,15 +2299,10 @@ static void view_update_tracks(struct view *view)
             }
             if (!pct[i]) pct[i] = view->strip.default_width ?: defaults.width;
         }
-        view->strip_offset = strip_project(count,focus,previous,view->strip.mode ?: defaults.mode,root->area.w,
+        view->strip_offset = strip_project(count,focus,previous,view_strip_center_mode(view),root->area.w,
             fmax(0,window_node_get_gap(view)),view->strip_offset,pct,start,widths);
         view->strip_focus = root->window_list[focus];
-        for (int i = 0; i < root->window_count; ++i) {
-            int slot = i < count ? i : count-1;
-            root->window_area[i] = root->area;
-            root->window_area[i].x += (float)start[slot];
-            root->window_area[i].w = (float)widths[slot];
-        }
+        view_strip_set_frames(view, count, start, widths);
         return;
     }
 
@@ -2333,6 +2351,7 @@ static void view_update_tracks(struct view *view)
 
 void view_update(struct view *view)
 {
+    view->strip_panning = false;
     drop_overlay_invalidate(view);
 #ifdef TESTS
     if (view_test_platform_ops.update_windows) {

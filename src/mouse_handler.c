@@ -48,6 +48,9 @@ struct mouse_handler_context
     bool direct_space_switch_available;
     bool direct_swipe_tracking;
     bool direct_swipe_fired;
+    bool strip_pan_claimed;
+    bool strip_pan_tracking;
+    bool strip_pan_cancel_pending;
 };
 
 static bool mouse_handler_post_direct_space_swipe(int direction)
@@ -127,6 +130,13 @@ static MOUSE_HANDLER(mouse_handler)
     case kCGEventTapDisabledByTimeout:
     case kCGEventTapDisabledByUserInput: {
         event_loop_post(&g_event_loop, NATIVE_RESIZE_CANCEL, NULL, 0);
+        bool cancel_pending = false;
+        if (handler_context->strip_pan_tracking || handler_context->strip_pan_cancel_pending) {
+            cancel_pending = !event_loop_try_post(&g_event_loop, STRIP_PAN_CANCEL, NULL, 0);
+        }
+        handler_context->strip_pan_claimed = false;
+        handler_context->strip_pan_tracking = false;
+        handler_context->strip_pan_cancel_pending = cancel_pending;
         handler_context->direct_swipe_tracking = false;
         handler_context->direct_swipe_fired = false;
         __atomic_store_n(&__pending_gesture, false, __ATOMIC_RELEASE);
@@ -173,14 +183,68 @@ static MOUSE_HANDLER(mouse_handler)
         event_loop_post(&g_event_loop, MOUSE_DRAGGED, (void *) CFRetain(event), button);
     } break;
     case kCGEventScrollWheel: {
-        if (!__atomic_load_n(&strip_wheel_enabled, __ATOMIC_ACQUIRE) ||
-            mouse_mod_from_cgflags(CGEventGetFlags(event)) != (MOUSE_MOD_CTRL | MOUSE_MOD_ALT)) return event;
+        enum strip_wheel_mode mode = __atomic_load_n(&strip_wheel_mode, __ATOMIC_ACQUIRE);
+        bool chord = mouse_mod_from_cgflags(CGEventGetFlags(event)) == (MOUSE_MOD_CTRL | MOUSE_MOD_ALT);
+        int64_t momentum = CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase);
+        if (mode == STRIP_WHEEL_SNAP) {
+            if (handler_context->strip_pan_cancel_pending &&
+                event_loop_try_post(&g_event_loop, STRIP_PAN_CANCEL, NULL, 0)) {
+                handler_context->strip_pan_cancel_pending = false;
+            }
+            if (momentum) {
+                bool claimed = handler_context->strip_pan_claimed;
+                if (momentum == kCGMomentumScrollPhaseEnd && !handler_context->strip_pan_tracking) {
+                    handler_context->strip_pan_claimed = false;
+                }
+                return claimed ? NULL : event;
+            }
+            int phase = (int) CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase);
+            if (!phase) {
+                // Leave an in-progress trackpad pan intact if an unphased wheel
+                // event arrives concurrently; otherwise pass through normally.
+                if (!handler_context->strip_pan_tracking) handler_context->strip_pan_claimed = false;
+                return event;
+            }
+            if (phase == kCGScrollPhaseMayBegin || phase == kCGScrollPhaseBegan) {
+                if (handler_context->strip_pan_tracking && !chord) {
+                    handler_context->strip_pan_tracking = false;
+                    if (!event_loop_try_post(&g_event_loop, STRIP_PAN_CANCEL, NULL, 0)) {
+                        handler_context->strip_pan_cancel_pending = true;
+                    }
+                }
+                handler_context->strip_pan_claimed = chord;
+                if (phase == kCGScrollPhaseBegan) handler_context->strip_pan_tracking = chord;
+            }
+            if (!handler_context->strip_pan_claimed) return event;
+            if (handler_context->strip_pan_cancel_pending) {
+                handler_context->strip_pan_tracking = false;
+                return NULL;
+            }
+            if (handler_context->strip_pan_tracking && phase != kCGScrollPhaseMayBegin) {
+                int64_t delta = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2);
+                int64_t vertical = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1);
+                if (llabs(vertical) > llabs(delta)) delta = 0;
+                if (!event_loop_try_post(&g_event_loop, STRIP_PAN, (void *) (intptr_t) delta, phase)) {
+                    handler_context->strip_pan_tracking = false;
+                    if (phase != kCGScrollPhaseBegan &&
+                        !event_loop_try_post(&g_event_loop, STRIP_PAN_CANCEL, NULL, 0)) {
+                        handler_context->strip_pan_cancel_pending = true;
+                    }
+                }
+                if (phase == kCGScrollPhaseEnded || phase == kCGScrollPhaseCancelled)
+                    handler_context->strip_pan_tracking = false;
+            }
+            return NULL;
+        }
+        handler_context->strip_pan_claimed = false;
+        handler_context->strip_pan_tracking = false;
+        handler_context->strip_pan_cancel_pending = false;
+        if (mode != STRIP_WHEEL_STEP || !chord) return event;
         static uint64_t last_step;
         uint64_t now = CGEventGetTimestamp(event);
         int64_t delta = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2);
         if (!delta) delta = CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1);
-        if (delta && now - last_step >= 200000000 &&
-            !CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase)) {
+        if (delta && now - last_step >= 200000000 && !momentum) {
             if (!event_loop_try_post(&g_event_loop, STRIP_STEP, NULL, delta < 0 ? 1 : -1)) return event;
             last_step = now;
         }

@@ -17,6 +17,17 @@ volatile bool __pending_gesture;
 volatile uint64_t __last_gesture_time;
 volatile uint64_t __last_cmd_tab_time;
 static pthread_mutex_t g_process_manager_front_switch_lock = PTHREAD_MUTEX_INITIALIZER;
+enum strip_pan_focus_result {
+    STRIP_PAN_FOCUS_NONE = 0,
+    STRIP_PAN_FOCUS_KEEP_PAN = 1,
+    STRIP_PAN_FOCUS_COMMIT_DIRECT = 2,
+};
+
+static bool strip_pan_is_active(void);
+static bool strip_pan_is_active_target(uint32_t wid);
+static bool strip_pan_can_flush(void);
+static void strip_pan_cancel(bool flush);
+static enum strip_pan_focus_result strip_pan_focus_changed(struct view *view, uint32_t wid);
 
 static bool update_window_notifications_append(uint32_t **window_list, size_t *window_count, size_t *window_capacity, uint32_t wid)
 {
@@ -283,6 +294,7 @@ static void native_resize_abort(struct mouse_state *mouse_state, bool restore)
 // in-progress native resize) without otherwise depending on event-loop-private state.
 void event_loop_abort_native_resize(bool restore)
 {
+    strip_pan_cancel(false);
     native_move_clear(&g_mouse_state);
     mouse_drag_clear_feedback(&g_mouse_state);
     native_resize_abort(&g_mouse_state, restore);
@@ -1003,16 +1015,24 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     if (focus_changed && (view || window_reconcile_window_needs_schedule(window))) {
         window_reconcile_schedule(window);
     }
+    enum strip_pan_focus_result pan_focus = (focus_changed || strip_pan_is_active_target(window->id))
+        ? strip_pan_focus_changed(view, window->id)
+        : STRIP_PAN_FOCUS_NONE;
     if (focus_changed && previous_view && previous_view != view && view_layout_is_accordion(previous_view->layout)) {
         view_update(previous_view);
         view_flush(previous_view);
     }
     if (!view) return;
 
-    if (focus_changed && view->layout == VIEW_SCROLLING) {
+    if ((focus_changed || pan_focus == STRIP_PAN_FOCUS_COMMIT_DIRECT) && view->layout == VIEW_SCROLLING) {
         window_node_make_window_order_head(view->root, window->id);
-        view_update(view);
-        view_flush(view);
+        if (pan_focus == STRIP_PAN_FOCUS_COMMIT_DIRECT) {
+            view_update(view);
+            view_flush_direct(view);
+        } else if (pan_focus != STRIP_PAN_FOCUS_KEEP_PAN) {
+            view_update(view);
+            view_flush(view);
+        }
         return;
     }
     if (focus_changed && view_layout_is_accordion(view->layout)) {
@@ -1658,6 +1678,7 @@ static bool event_loop_try_adopt_focused_window(struct application *application,
 static void event_loop_application_front_commit_focus(struct application *application, uint32_t focused_window_id)
 {
     if (!focused_window_id) {
+        strip_pan_cancel(strip_pan_can_flush());
         struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
         if (focused_window) {
             window_manager_set_window_opacity(&g_window_manager, focused_window, g_window_manager.normal_window_opacity);
@@ -1675,6 +1696,7 @@ static void event_loop_application_front_commit_focus(struct application *applic
 
     struct window *window = window_manager_find_window(&g_window_manager, focused_window_id);
     if (!window) {
+        strip_pan_cancel(strip_pan_can_flush());
         struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
         if (focused_window) {
             window_manager_set_window_opacity(&g_window_manager, focused_window, g_window_manager.normal_window_opacity);
@@ -3783,6 +3805,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
     enum ffm_mode ffm_mode = window_manager_effective_ffm_mode(&g_window_manager);
     if (ffm_mode == FFM_DISABLED)    goto out;
     if (mission_control_is_active()) goto out;
+    if (strip_pan_is_active())       goto out;
     if (g_mouse_state.ffm_window_id)               goto out;
 
     if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) goto out;
@@ -3975,17 +3998,308 @@ static void event_loop_sync_complete(struct event_loop_sync *sync, bool result)
     pthread_mutex_unlock(&sync->mutex);
 }
 
-static bool strip_wheel_enabled;
+enum strip_wheel_mode { STRIP_WHEEL_OFF, STRIP_WHEEL_STEP, STRIP_WHEEL_SNAP };
+static enum strip_wheel_mode strip_wheel_mode;
+
 static EVENT_HANDLER(STRIP_STEP)
 {
     (void)context;
-    if (mission_control_is_active() || !__atomic_load_n(&strip_wheel_enabled, __ATOMIC_ACQUIRE)) return;
+    if (mission_control_is_active() || __atomic_load_n(&strip_wheel_mode, __ATOMIC_ACQUIRE) != STRIP_WHEEL_STEP) return;
     struct window *origin = window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
     struct view *view = origin ? window_manager_find_managed_window(&g_window_manager,origin) : NULL;
     if (!view || view->layout != VIEW_SCROLLING) return;
     struct window *next = window_manager_find_closest_managed_window_in_direction(&g_window_manager,origin,
         param1 > 0 ? DIR_EAST : DIR_WEST);
     if (next) window_manager_focus_window_with_raise(&next->application->psn,next->id,next->ref);
+}
+
+// Owned by the event loop. Keep the transient viewport separate from the
+// committed focus and offset so a cancelled gesture can restore both.
+#define STRIP_PAN_PENDING_FOCUS_CAP 8
+static struct {
+    uint64_t sid;
+    uintptr_t token;
+    uint64_t last_input, last_frame;
+    uint32_t origin, target;
+    uint32_t pending_focus[STRIP_PAN_PENDING_FOCUS_CAP];
+    int pending_focus_count;
+    double base_offset, travel, snap_offset, last_offset;
+    bool has_frame, flushed_preview, origin_pending_focus;
+} strip_pan;
+
+static bool strip_pan_is_active(void)
+{
+    return strip_pan.sid != 0;
+}
+
+static bool strip_pan_is_active_target(uint32_t wid)
+{
+    return strip_pan.sid != 0 && strip_pan.target == wid;
+}
+
+static void strip_pan_reset_state(void)
+{
+    strip_pan.sid = 0;
+    strip_pan.origin = 0;
+    strip_pan.target = 0;
+    strip_pan.pending_focus_count = 0;
+    strip_pan.base_offset = 0;
+    strip_pan.travel = 0;
+    strip_pan.snap_offset = 0;
+    strip_pan.last_offset = 0;
+    strip_pan.has_frame = false;
+    strip_pan.flushed_preview = false;
+    strip_pan.origin_pending_focus = false;
+}
+
+static void strip_pan_pending_push(uint32_t wid)
+{
+    if (!wid) return;
+    for (int i = 0; i < strip_pan.pending_focus_count; ++i) {
+        if (strip_pan.pending_focus[i] == wid) return;
+    }
+    if (strip_pan.pending_focus_count == STRIP_PAN_PENDING_FOCUS_CAP) {
+        memmove(strip_pan.pending_focus, strip_pan.pending_focus + 1,
+                (STRIP_PAN_PENDING_FOCUS_CAP - 1) * sizeof(strip_pan.pending_focus[0]));
+        --strip_pan.pending_focus_count;
+    }
+    strip_pan.pending_focus[strip_pan.pending_focus_count++] = wid;
+}
+
+static bool strip_pan_pending_consume(uint32_t wid)
+{
+    for (int i = 0; i < strip_pan.pending_focus_count; ++i) {
+        if (strip_pan.pending_focus[i] != wid) continue;
+        int tail = strip_pan.pending_focus_count - i - 1;
+        if (tail > 0) {
+            memmove(strip_pan.pending_focus + i, strip_pan.pending_focus + i + 1,
+                    (size_t) tail * sizeof(strip_pan.pending_focus[0]));
+        }
+        --strip_pan.pending_focus_count;
+        return true;
+    }
+    return false;
+}
+
+static bool strip_pan_can_flush(void)
+{
+    return !mission_control_is_active() && !g_mouse_state.window &&
+           !g_mouse_state.native_resize.window_id;
+}
+
+static void strip_pan_cancel(bool flush)
+{
+    if (!strip_pan.sid) return;
+    struct view *view = space_manager_lookup_view(&g_space_manager, strip_pan.sid);
+    bool was_flushed = strip_pan.flushed_preview;
+    strip_pan_reset_state();
+    if (!view || !view->strip_panning) return;
+    if (!was_flushed) {
+        view->strip_panning = false;
+        return;
+    }
+    view_update(view);
+    if (flush) view_flush_direct(view);
+}
+
+static enum strip_pan_focus_result strip_pan_focus_changed(struct view *view, uint32_t wid)
+{
+    if (!strip_pan.sid) return STRIP_PAN_FOCUS_NONE;
+    if (view && view->sid == strip_pan.sid && view->layout == VIEW_SCROLLING) {
+        if (view->strip_panning && strip_pan.target != wid && strip_pan_pending_consume(wid)) {
+            if (strip_pan.origin == wid) strip_pan.origin_pending_focus = false;
+            return STRIP_PAN_FOCUS_KEEP_PAN;
+        }
+        bool clean_commit = view->strip_panning && strip_pan.target == wid;
+        if (clean_commit) view->strip_offset = strip_pan.snap_offset;
+        strip_pan_reset_state();
+        if (clean_commit) {
+            __atomic_store_n(&__last_gesture_time, read_os_timer(), __ATOMIC_RELEASE);
+            return STRIP_PAN_FOCUS_COMMIT_DIRECT;
+        }
+        // Unexpected focus change on the same Space: normal handler reprojects and flushes.
+        return STRIP_PAN_FOCUS_NONE;
+    } else {
+        strip_pan_cancel(strip_pan_can_flush());
+        return STRIP_PAN_FOCUS_NONE;
+    }
+}
+
+static void strip_pan_schedule_timeout_token(uint64_t generation, uintptr_t token, uint64_t delay)
+{
+    if (!generation) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) delay), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (!event_loop_try_post_generation(&g_event_loop, generation, STRIP_PAN_CANCEL, (void *) token, 0) &&
+            event_loop_generation_snapshot(&g_event_loop) == generation) {
+            strip_pan_schedule_timeout_token(generation, token, 100 * NSEC_PER_MSEC);
+        }
+    });
+}
+
+static void strip_pan_schedule_timeout(uint64_t delay)
+{
+    strip_pan_schedule_timeout_token(event_loop_generation_snapshot(&g_event_loop), strip_pan.token, delay);
+}
+
+static EVENT_HANDLER(STRIP_PAN_CANCEL)
+{
+    (void) param1;
+    if (!strip_pan.sid) return;
+    if (context) {
+        if ((uintptr_t) context != strip_pan.token) return;
+        uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - strip_pan.last_input;
+        if (elapsed < NSEC_PER_SEC) {
+            strip_pan_schedule_timeout(NSEC_PER_SEC - elapsed);
+            return;
+        }
+    }
+    strip_pan_cancel(strip_pan_can_flush());
+}
+
+#ifdef TESTS
+static __typeof__(window_manager_focus_window_with_raise) *strip_pan_focus_window = window_manager_focus_window_with_raise;
+#else
+#define strip_pan_focus_window window_manager_focus_window_with_raise
+#endif
+
+static EVENT_HANDLER(STRIP_PAN)
+{
+    if (__atomic_load_n(&strip_wheel_mode, __ATOMIC_ACQUIRE) != STRIP_WHEEL_SNAP) return;
+    bool begin = param1 == kCGScrollPhaseBegan;
+    bool end = param1 == kCGScrollPhaseEnded;
+    if (!begin && !strip_pan.sid) return;
+    bool allow_flush = strip_pan_can_flush();
+    uint32_t chained_origin = (begin && strip_pan.sid && strip_pan.target) ? strip_pan.target : 0;
+    uint64_t chained_sid = chained_origin ? strip_pan.sid : 0;
+    double chained_offset = chained_origin ? strip_pan.snap_offset : 0;
+    bool chained_flushed = chained_origin ? strip_pan.flushed_preview : false;
+    if (param1 == kCGScrollPhaseCancelled || (begin && !chained_origin)) strip_pan_cancel(allow_flush);
+    if (param1 == kCGScrollPhaseCancelled) return;
+    if (!allow_flush || display_manager_active_display_count() != 1) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+
+    uint32_t focused_wid = g_window_manager.focused_window_id;
+    uint32_t wid = chained_origin ? chained_origin :
+                   (!begin && strip_pan.origin_pending_focus) ? strip_pan.origin : focused_wid;
+    struct window *window = window_manager_find_window(&g_window_manager, wid);
+    struct view *view = window ? window_manager_find_managed_window(&g_window_manager, window) : NULL;
+    if (chained_origin && (!view || view->sid != chained_sid || view->layout != VIEW_SCROLLING ||
+                           view_is_invalid(view) || view->sid != g_space_manager.current_space_id ||
+                           !view->strip_panning)) {
+        strip_pan_cancel(allow_flush);
+        chained_origin = 0;
+        chained_flushed = false;
+        wid = focused_wid;
+        window = window_manager_find_window(&g_window_manager, wid);
+        view = window ? window_manager_find_managed_window(&g_window_manager, window) : NULL;
+    }
+    if (!view || view->layout != VIEW_SCROLLING || view_is_invalid(view) ||
+        view->sid != g_space_manager.current_space_id) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+    if (!begin && (view->sid != strip_pan.sid || wid != strip_pan.origin ||
+                   !view->strip_panning || strip_pan.target)) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+
+    struct window_node *root = view->root;
+    if (!root) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+    int count = view_track_count(view);
+    int origin = view_track_index(view, wid);
+    double span = root->area.w;
+    if (count < 2 || origin < 0 || span <= 0 || !root->has_window_areas) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+    double start[NODE_MAX_WINDOW_COUNT], widths[NODE_MAX_WINDOW_COUNT];
+    view_strip_track_geometry(view, count, start, widths);
+    if (start[count-1] + widths[count-1] <= span) {
+        strip_pan_cancel(allow_flush);
+        return;
+    }
+
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    strip_pan.last_input = now;
+    if (begin) {
+        strip_pan.sid = view->sid;
+        if (!++strip_pan.token) ++strip_pan.token;
+        strip_pan.origin = wid;
+        strip_pan.target = 0;
+        if (chained_origin) {
+            strip_pan.base_offset = chained_offset;
+            strip_pan.origin_pending_focus = focused_wid != wid;
+            if (strip_pan.origin_pending_focus) strip_pan_pending_push(wid);
+            strip_pan.flushed_preview = chained_flushed;
+        } else {
+            strip_pan.pending_focus_count = 0;
+            strip_pan.base_offset = view->strip_offset;
+            strip_pan.origin_pending_focus = false;
+            strip_pan.flushed_preview = false;
+        }
+        strip_pan.travel = 0;
+        strip_pan.last_frame = 0;
+        strip_pan.last_offset = strip_pan.base_offset;
+        strip_pan.has_frame = true;
+        view->strip_panning = true;
+        strip_pan_schedule_timeout(NSEC_PER_SEC);
+    }
+
+    double before = strip_pan.travel;
+    double delta = -(double) (intptr_t) context;
+    int nearest = strip_pan_step(count, origin, start, widths, delta, &strip_pan.travel);
+    enum strip_mode mode = view_strip_center_mode(view);
+    double offset = strip_pan_offset(count, mode, span, strip_pan.base_offset, strip_pan.travel, start, widths);
+    struct window *target = NULL;
+    if (end) {
+        if (nearest != origin)
+            target = window_manager_find_window(&g_window_manager, view_track_top_window(view, nearest));
+        else if (strip_pan.origin_pending_focus)
+            target = window_manager_find_window(&g_window_manager, strip_pan.origin);
+        if (!target || !target->application || window_manager_find_managed_window(&g_window_manager, target) != view) {
+            strip_pan_cancel(allow_flush);
+            return;
+        }
+        double ref_offset = (nearest == origin && strip_pan.origin_pending_focus) ? strip_pan.base_offset : offset;
+        strip_pan.snap_offset = offset = strip_focus_offset(count, nearest, origin, mode,
+                                                            span, ref_offset, start, widths);
+        if (target->id == focused_wid) {
+            // Already focused (for example, a rapid reverse flick before the
+            // prior focus change arrived): commit directly without waiting for
+            // an AXFocusedWindowChanged notification that may never arrive.
+            view->strip_offset = strip_pan.snap_offset;
+            strip_pan_reset_state();
+            view_update(view);
+            view_flush_direct(view);
+            __atomic_store_n(&__last_gesture_time, read_os_timer(), __ATOMIC_RELEASE);
+            strip_pan_focus_window(&target->application->psn, target->id, target->ref);
+            return;
+        }
+        strip_pan.target = target->id;
+    } else if (before == strip_pan.travel || (strip_pan.has_frame && offset == strip_pan.last_offset) ||
+               now - strip_pan.last_frame < NSEC_PER_SEC / 60) {
+        // Input can arrive faster than AX can apply frames. Always account
+        // for every delta, but cap frame writes and skip no-op clamped frames.
+        return;
+    }
+
+    for (int i = 0; i < count; ++i) start[i] = strip_park_track(span, offset, start[i], widths[i]);
+    view_strip_set_frames(view, count, start, widths);
+    view_flush_direct(view);
+    strip_pan.last_offset = offset;
+    strip_pan.has_frame = true;
+    strip_pan.flushed_preview = true;
+    strip_pan.last_frame = now;
+    if (target) {
+        __atomic_store_n(&__last_gesture_time, read_os_timer(), __ATOMIC_RELEASE);
+        strip_pan_focus_window(&target->application->psn, target->id, target->ref);
+    }
 }
 
 static EVENT_HANDLER(WINDOW_DIM_OPACITY_RESUME)
@@ -4637,6 +4951,8 @@ static bool event_loop_event_preserves_space_topology(enum event_type type)
     case MOUSE_DRAGGED:
     case MOUSE_MOVED:
     case DROP_PREVIEW_TICK:
+    case STRIP_PAN:
+    case STRIP_PAN_CANCEL:
     case NATIVE_RESIZE_FINALIZE:
     case NATIVE_RESIZE_CANCEL:
     case MENU_BAR_REFRESH: {
@@ -4654,13 +4970,26 @@ static void event_loop_dispatch_event(struct event event)
         window_manager_invalidate_active_window_highlight_space(&g_window_manager);
     }
     switch (event.type) {
-    case SPACE_CHANGED:
     case DISPLAY_ADDED:
+        strip_pan_cancel(strip_pan_can_flush());
+        native_resize_abort(&g_mouse_state, true);
+        break;
+    case SPACE_CHANGED:
     case DISPLAY_REMOVED:
     case DISPLAY_MOVED:
     case DISPLAY_RESIZED:
     case DISPLAY_CHANGED:
+        strip_pan_cancel(false);
         native_resize_abort(&g_mouse_state, true);
+        break;
+    case MOUSE_DOWN:
+        if (!strip_pan.target) strip_pan_cancel(strip_pan_can_flush());
+        break;
+    case MISSION_CONTROL_ENTER:
+    case MISSION_CONTROL_SHOW_ALL_WINDOWS:
+    case MISSION_CONTROL_SHOW_FRONT_WINDOWS:
+    case MISSION_CONTROL_SHOW_DESKTOP:
+        strip_pan_cancel(false);
         break;
     default:
         break;
@@ -4712,6 +5041,8 @@ static bool event_loop_refresh_window_dim(struct window_manager *wm, struct even
     }
     case MOUSE_MOVED:
     case MOUSE_DRAGGED:
+    case STRIP_PAN:
+    case STRIP_PAN_CANCEL:
     case WINDOW_TITLE_CHANGED:
     case MENU_BAR_REFRESH:
     case WINDOW_DIM_OPACITY_RESUME:
@@ -4810,6 +5141,8 @@ static bool event_loop_event_affects_subscription_state(enum event_type type)
     case MOUSE_DOWN:
     case MOUSE_MOVED:
     case DROP_PREVIEW_TICK:
+    case STRIP_PAN:
+    case STRIP_PAN_CANCEL:
     case ACTIVE_WINDOW_HIGHLIGHT_REFRESH:
     case MANAGED_WINDOW_CORRECTION_HINT:
     case WINDOW_TITLE_CHANGED:
@@ -5346,6 +5679,7 @@ bool event_loop_perform_sync(struct event_loop *event_loop, event_loop_sync_call
 static bool event_loop_cancel_native_resize(void *context)
 {
     (void) context;
+    strip_pan_cancel(strip_pan_can_flush());
     native_resize_abort(&g_mouse_state, true);
     return true;
 }
