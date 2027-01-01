@@ -36,9 +36,13 @@ source_dir="$scratch/source"
 mountpoint=''
 artifacts=''
 cleanup() {
-    if [[ -n $mountpoint ]] && ! /usr/bin/hdiutil detach -quiet "$mountpoint"; then
-        printf 'Could not detach %s; leaving temporary files in %s\n' "$mountpoint" "$scratch" >&2
-        return
+    if [[ -n $mountpoint ]]; then
+        if ! /usr/bin/hdiutil detach -quiet "$mountpoint" 2>/dev/null; then
+            if /usr/bin/hdiutil info 2>/dev/null | grep -Fq "$mountpoint"; then
+                printf 'Could not detach %s; leaving temporary files in %s\n' "$mountpoint" "$scratch" >&2
+                return
+            fi
+        fi
     fi
     if [[ -n $artifacts ]]; then
         rm -rf -- "$source_dir" "$scratch/staging"
@@ -154,6 +158,7 @@ PY
 [[ $(gh api --hostname github.com "repos/$repo" --jq .permissions.push) == true ]] ||
     die "authenticate gh as a user with write access to $repo"
 require_unpublished
+require_legacy_workflows_disabled
 notes="$scratch/release-notes.md"
 # This API generates Markdown without saving a release or creating a tag.
 gh api --hostname github.com --method POST "repos/$repo/releases/generate-notes" \
@@ -165,7 +170,6 @@ printf 'Verified %s at %s on %s:%s (binary version %s).\n%s: %s\n' \
 printf '\nGitHub release notes:\n'
 cat "$notes"
 if $check; then exit 0; fi
-require_legacy_workflows_disabled
 
 identity=${YABAI_SIGNING_IDENTITY:-}
 profile=${YABAI_NOTARY_PROFILE:-yabai-release}
@@ -179,6 +183,9 @@ fi
 
 # Build before accessing the notary profile; don't run the executable after signing.
 (
+    umask 022
+    unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS MAKEFLAGS MACOSX_DEPLOYMENT_TARGET SDKROOT
+    unset CC ARCH CONFIG VERSION_FILE XCRUN PYTHON XXD
     cd "$source_dir"
     make test
     make release VERSION="$build_version" BUILD_PATH=./bin
@@ -194,10 +201,19 @@ artifacts="$scratch/output"
 app="$stage/Yabai.app"
 executable="$app/Contents/MacOS/yabai"
 info="$app/Contents/Info.plist"
-mkdir -p "$app/Contents/MacOS" "$artifacts/notarization"
+mkdir -m 0700 "$artifacts" "$artifacts/notarization"
+# Keep $scratch and $artifacts private (0700), but stage/sign/staple/package
+# Yabai.app under umask 022 so directories (0755) and signatures (0644) are
+# world-readable when installed into /Applications.
+umask 022
+mkdir -p "$app/Contents/MacOS"
 mv "$notes" "$artifacts/"
 install -m 0755 "$binary" "$executable"
 install -m 0644 "$source_dir/assets/Info.plist" "$info"
+[[ -f "$source_dir/assets/icon/yabai.icns" ]] || die 'missing application icon: assets/icon/yabai.icns'
+mkdir -p "$app/Contents/Resources"
+install -m 0644 "$source_dir/assets/icon/yabai.icns" "$app/Contents/Resources/yabai.icns"
+/usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string yabai' "$info"
 entitlements="$stage/yabai.entitlements"
 # Recheck after building and use the canonical allowlisted plist for signing.
 [[ $(/usr/bin/plutil -convert json -o - "$source_dir/assets/yabai.entitlements") == "$expected_entitlements" ]] ||
@@ -251,10 +267,12 @@ retry_stapler() {
     die "could not $action notarization ticket: $target"
 }
 
-/usr/bin/ditto -c -k --keepParent "$app" "$stage/notary-app.zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$stage/notary-app.zip"
 notarize app "$stage/notary-app.zip"
 retry_stapler staple "$app"
 retry_stapler validate "$app"
+[[ -z $(find "$app" -type d ! -perm -0555 -o -type f ! -perm -0444) ]] ||
+    die 'staged Yabai.app contains non-world-readable files or directories'
 /usr/bin/codesign --verify --deep --strict -R "=$app_requirement" "$app"
 /usr/sbin/spctl --assess --type execute --verbose "$app"
 
@@ -274,15 +292,15 @@ retry_stapler validate "$stage/$dmg"
 /usr/sbin/spctl --assess --type open --context context:primary-signature --verbose "$stage/$dmg"
 
 mkdir "$stage/mounted-dmg"
-/usr/bin/hdiutil attach -quiet -nobrowse -readonly -mountpoint "$stage/mounted-dmg" "$stage/$dmg"
-mountpoint="$stage/mounted-dmg"
+mountpoint=$(cd "$stage/mounted-dmg" && pwd -P)
+/usr/bin/hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mountpoint" "$stage/$dmg"
 [[ $(readlink "$mountpoint/Applications") == /Applications ]] || die 'unexpected Applications shortcut'
 /usr/bin/codesign --verify --deep --strict -R "=$app_requirement" "$mountpoint/Yabai.app"
 cmp "$executable" "$mountpoint/Yabai.app/Contents/MacOS/yabai"
 /usr/bin/hdiutil detach -quiet "$mountpoint"
 mountpoint=''
 
-/usr/bin/ditto -c -k --keepParent "$app" "$stage/$zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$stage/$zip"
 (
     cd "$stage"
     /usr/bin/shasum -a 256 "$zip" > "$zip.sha256"
@@ -324,8 +342,10 @@ prepare_tag_for_publication
     cd "$artifacts"
     /usr/bin/shasum -a 256 -c "$zip.sha256" "$dmg.sha256"
     # macOS's Bash 3 treats an empty array as unset with set -u.
-    gh release create "$tag" --repo "github.com/$repo" --verify-tag --title "$title" \
+    # Upload all assets into a draft first, then publish atomically.
+    gh release create "$tag" --repo "github.com/$repo" --verify-tag --draft --title "$title" \
         --notes-file release-notes.md ${release_flags[@]+"${release_flags[@]}"} \
         "$zip" "$zip.sha256" "$dmg" "$dmg.sha256"
+    gh release edit "$tag" --repo "github.com/$repo" --draft=false
 )
 printf 'To update the Home Manager pin:\n  gh workflow run pin-artifact.yml --repo %s --ref %s -f tag=%s\n' "$repo" "$branch" "$tag"

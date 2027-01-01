@@ -17,7 +17,8 @@ let
     # Unlike ditto (used to verify and pin the archive), unzip leaves AppleDouble
     # metadata as extra files. They are not signed resources in the app bundle.
     postFetch = ''
-      find "$out"/${lib.escapeShellArg appPath} -type f -name '._*' -delete
+      rm -rf "$out/__MACOSX"
+      find "$out" -type f -name '._*' -delete
     '';
   };
   signingRequirement =

@@ -230,7 +230,7 @@ programs.yabai.install.source = "nightly";
 
 After publication, the separate `pin-artifact.yml` workflow can verify the release checksum, Developer ID signature, stapled ticket, Gatekeeper assessment, and version metadata; calculate the normalized unpacked Nix hash; validate the module; and advance the matching metadata file on `main`. It rejects downgrades and immutable-tag metadata changes. Custom archives can still be selected explicitly with the `programs.yabai.install.release` or `programs.yabai.install.nightly` metadata options.
 
-Artifact hashes are mandatory: the module never follows an unpinned mutable download. Release and nightly packages require the Developer ID identity `com.markfeinstein.yabai` from Apple team `GYXXG6S7KM`; the executable and enclosing bundle are checked against that requirement before and after the archive is copied into the Nix store. The archive is not stripped, re-signed, or otherwise modified.
+Artifact hashes are mandatory: the module never follows an unpinned mutable download. Release and nightly packages require the Developer ID identity `com.markfeinstein.yabai` from Apple team `GYXXG6S7KM`; the executable and enclosing bundle are checked against that requirement before and after the archive is copied into the Nix store. Only unsigned AppleDouble (`._*` / `__MACOSX`) archive sidecars are removed on unpack; the signed application bundle itself is never stripped, re-signed, or modified.
 
 ### Publish a release from your Mac
 
