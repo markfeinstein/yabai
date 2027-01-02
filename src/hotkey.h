@@ -315,6 +315,8 @@ struct hotkey_match_result
     int transition_mode;
 };
 
+void hotkey_keyboard_layout_cache_initialize(void);
+void hotkey_keyboard_layout_cache_shutdown(void);
 void hotkey_manager_install_config(const struct hotkey_config_model *config);
 bool hotkey_manager_begin(void);
 void hotkey_manager_end(void);

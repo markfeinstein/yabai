@@ -41,8 +41,106 @@ static int hotkey_ansi_keycode_for_character(UniChar character)
     }
 }
 
+static bool hotkey_string_utf8_no_nul(id value, const char **out_text, size_t *out_length)
+{
+    if (![value isKindOfClass:[NSString class]]) return false;
+    const char *text = [value UTF8String];
+    size_t expected = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    size_t length = text ? strlen(text) : 0;
+    if (!text || length != expected) return false;
+    if (out_text) *out_text = text;
+    if (out_length) *out_length = length;
+    return true;
+}
+
 #ifdef TESTS
 static int (*hotkey_test_layout_keycode_for_character)(UniChar);
+void hotkey_keyboard_layout_cache_initialize(void) {}
+void hotkey_keyboard_layout_cache_shutdown(void) {}
+#else
+static pthread_mutex_t hotkey_layout_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint8_t *bytes;
+    size_t size;
+    UInt32 keyboard_type;
+    bool populated;
+    bool observing;
+} hotkey_layout_cache;
+
+static void hotkey_keyboard_layout_cache_refresh_on_main(void)
+{
+    if (pthread_main_np() == 0) return;
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    uint8_t *copy = NULL;
+    size_t size = 0;
+    UInt32 keyboard_type = (UInt32)LMGetKbdType();
+    if (source) {
+        CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+        if (data && CFGetTypeID(data) == CFDataGetTypeID()) {
+            CFIndex length = CFDataGetLength(data);
+            if (length >= (CFIndex)sizeof(UCKeyboardLayout)) {
+                copy = malloc((size_t)length);
+                if (copy) {
+                    memcpy(copy, CFDataGetBytePtr(data), (size_t)length);
+                    size = (size_t)length;
+                }
+            }
+        }
+        CFRelease(source);
+    }
+    pthread_mutex_lock(&hotkey_layout_cache_lock);
+    free(hotkey_layout_cache.bytes);
+    hotkey_layout_cache.bytes = copy;
+    hotkey_layout_cache.size = size;
+    hotkey_layout_cache.keyboard_type = keyboard_type;
+    hotkey_layout_cache.populated = true;
+    pthread_mutex_unlock(&hotkey_layout_cache_lock);
+}
+
+static void hotkey_keyboard_layout_changed_callback(CFNotificationCenterRef center, void *observer,
+                                                    CFNotificationName name, const void *object,
+                                                    CFDictionaryRef user_info)
+{
+    (void) center; (void) observer; (void) name; (void) object; (void) user_info;
+    hotkey_keyboard_layout_cache_refresh_on_main();
+}
+
+void hotkey_keyboard_layout_cache_initialize(void)
+{
+    if (pthread_main_np() == 0) return;
+    hotkey_keyboard_layout_cache_refresh_on_main();
+    pthread_mutex_lock(&hotkey_layout_cache_lock);
+    bool should_observe = !hotkey_layout_cache.observing;
+    hotkey_layout_cache.observing = true;
+    pthread_mutex_unlock(&hotkey_layout_cache_lock);
+    if (should_observe) {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(),
+                                        &hotkey_layout_cache,
+                                        hotkey_keyboard_layout_changed_callback,
+                                        kTISNotifySelectedKeyboardInputSourceChanged,
+                                        NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+}
+
+void hotkey_keyboard_layout_cache_shutdown(void)
+{
+    pthread_mutex_lock(&hotkey_layout_cache_lock);
+    bool was_observing = hotkey_layout_cache.observing;
+    hotkey_layout_cache.observing = false;
+    free(hotkey_layout_cache.bytes);
+    hotkey_layout_cache.bytes = NULL;
+    hotkey_layout_cache.size = 0;
+    hotkey_layout_cache.keyboard_type = 0;
+    hotkey_layout_cache.populated = false;
+    pthread_mutex_unlock(&hotkey_layout_cache_lock);
+    if (was_observing) {
+        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDistributedCenter(),
+                                           &hotkey_layout_cache,
+                                           kTISNotifySelectedKeyboardInputSourceChanged,
+                                           NULL);
+    }
+}
 #endif
 
 static int hotkey_layout_keycode_for_character(UniChar character)
@@ -51,36 +149,38 @@ static int hotkey_layout_keycode_for_character(UniChar character)
     return hotkey_test_layout_keycode_for_character
          ? hotkey_test_layout_keycode_for_character(character) : -1;
 #else
-    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
-    if (!source) return -1;
-    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-    if (!data || CFGetTypeID(data) != CFDataGetTypeID()) {
-        CFRelease(source);
-        return -1;
-    }
-    const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+    pthread_mutex_lock(&hotkey_layout_cache_lock);
+    bool needs_init = !hotkey_layout_cache.populated && pthread_main_np() != 0;
+    pthread_mutex_unlock(&hotkey_layout_cache_lock);
+    if (needs_init) hotkey_keyboard_layout_cache_refresh_on_main();
+
     int result = -1;
-    for (UInt16 keycode = 0; keycode < 128; ++keycode) {
-        UInt32 dead_key_state = 0;
-        UniChar output[4] = {0};
-        UniCharCount output_count = 0;
-        OSStatus status = UCKeyTranslate(layout, keycode, kUCKeyActionDown, 0,
-                                         LMGetKbdType(), kUCKeyTranslateNoDeadKeysBit,
-                                         &dead_key_state, sizeof(output) / sizeof(*output),
-                                         &output_count, output);
-        if (status == noErr && output_count == 1 && output[0] == character) {
-            result = keycode;
-            break;
+    pthread_mutex_lock(&hotkey_layout_cache_lock);
+    if (hotkey_layout_cache.bytes && hotkey_layout_cache.size >= sizeof(UCKeyboardLayout)) {
+        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)hotkey_layout_cache.bytes;
+        UInt32 keyboard_type = hotkey_layout_cache.keyboard_type;
+        for (UInt16 keycode = 0; keycode < 128; ++keycode) {
+            UInt32 dead_key_state = 0;
+            UniChar output[4] = {0};
+            UniCharCount output_count = 0;
+            OSStatus status = UCKeyTranslate(layout, keycode, kUCKeyActionDown, 0,
+                                             keyboard_type, kUCKeyTranslateNoDeadKeysBit,
+                                             &dead_key_state, sizeof(output) / sizeof(*output),
+                                             &output_count, output);
+            if (status == noErr && output_count == 1 && output[0] == character) {
+                result = keycode;
+                break;
+            }
         }
     }
-    CFRelease(source);
+    pthread_mutex_unlock(&hotkey_layout_cache_lock);
     return result;
 #endif
 }
 
 static int hotkey_keycode_for_name(NSString *name)
 {
-    if (![name isKindOfClass:[NSString class]]) return -1;
+    if (!hotkey_string_utf8_no_nul(name, NULL, NULL)) return -1;
     NSString *key = [name lowercaseString];
     static const struct { __unsafe_unretained NSString *name; int keycode; } named[] = {
         {@"space", kVK_Space}, {@"return", kVK_Return}, {@"enter", kVK_Return},
@@ -127,15 +227,24 @@ static bool convert_hotkey_keycode(struct model_builder *b, NSDictionary *dictio
         if (keycode < 0) return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "unknown keyboard key");
     } else if ([raw isKindOfClass:[NSString class]]) {
         json_path_format(value_path, sizeof(value_path), "%s.keycode", path);
-        const char *text = [raw UTF8String];
-        char *end = NULL;
-        if (!text || strncmp(text, "0x", 2) || !text[2])
+        const char *text = NULL;
+        size_t text_len = 0;
+        if (!hotkey_string_utf8_no_nul(raw, &text, &text_len) ||
+            text_len < 3 || text[0] != '0' || (text[1] != 'x' && text[1] != 'X'))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "keycode must be an integer or 0x-prefixed string");
-        errno = 0;
-        long value = strtol(text + 2, &end, 16);
-        if (errno || !end || *end || value < 0 || value > UINT16_MAX)
-            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "invalid hardware keycode");
-        keycode = (int)value;
+        int parsed = 0;
+        for (size_t i = 2; i < text_len; ++i) {
+            char ch = text[i];
+            int digit;
+            if (ch >= '0' && ch <= '9') digit = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') digit = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F') digit = ch - 'A' + 10;
+            else return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "invalid hardware keycode");
+            parsed = parsed * 16 + digit;
+            if (parsed > UINT16_MAX)
+                return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "invalid hardware keycode");
+        }
+        keycode = parsed;
     } else {
         json_path_format(value_path, sizeof(value_path), "%s.keycode", path);
         if (!declarative_number_to_int(raw, 0, UINT16_MAX, &keycode))
@@ -150,6 +259,10 @@ static bool convert_hotkey_keycode(struct model_builder *b, NSDictionary *dictio
         return builder_error(b, DECLARATIVE_ERROR_SCHEMA, value_path, "modifiers must be an array");
     for (size_t i = 0; i < [modifiers count]; ++i) {
         id modifier = modifiers[i];
+        if (![modifier isKindOfClass:[NSString class]]) {
+            char item[256]; json_path_format(item, sizeof(item), "%s[%zu]", value_path, i);
+            return builder_error(b, DECLARATIVE_ERROR_SCHEMA, item, "keyboard modifier must be a string");
+        }
         uint16_t flag = 0;
         bool sided = false;
         if ([modifier isEqualToString:@"cmd"]) flag = HOTKEY_MODIFIER_COMMAND;
@@ -196,10 +309,10 @@ static int hotkey_direction_value(id value)
 
 static bool hotkey_service_label_valid(NSString *label)
 {
-    if (![label isKindOfClass:[NSString class]]) return false;
-    const char *value = [label UTF8String];
-    size_t length = value ? strlen(value) : 0;
-    if (!length || length > HOTKEY_MAX_SERVICE_LABEL_BYTES) return false;
+    const char *value = NULL;
+    size_t length = 0;
+    if (!hotkey_string_utf8_no_nul(label, &value, &length) ||
+        !length || length > HOTKEY_MAX_SERVICE_LABEL_BYTES) return false;
     for (size_t i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)value[i];
         if (!(isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
@@ -243,19 +356,19 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
     if ([type isEqualToString:@"focus_display_preference"]) {
         const char *keys[] = {"type", "preference"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
-        NSString *name = action[@"preference"];
-        if (![name isKindOfClass:[NSString class]] || !window_mark_valid(name.UTF8String))
+        const char *pref_text = NULL;
+        if (!hotkey_string_utf8_no_nul(action[@"preference"], &pref_text, NULL) || !window_mark_valid(pref_text))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "invalid display preference");
         out->type = HOTKEY_ACTION_FOCUS_DISPLAY_PREFERENCE;
-        strcpy(out->data.preference, name.UTF8String);
+        strcpy(out->data.preference, pref_text);
     } else if ([type isEqualToString:@"focus_mark"]) {
         const char *keys[] = {"type", "mark"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, 2, base)) return false;
-        NSString *name = action[@"mark"];
-        if (![name isKindOfClass:[NSString class]] || !window_mark_valid(name.UTF8String))
+        const char *mark_text = NULL;
+        if (!hotkey_string_utf8_no_nul(action[@"mark"], &mark_text, NULL) || !window_mark_valid(mark_text))
             return builder_error(b, DECLARATIVE_ERROR_SCHEMA, base, "invalid window mark");
         out->type = HOTKEY_ACTION_FOCUS_MARK;
-        strcpy(out->data.mark, name.UTF8String);
+        strcpy(out->data.mark, mark_text);
     } else if ([type isEqualToString:@"focus_window"]) {
         const char *keys[] = {"type", "direction", "robust", "boundary", "on_boundary", "include_floating"};
         if (!hotkey_dictionary_has_only_keys(b, action, keys, array_count(keys), base)) return false;
@@ -438,13 +551,13 @@ static bool convert_hotkey_action(struct model_builder *b, id object, struct hot
         size_t length = 1;
         for (size_t i = 0; i < [arguments count]; ++i) {
             id value = arguments[i];
-            if (![value isKindOfClass:[NSString class]] || ![value length]) {
+            const char *text = NULL;
+            size_t bytes = 0;
+            if (!hotkey_string_utf8_no_nul(value, &text, &bytes) || !bytes) {
                 char item[256]; json_path_format(item, sizeof(item), "%s[%zu]", path, i);
                 return builder_error(b, DECLARATIVE_ERROR_SCHEMA, item,
-                                     "command arguments must be nonempty strings");
+                                     "command arguments must be nonempty strings without NUL bytes");
             }
-            const char *text = [value UTF8String];
-            size_t bytes = text ? strlen(text) : HOTKEY_MAX_COMMAND_BYTES;
             if (bytes >= HOTKEY_MAX_COMMAND_BYTES || length > HOTKEY_MAX_COMMAND_BYTES - bytes - 1)
                 return builder_error(b, DECLARATIVE_ERROR_SCHEMA, path, "command arguments exceed byte limit");
             memcpy(out->data.yabai_command.bytes + length - 1, text, bytes + 1);

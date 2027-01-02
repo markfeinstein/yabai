@@ -283,6 +283,47 @@ TEST_FUNC(hotkey_config_parses_and_inspects_palette_binding,
     }
 })
 
+TEST_FUNC(hotkey_config_rejects_nonstring_modifiers_embedded_nul_and_loose_hex,
+{
+    const char *schema_invalid[] = {
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"modifiers\":[1],\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"modifiers\":[null],\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"modifiers\":[{}],\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":\"0x+10\",\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":\"0x 10\",\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"keycode\":\"0x0x10\",\"cases\":[{\"disposition\":\"consume_only\"}]}]}}",
+    };
+    for (size_t i = 0; i < array_count(schema_invalid); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)schema_invalid[i], strlen(schema_invalid[i]),
+                                                  "invalid.jsonc", &model, &error), false);
+        TEST_CHECK(model == NULL, true);
+        TEST_CHECK(error.stage, DECLARATIVE_ERROR_SCHEMA);
+        declarative_config_destroy(model);
+    }
+    const char *nul_invalid[] = {
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume\",\"action\":{\"type\":\"yabai_command\",\"arguments\":[\"space\",\"\\u0000\",\"--balance\"]}}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume\",\"action\":{\"type\":\"restart_service\",\"label\":\"org.yabai\\u0000x\"}}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume\",\"action\":{\"type\":\"focus_mark\",\"mark\":\"work\\u0000x\"}}]}]}}",
+        "{\"version\":3,\"keyboard\":{\"bindings\":[{\"key\":\"a\",\"cases\":[{\"disposition\":\"consume\",\"action\":{\"type\":\"focus_display_preference\",\"preference\":\"main\\u0000x\"}}]}]}}",
+    };
+    for (size_t i = 0; i < array_count(nul_invalid); ++i) {
+        struct declarative_config_model *model = NULL;
+        struct declarative_error error = {0};
+        TEST_CHECK(declarative_config_parse_bytes((const uint8_t *)nul_invalid[i], strlen(nul_invalid[i]),
+                                                  "nul.jsonc", &model, &error), false);
+        TEST_CHECK(model == NULL, true);
+        declarative_config_destroy(model);
+    }
+    // Direct NUL-byte defense inside hotkey_config.m helpers.
+    const unichar embedded_nul_chars[] = {'a', 0, 'b'};
+    NSString *embedded_nul = [NSString stringWithCharacters:embedded_nul_chars length:3];
+    TEST_CHECK(hotkey_string_utf8_no_nul(embedded_nul, NULL, NULL), false);
+    TEST_CHECK(hotkey_service_label_valid(embedded_nul), false);
+    TEST_CHECK(hotkey_keycode_for_name(embedded_nul), -1);
+})
+
 TEST_FUNC(hotkey_config_parses_all_native_action_primitives,
 {
     const char json[] =

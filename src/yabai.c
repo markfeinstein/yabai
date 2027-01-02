@@ -732,6 +732,7 @@ int main(int argc, char **argv)
     }
     menu_bar_manager_startup_staging_open();
     display_names_initialize();
+    hotkey_keyboard_layout_cache_initialize();
 
     if (!event_loop_begin_bootstrap(&g_event_loop, declarative_startup_bootstrap, &g_declarative_startup)) {
         menu_bar_manager_startup_staging_abort();
@@ -809,6 +810,7 @@ int main(int argc, char **argv)
     [NSApp run];
     mouse_handler_end(&g_mouse_state);
     hotkey_manager_end();
+    hotkey_keyboard_layout_cache_shutdown();
     accessibility_preferences_end();
 
     return 0;
